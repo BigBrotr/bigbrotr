@@ -128,7 +128,7 @@ pub async fn whole_journal(store: &Store) -> Result<(), Error> {
                  them: {e}"
             ),
             fix: "put the compose.yaml of that version back (upgrade kept it as compose.yaml.<version>), then \
-                  bigbrotr config env && docker compose up -d; docker compose stop collect; then upgrade again"
+                  bigbrotr apply; docker compose stop collect; then upgrade again"
                 .to_owned(),
         },
         e => e,

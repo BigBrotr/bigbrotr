@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::status::serve_fields;
 use bigbrotr_query::{Installation, Query, Shown};
@@ -32,13 +33,11 @@ use tokio::time::MissedTickBehavior;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
-use crate::config::seeds::{self, Seeds};
-use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Service, Split, Start};
-use crate::deploy::env;
 use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
+use crate::settings::fit::Fit;
+use crate::settings::{self as own, NO_PROXY, Settings, Start};
 use crate::{open, read};
 
 const ROLE: &str = "serve";
@@ -46,12 +45,8 @@ const LISTEN: &str = "BIGBROTR_LISTEN";
 /// The address without that variable: this computer alone.
 const LOOPBACK: &str = "127.0.0.1:7070";
 /// The variable of the release `compose.yaml` that names the network of its proxy service. There the listen address is
-/// the one of the container, and the host publishes it on its loopback address only (docs/spec/deploy.md#services).
+/// the one of the container, and the host publishes it on its loopback address only.
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
-/// The variable of the release `compose.yaml` that names the file with every key which the last `config env` made: serve
-/// shows it, and a change of it starts nothing again (docs/spec/config.md#reload). Without it the file of `-c` is shown as
-/// it was at the start.
-const SHOWN: &str = "BIGBROTR_SHOWN_CONFIG";
 /// The file of `init` with the MAC key of the session cookie (docs/spec/security.md#secrets).
 const COOKIE_KEY: &str = "serve_cookie_key";
 /// The ClickHouse user of the requests without a token, whose password is the file `ch_reader_public`.
@@ -66,35 +61,29 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 
 /// The address of `addr` for a person at this computer: in a container of the release that is the port which Compose
 /// publishes (`port`), because the one of the listener is known in the container alone.
-fn on_host(addr: SocketAddr, port: Option<String>) -> String {
-    let port = port.and_then(|port| port.trim().parse::<u16>().ok());
-    match port.filter(|_| addr.ip().is_unspecified()) {
-        Some(port) => format!("127.0.0.1:{port}"),
-        None => addr.to_string(),
+fn on_host(addr: SocketAddr, port: u32) -> String {
+    match addr.ip().is_unspecified() {
+        true => format!("127.0.0.1:{port}"),
+        false => addr.to_string(),
     }
 }
 
 /// `bigbrotr serve`: exit 0 after SIGTERM once the open answers are written, 130 after SIGINT; 2 with a file that
-/// `config check` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
+/// `settings` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
 /// before any engine is reached; 1 when an engine does not answer or the address is taken. Its status row is
 /// `running` from its first tick on, and `stopped` after exit 0 and 130 alone.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Serve);
-    let start = match config::start(&global.config, Service::Serve, Seeds::load(), out) {
+    let start = match own::start(&global.running(), Service::Serve, out) {
         Ok((start, _)) => start,
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
-    let applied = env(SHOWN).map(PathBuf::from);
-    let shown = match shown(applied.as_deref().unwrap_or(&global.config)) {
-        Ok(shown) => shown,
-        Err(failure) => return failure.print(out),
-    };
     let ready = || {
-        let secrets = Secrets::read(env, start.config.serve.access)?;
+        let secrets = Secrets::read(env, start.settings.serve.access)?;
         let trust = Trust {
             edge: edge(env(EDGE).as_deref())?,
-            proxies: start.config.serve.trusted_proxies.clone(),
+            proxies: start.settings.serve.trusted_proxies.clone(),
         };
         Ok((secrets, trust, listen_addr(env(LISTEN).as_deref())?))
     };
@@ -108,7 +97,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     crate::metrics::serving(Role::Serve, out, |handles| {
         match runtime.block_on(run(
-            (&start, shown, applied),
+            (&start, global.running()),
             secrets,
             trust,
             addr,
@@ -155,7 +144,7 @@ impl Secrets {
 
 /// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
-    (start, shown, applied): (&Start, Shown, Option<PathBuf>),
+    (start, file): (&Start, PathBuf),
     secrets: Secrets,
     trust: Trust,
     addr: SocketAddr,
@@ -163,7 +152,7 @@ async fn run(
     since: SystemTime,
     (of_store, metrics): (StoreMetrics, ServeMetrics),
 ) -> Result<Stopped, Failure> {
-    let config = &start.config;
+    let config = &start.settings;
     let mut signals = Signals::new()
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
     let begun = async {
@@ -182,7 +171,7 @@ async fn run(
                 Some(readers(store, Places::visitors, pg, config).await?)
             }
         };
-        let installation = installation(start, shown, pg).await?;
+        let installation = installation(start, pg).await?;
         Ok::<_, Failure>((store, lock, operator, visitors, installation))
     };
     let (store, lock, (operator, operator_slots), visitors, installation) = tokio::select! {
@@ -208,14 +197,12 @@ async fn run(
     let app = app.limited(limits);
     let origins = config.serve.allowed_origins.clone();
     let relay = relay::Settings {
-        url: config.serve.url.clone(),
+        url: config.serve.url.relay(),
     };
-    let split = start.keys.as_ref().map(|keys| &keys.split);
-    let bound = split.map_or(0, |split| split.graph);
-    let sessions = split.map_or(0, Split::sessions);
-    let app = app.trusting(trust).allowing(origins).walking(bound);
+    let split = &start.fit.split;
+    let app = app.trusting(trust).allowing(origins).walking(split.graph);
     let app = app.measured(metrics);
-    let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(sessions)));
+    let app = Arc::new(app.relaying(relay, relay::Limits::with_sessions_in(split.sessions)));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,
@@ -228,7 +215,7 @@ async fn run(
     let addr = listener.local_addr().unwrap_or(addr);
     say(config, &names, addr, edge);
     let fields = {
-        let (app, listen) = (Arc::clone(&app), on_host(addr, crate::env(env::HTTP_PORT)));
+        let (app, listen) = (Arc::clone(&app), on_host(addr, config.serve.port.0));
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
     };
     let role = role_status::Role::Serve;
@@ -238,14 +225,14 @@ async fn run(
     let (clean, ended) = oneshot::channel();
     let heartbeat = tokio::spawn(heartbeat.run(Every::new(), of_store.engines, ended));
     let (stop, stopped) = oneshot::channel::<()>();
-    let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
+    let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.doors);
     let mut served = tokio::spawn(http::serve(listener, router, async {
         let _ = stopped.await;
     }));
     let mut held = std::pin::pin!(hold(&store, lock));
     let replace = |tokens| app.access.replace(tokens);
     let mut watched = std::pin::pin!(watch(secrets.tokens_file, in_force, replace));
-    let mut followed = std::pin::pin!(follow(applied, |shown| app.installation.show(shown)));
+    let mut followed = std::pin::pin!(follow(file, |shown| app.installation.show(shown)));
     let how = loop {
         tokio::select! {
             how = signals.next() => break how,
@@ -287,7 +274,7 @@ async fn readers(
     store: Store,
     of: fn(usize) -> Places,
     pg: &str,
-    config: &Config,
+    config: &Settings,
 ) -> Result<(Query, usize), Failure> {
     let most = store.login_most().await.map_err(|e| Failure::store(&e))?;
     let places = of(most.unwrap_or(UNLIMITED));
@@ -296,35 +283,28 @@ async fn readers(
 }
 
 /// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
-async fn installation(start: &Start, shown: Shown, pg: &str) -> Result<Installation, Failure> {
+async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
     let coordination = Coordination::connect(pg).await;
     Ok(Installation::new(
         coordination.map_err(|e| Failure::store(&e))?,
-        shown,
-        read::about(&start.config),
-        start.config.identity.name.clone(),
+        shown(&start.settings, &start.fit),
+        read::about(&start.settings),
+        start.settings.identity.name.0.clone(),
     ))
 }
 
-/// What the documents say of the whole file at `path`; `Err`: `config check` refuses it, or it cannot be read.
-fn shown(path: &Path) -> Result<Shown, Failure> {
-    let shown = config::shown(path, crate::date::today(), Seeds::load());
-    let shown = shown.map_err(|errors| config::refused(path, &errors))?;
-    if shown.loaded.collect.is_none() {
-        tracing::warn!(
-            "serve has no seed list that it can read ({}): /v1/config has no plan of collect",
-            seeds::ENV
-        );
+/// What the pages say of the settings.
+fn shown(settings: &Settings, fit: &Fit) -> Shown {
+    Shown {
+        limits: settings.limits(fit),
+        loaded: own::show::loaded(settings, fit),
     }
-    Ok(shown)
 }
 
-/// Gives what each new copy of the file `applied` says to `show`; it does not end. `config env` renames a copy into place,
-/// so none is read half written. One that is refused, or away, changes nothing, and the log says a refusal once.
-async fn follow(applied: Option<PathBuf>, show: impl Fn(Shown)) {
-    let Some(file) = applied else {
-        return std::future::pending().await;
-    };
+/// Gives each later copy of the settings in `file` to `show`; it does not end. A setting that serve does not read starts
+/// it not again, and the pages show it all the same. `apply` renames a file into its place, so none is read half written;
+/// one with an error, or away, changes nothing.
+async fn follow(file: PathBuf, show: impl Fn(Shown)) {
     let file: Arc<Path> = file.into();
     let mut last = None;
     let mut every = tokio::time::interval(LOOK);
@@ -335,25 +315,17 @@ async fn follow(applied: Option<PathBuf>, show: impl Fn(Shown)) {
         let of = Arc::clone(&file);
         let was = last.clone();
         let look = move || {
-            let text = std::fs::read(&of)
-                .ok()
-                .filter(|text| was.as_ref() != Some(text))?;
-            Some((text, shown(&of)))
+            let text = std::fs::read(&of).ok();
+            let text = text.filter(|text| was.as_ref() != Some(text))?;
+            let settings = own::File::read(&of).sound().ok()?;
+            let fit = settings.fit().ok()?;
+            Some((text, shown(&settings, &fit)))
         };
-        let Ok(Some((text, found))) = tokio::task::spawn_blocking(look).await else {
-            continue;
-        };
-        let is_first = last.replace(text).is_none();
-        match found {
-            Ok(found) => show(found),
-            Err(e) => {
-                let why = format!("{}: {}", e.problem.title, e.problem.detail);
-                tracing::error!(%why, "the file to show is refused: the pages show the one before");
-                continue;
-            }
-        }
-        if !is_first {
-            tracing::info!(file = %file.display(), "the pages show what the last config env read");
+        if let Ok(Some((text, found))) = tokio::task::spawn_blocking(look).await
+            && last.replace(text).is_some()
+        {
+            show(found);
+            tracing::info!(file = %file.display(), "the pages show the settings of the last apply");
         }
     }
 }
@@ -425,20 +397,21 @@ fn public_user(e: &Error) -> Failure {
 }
 
 /// What serves, for whom, and what stands open. `edge`: the environment names the network of the proxy service.
-fn say(config: &Config, tokens: &str, addr: SocketAddr, edge: bool) {
+fn say(config: &Settings, tokens: &str, addr: SocketAddr, edge: bool) {
     let access = config.serve.access.as_str();
     tracing::info!(%addr, access, %tokens, "listening");
-    let proxied = env::proxied();
-    if public_without_proxy(&config.serve, proxied) {
+    if config.public_without_proxy() {
         tracing::warn!("{NO_PROXY}");
     }
-    let behind = proxied || edge || !config.serve.trusted_proxies.is_empty();
+    let behind = config.serve.https || edge || !config.serve.trusted_proxies.is_empty();
     if !addr.ip().is_loopback() && !behind {
-        tracing::warn!("plain HTTP on a non-loopback address; turn on the proxy profile for TLS");
+        tracing::warn!(
+            "plain HTTP on a non-loopback address; https = true in [serve] gives it TLS"
+        );
     }
 }
 
-/// Keeps the schema lock beside the listener (docs/spec/deploy.md#upgrade). At an announcement it goes, so `migrate`
+/// Keeps the schema lock beside the listener. At an announcement it goes, so `migrate`
 /// applies; the pages answer on, for serve writes nothing but its status row; and once the migration is over the lock is taken again. An
 /// engine that goes away ends no serve: the requests say so, and the lock comes back with the engine. It ends only
 /// with the error of a schema that this binary does not know.
@@ -492,15 +465,10 @@ fn edge(text: Option<&str>) -> Result<Option<Block>, Failure> {
     })
 }
 
-/// Writes each missing secret file.
-const WRITES_SECRETS: &str = "bigbrotr init --secrets";
-
 /// The secret file `what` at `path`, under the file rules. A refusal holds no byte of it.
 fn secret(what: &str, path: &Path) -> Result<Secret, Failure> {
     read_secret(path).map_err(|why| match why {
-        Refused::Missing => {
-            open::unusable(what, path, why.to_string(), vec![WRITES_SECRETS.to_owned()])
-        }
+        Refused::Missing => open::unusable(what, path, why.to_string(), vec![APPLY.to_owned()]),
         _ => open::refused(what, path, &why),
     })
 }
@@ -523,7 +491,7 @@ fn cookie_key(path: &Path) -> Result<[u8; 32], Failure> {
         what,
         path,
         why,
-        vec![gone, WRITES_SECRETS.to_owned()],
+        vec![gone, APPLY.to_owned()],
     ))
 }
 
@@ -534,7 +502,6 @@ fn password(path: &Path) -> Result<String, Failure> {
     let line = secret.line().map_err(|rule| {
         let fix = vec![
             format!("rm {}", shell_word(&crate::key::shown(path))),
-            WRITES_SECRETS.to_owned(),
             APPLY.to_owned(),
         ];
         open::unusable(what, path, rule.to_owned(), fix)
@@ -621,22 +588,13 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property: in a container of the release serve names the port that Compose publishes on this computer, not the one
-    // of its listener, which nothing outside the container reaches; with a port that is none, or on a computer with no
-    // container, it names its listener. Source of truth: the lines `ports` and `BIGBROTR_HTTP_PORT` of the release
-    // compose.yaml (docs/spec/deploy.md#compose-yaml).
+    // Property: in a container serve names the port that Compose publishes on this computer, not the one of its listener,
+    // which nothing outside the container reaches; on an address of its own it names its listener.
     #[test]
     fn listens_where_a_person_finds_it() {
         let all: SocketAddr = "0.0.0.0:7070".parse().unwrap();
         let one: SocketAddr = "127.0.0.1:7171".parse().unwrap();
-        for (addr, port, said) in [
-            (all, Some("8080"), "127.0.0.1:8080"),
-            (all, Some(" 8080\n"), "127.0.0.1:8080"),
-            (all, Some("no port"), "0.0.0.0:7070"),
-            (all, None, "0.0.0.0:7070"),
-            (one, Some("8080"), "127.0.0.1:7171"),
-        ] {
-            assert_eq!(on_host(addr, port.map(str::to_owned)), said, "{port:?}");
-        }
+        assert_eq!(on_host(all, 8080), "127.0.0.1:8080");
+        assert_eq!(on_host(one, 8080), "127.0.0.1:7171");
     }
 }

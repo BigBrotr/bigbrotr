@@ -23,10 +23,14 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::caller;
+use crate::init::InitArgs;
+use crate::install::apply::ApplyArgs;
+use crate::keep::KeepArgs;
 use crate::places::{PlaceCmd, RelayArgs};
 use crate::render::form::Listing;
 use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
+use crate::settings::show::SettingsArgs;
 
 pub(crate) mod args;
 mod fail;
@@ -35,13 +39,12 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    BackupArgs, BackupCmd, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs,
+    BackupArgs, BackupCmd, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs,
     RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, RestoreArgs,
     Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
-    Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST,
-    out_of_sight, relay_url,
+    Action, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST, out_of_sight,
 };
 use read::{CoverageArgs, RankArgs};
 pub(crate) use reference::{relay_named, relay_reference};
@@ -57,16 +60,15 @@ pub(crate) struct Cli {
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct Global {
-    /// The configuration file
+    /// The file with the settings; default: bigbrotr.toml of this folder
     #[arg(
         short,
         long,
         global = true,
         value_name = "FILE",
-        env = "BIGBROTR_CONFIG",
-        default_value = "/etc/bigbrotr/bigbrotr.toml"
+        env = "BIGBROTR_CONFIG"
     )]
-    pub(crate) config: PathBuf,
+    config: Option<PathBuf>,
     /// Print one JSON document on stdout
     #[arg(long, global = true)]
     pub(crate) json: bool,
@@ -86,6 +88,29 @@ pub(crate) struct Global {
         default_value_t = Color::Auto
     )]
     pub(crate) color: Color,
+}
+
+impl Global {
+    /// The settings that the services run on: those of the last `apply`, else those of this folder.
+    pub(crate) fn running(&self) -> PathBuf {
+        let applied = || Some(PathBuf::from(crate::install::RUNNING)).filter(|file| file.exists());
+        self.config
+            .clone()
+            .or_else(applied)
+            .unwrap_or_else(|| self.own())
+    }
+
+    /// Whether `-c` or the environment names the file, as in every service.
+    pub(crate) fn names_a_file(&self) -> bool {
+        self.config.is_some()
+    }
+
+    /// The file that a person changes.
+    pub(crate) fn own(&self) -> PathBuf {
+        self.config
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(crate::install::FILE))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -111,34 +136,40 @@ pub(crate) enum Command {
     Maintain,
     #[command(flatten)]
     Serve(ServeCmd),
-    /// Ask four questions, then write the install folder
+    /// Make an installation in this folder: two questions, and good defaults
     Init(InitArgs),
+    /// What it is set to, and what that takes of this computer; with a name, what a setting does
+    Settings(SettingsArgs),
+    /// Use bigbrotr.toml: check it, make the files of the services, and start again what reads a change
+    Apply(ApplyArgs),
+    /// What the record keeps, and the yes to what a smaller [keep] would remove
+    Keep(KeepArgs),
     /// Rebuild one derived table from the record
     Rebuild(RebuildArgs),
     /// What is saved of this installation, and a backup now
     Backup(BackupArgs),
     /// Bring an installation back from its backup; with no installation named, show those of the target
     Restore(RestoreArgs),
-    /// The configuration file and what the engines read from it
-    #[command(subcommand)]
-    Config(ConfigCmd),
     /// Show the next release, or move this installation to it
     Upgrade(UpgradeArgs),
-    /// The keys of this installation
-    #[command(subcommand)]
-    Key(KeyCmd),
-    /// The notifications of maintain
-    #[command(subcommand)]
-    Notify(NotifyCmd),
+    /// The keys of this installation: public names and files, never a secret
+    Key {
+        #[command(subcommand)]
+        cmd: Option<KeyCmd>,
+    },
+    /// Send a test notice to your alert targets, and say why one is off
+    Notify,
     /// Print the login link of the pages; it holds a secret
-    Open {
+    LoginLink {
         /// The name of a token of the tokens file; default: ops
         #[arg(long, value_name = "NAME")]
         token: Option<String>,
     },
-    /// new | list | remove
-    #[command(subcommand)]
-    Token(TokenCmd),
+    /// The tokens that open the pages and the API: name, quota and scope, never a secret
+    Token {
+        #[command(subcommand)]
+        cmd: Option<TokenCmd>,
+    },
     /// Print shell completions (bash, zsh, fish)
     #[command(after_help = "Install:
   bash  bigbrotr completions bash \\
@@ -206,13 +237,6 @@ impl Command {
             _ => None,
         }
     }
-}
-
-/// `notify` (docs/spec/cli.md#short-commands).
-#[derive(Subcommand, Debug)]
-pub(crate) enum NotifyCmd {
-    /// Send a test alert to notify_url and a test request to heartbeat_url now
-    Test,
 }
 
 /// The roles with endpoints, which `health` checks.
@@ -309,27 +333,10 @@ pub(crate) enum RelayCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub(crate) enum ConfigCmd {
-    /// The file: what is wrong in it, then each value and its effects
-    Check {
-        /// The file to check; default: the one of -c
-        file: Option<PathBuf>,
-        /// Treat warnings as errors (exit 3)
-        #[arg(long)]
-        strict: bool,
-        /// Explain the level of each kind of a comma-separated list, and the rule that decides it
-        #[arg(long, value_name = "LIST", value_delimiter = ',')]
-        kinds: Vec<u16>,
-    },
-    /// Write deploy/ and the marked block of .env from bigbrotr.toml
-    Env,
-}
-
-#[derive(Subcommand, Debug)]
 pub(crate) enum SchemaCmd {
     /// Print the JSON Schema of a document, or the name of every document
     Json {
-        /// The document, as status or config.check; default: print every name
+        /// The document, as status or settings; default: print every name
         name: Option<String>,
         /// The words after the first one of a name written with spaces, for the refusal that gives the name with dots.
         #[arg(hide = true)]
@@ -339,8 +346,6 @@ pub(crate) enum SchemaCmd {
     Metrics,
     /// Print the reference of the bb.* views, as Markdown
     Docs,
-    /// Print every key of bigbrotr.toml: type, unit, default, first release, the services it restarts; as Markdown
-    Config,
     /// Print every alert rule: severity, condition, what it says, its fix and its page; as Markdown
     Alerts,
     /// Print the OpenAPI 3.1 document of the HTTP API: what serve gives at /openapi.json
@@ -384,10 +389,6 @@ impl Style {
 
     pub(crate) fn error(&self) -> String {
         self.colored("error:", "31")
-    }
-
-    pub(crate) fn warning(&self) -> String {
-        self.colored("warning:", "33")
     }
 
     /// The color goes on the word only, never on the sentence.

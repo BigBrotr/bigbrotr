@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use bigbrotr_core::RelayId;
 use bigbrotr_net::actor::status::NoLive;
 
-use crate::config::Demand;
+use crate::settings::fit::Demand;
 
 /// What the placement knows of a relay with regard to live sockets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,7 +174,10 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::config;
+    use bigbrotr_core::service::Service;
+
+    use crate::settings::defaults;
+    use crate::settings::fit::{self, Layout, Split};
 
     const A: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1));
     const B: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 2));
@@ -449,10 +452,10 @@ mod tests {
             history: 1_300,
         };
         assert_eq!(asks, want);
-        let share = config::CollectShare {
-            bytes: config::part_for(1_200),
+        let share = fit::CollectShare {
+            bytes: fit::part_for(1_200),
             bandwidth: Some(5_000_000),
-            connections: config::Connections::Auto,
+            connections: None,
         };
         let c = share.split(asks);
         assert_eq!((c.live, c.history_pool), (998, 202));
@@ -470,12 +473,12 @@ mod tests {
     // machine that holds less than half of the relays live.
     #[test]
     fn live_first_under_memory() {
-        let share = config::CollectShare {
-            bytes: config::Split::of(3_000_000_000, &config::Layout::default()).collect,
+        let share = fit::CollectShare {
+            bytes: Split::of(3_000_000_000, &Layout::of(defaults())).part(Service::Collect),
             bandwidth: Some(5_000_000),
-            connections: config::Connections::Auto,
+            connections: None,
         };
-        let sockets = share.split(config::Demand::of(1_812));
+        let sockets = share.split(Demand::of(1_812));
         assert_eq!((sockets.live, sockets.history_pool), (107, 20));
         // The registry ids go against the order of the seed list.
         let relays: Vec<Candidate> = (1..=1_812)

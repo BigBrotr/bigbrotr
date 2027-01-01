@@ -697,11 +697,11 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             let why = format!("The clock of this host is off by {s} s, {clock}");
             (format!("This relay {is}. {why}"), Vec::new())
         } else if shown.auth {
-            let key = "Collect answers with the identity key of this installation (bigbrotr key show), which this relay \
+            let key = "Collect answers with the identity key of this installation (bigbrotr key), which this relay \
                        does not let read: its operator has to admit that key.";
             (format!("This relay {is}. {key}"), Vec::new())
         } else {
-            let none = "Collect answers no login: with auth = \"on\" in [collect] it answers with the identity key, \
+            let none = "Collect answers no login: with log_in = true in [collect] it answers with the identity key, \
                         which some relays let read and others only once their operator admits it.";
             (format!("This relay {is}. {none}"), Vec::new())
         };

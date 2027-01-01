@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_store::transfer::MonthCount;
 
-use crate::config::live_cap::{Priced, live, out_of_live};
+use crate::settings::live_cap::{Priced, live, out_of_live};
 
 /// The time over which the live bytes are measured, and the time after a choice before the measure starts: a relay that
 /// opens again asks its gap first (start value).

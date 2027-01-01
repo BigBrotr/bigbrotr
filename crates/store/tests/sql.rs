@@ -294,10 +294,10 @@ async fn reader_limits_hold() {
         assert!(text.contains(rule), "{rule}: {text}");
         assert!(!text.contains(marker), "{text}");
     }
-    // ClickHouse gets the password of the file at its next start, from what `config env` writes.
+    // ClickHouse gets the password of the file at its next start, from what `apply` writes.
     let refused = secret_folder(&format!("{marker}\n"), 0o600);
     let refused = sql(&db, &refused, &["SELECT 1"]).await.unwrap_err();
-    let fix = "bigbrotr config env && docker compose up -d";
+    let fix = "bigbrotr apply";
     assert_eq!(refused.problem().fix, [fix]);
 }
 

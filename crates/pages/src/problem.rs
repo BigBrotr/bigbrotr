@@ -60,7 +60,7 @@ pub fn page(problem: &Problem) -> Page {
             }
             parts.push(Part::Line(vec![
                 text("The operator of this installation gives you the token. "),
-                code("bigbrotr open"),
+                code("bigbrotr login-link"),
                 text(" prints a link that logs in."),
             ]));
             ("Log in", parts)

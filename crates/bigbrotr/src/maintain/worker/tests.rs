@@ -12,7 +12,6 @@ use bigbrotr_store::writer::{Block, Checkpoint, PresenceChange};
 use serde_json::Value;
 
 use super::*;
-use crate::config::ARRIVALS;
 use crate::maintain::tick::tests::{admin, checked};
 use crate::status::tests::{NOW, at};
 
@@ -31,7 +30,7 @@ pub(in crate::maintain) fn work(db: &TempDb, store: Store, list: &'static [Act],
     let settings = Settings {
         keep: Keep::ALL,
         target: None,
-        arrivals: ARRIVALS,
+        arrivals: 35,
         quiet_hour: QuietHour::default(),
         rank: None,
         search: None,

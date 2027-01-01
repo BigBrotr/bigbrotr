@@ -15,11 +15,10 @@ use serde::Serialize;
 
 use crate::backup::{line, number};
 use crate::cli::{Action, Confirm, Failure, Out, RestoreArgs, Style};
-use crate::init::files::PLACEHOLDER;
+use crate::init::PLACEHOLDER;
+use crate::install::FILE;
 use crate::login::User;
 use crate::render::form::{bytes, counted, few};
-
-const FILE: &str = "bigbrotr.toml";
 
 /// `bigbrotr.restore/1`: what is at the target, and what of it came back.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -125,8 +124,7 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
     Ok(out.document(&doc, |style| text(&doc, style)))
 }
 
-/// Writes the settings of the backup: in a folder of `init --restore` in the place of the placeholder, and `config env`
-/// follows them; else beside the file that is there, which a person compares first.
+/// Writes the settings of the backup: in a folder of `init --restore` in the place of the placeholder; else beside the file that is there, which a person compares first.
 fn placed(text: &str) -> Result<String, Failure> {
     let here = Path::new(FILE);
     let own = std::fs::read_to_string(here).unwrap_or_default();
@@ -142,9 +140,6 @@ fn placed(text: &str) -> Result<String, Failure> {
             Vec::new(),
         )
     })?;
-    if is_placeholder {
-        crate::deploy::write(here)?;
-    }
     Ok(file)
 }
 
@@ -205,5 +200,5 @@ fn text(doc: &RestoreDoc, style: &Style) -> String {
             ),
         );
     }
-    s + "the small tables are back; maintain brings the events: docker compose up -d, then bigbrotr status\n"
+    s + "the small tables are back; maintain brings the events: bigbrotr apply, then bigbrotr status\n"
 }

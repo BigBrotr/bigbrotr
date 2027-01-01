@@ -173,7 +173,7 @@ GROUP BY insert_day, kind ORDER BY insert_day, kind;
 
 An id is a hash, so its first characters are random: `id < '1'` is one event in 16, `id < '04'` one in 64, and the same
 events each time. No author, relay or time is preferred, so a share in the sample is a share in the whole, with the error of a
-sample of that size. A note at the level `meta` was stored without its tags, so it is in no share.
+sample of that size.
 
 ```sql
 -- 18. A sample of one note in 16 of 2026-11: how many there are, and the share of them that has a tag

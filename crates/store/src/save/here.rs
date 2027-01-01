@@ -7,12 +7,12 @@ use super::place::Target;
 use crate::Error;
 use crate::migrations::secret::read_secret;
 
-/// The folder of the copies that `config env` makes of the files of the installation, from the install folder, and its
+/// The folder of the copy that `apply` makes of the settings, from the install folder, and its
 /// place in the container of maintain, which has no install folder.
 pub const COPIES: &str = "deploy/config";
 pub const COPIES_MOUNTED: &str = "/etc/bigbrotr/install";
-/// The copies: `bigbrotr.toml` as `config env` checked it, and the lines of `.env` that a person wrote.
-pub const COPIED: [&str; 2] = ["bigbrotr.toml", "env"];
+/// The copy: `bigbrotr.toml` as the last `apply` read it.
+pub const COPIED: &str = "bigbrotr.toml";
 
 fn refused(reason: String, fix: &str) -> Error {
     Error::BackupRefused {
@@ -21,7 +21,7 @@ fn refused(reason: String, fix: &str) -> Error {
     }
 }
 
-/// `BIGBROTR_BACKUP_URL`. `None`: it is empty or not set, as Compose gives a line that `.env` does not have.
+/// `BIGBROTR_BACKUP_URL`. `None`: it is empty or not set, as Compose gives it with no target in the settings.
 pub fn url() -> Option<String> {
     let url = std::env::var("BIGBROTR_BACKUP_URL").ok()?;
     Some(url.trim().to_owned()).filter(|url| !url.is_empty())
@@ -40,17 +40,17 @@ pub fn target(data: Option<&Path>) -> Result<Option<Target>, Error> {
                 "{} is on the disk of the data, and would be lost with it",
                 target.shown()
             ),
-            "set BIGBROTR_BACKUP_URL to a folder on another disk, then: bigbrotr config env && docker compose up -d",
+            "name a folder on another disk as to in [backup], then: bigbrotr apply",
         )),
     }
 }
 
-/// The target `named`, with the keys of this installation. A folder is one that `config env` mounted, so it is no other one.
+/// The target `named`, with the keys of this installation. A folder is one that `apply` mounted, so it is no other one.
 pub fn target_of(named: &str) -> Result<Target, Error> {
     if named.starts_with("file://") && url().as_deref() != Some(named) {
         return Err(refused(
             format!("the folder of {named} is not mounted here"),
-            "set BIGBROTR_BACKUP_URL to it in .env, then: bigbrotr config env",
+            "name it as to in [backup], then: bigbrotr apply",
         ));
     }
     Target::parse(named, || {
@@ -87,28 +87,25 @@ pub fn files() -> Result<Vec<(String, Vec<u8>)>, Error> {
     files_in(folder)
 }
 
-/// The copies in `folder`. Without each of them there is no state: an installation that came back would have no settings.
+/// The copy of the settings in `folder`. Without it there is no state: an installation that came back would have no settings.
 fn files_in(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, Error> {
-    let read = |name: &str| {
-        let path = folder.join(name);
-        // A read of a file that is no regular one can wait for ever.
-        let bytes = match std::fs::metadata(&path) {
-            Ok(of) if of.is_file() => std::fs::read(&path).map_err(|e| e.kind().to_string()),
-            Ok(_) => Err("not a regular file".to_owned()),
-            Err(e) => Err(e.kind().to_string()),
-        };
-        let bytes = bytes.map_err(|why| {
-            refused(
-                format!(
-                    "{}, the copy of the settings that a backup holds: {why}",
-                    path.display()
-                ),
-                "bigbrotr config env",
-            )
-        })?;
-        Ok((name.to_owned(), bytes))
+    let path = folder.join(COPIED);
+    // A read of a file that is no regular one can wait for ever.
+    let bytes = match std::fs::metadata(&path) {
+        Ok(of) if of.is_file() => std::fs::read(&path).map_err(|e| e.kind().to_string()),
+        Ok(_) => Err("not a regular file".to_owned()),
+        Err(e) => Err(e.kind().to_string()),
     };
-    COPIED.into_iter().map(read).collect()
+    let bytes = bytes.map_err(|why| {
+        refused(
+            format!(
+                "{}, the copy of the settings that a backup holds: {why}",
+                path.display()
+            ),
+            "bigbrotr apply",
+        )
+    })?;
+    Ok(vec![(COPIED.to_owned(), bytes)])
 }
 
 #[cfg(test)]

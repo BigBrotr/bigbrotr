@@ -243,8 +243,7 @@ fn queue(url: &RelayUrl, window: Window, out: &Out) -> Result<SyncDoc, u8> {
 
 /// Asks the relay what the window would bring.
 fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result<SyncDoc, u8> {
-    let config = crate::config::alone(&global.config)
-        .map_err(|errors| crate::file_error(global, &errors, "no relay is asked").print(out))?;
+    let (config, _) = crate::read_settings(global, out, "no relay is asked")?;
     let tor = probe::dials(url, &config).map_err(|failure| failure.print(out))?;
     let ((ch, pg), runtime) = crate::engines_and_runtime(User::Reader, out)?;
     let days = [window.t_from, window.t_to.saturating_sub(1)].map(created_day);
@@ -270,7 +269,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             return Ok(Err(failure));
         }
         let here = Host {
-            own: config.own_hosts.hold(url),
+            own: config.machine.own_hosts.hold(url),
             collects: config.collects(),
         };
         let probed = store
@@ -284,7 +283,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             Ok(row) => row,
             Err(no) => return Ok(Err(probe::failure_of(url, &no, false, &again))),
         };
-        let policy = config.kinds.policy();
+        let policy = config.keep.kinds.policy();
         let asks = Asking {
             policy: Arc::new(policy.clone()),
             lists: LiveLists::of(policy, kinds),

@@ -18,7 +18,6 @@ need docker "docker compose" gh git jq curl sudo fio awk
 other=$(docker ps --filter label=com.docker.compose.service=clickhouse --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
 [ -z "$other" ] || acc_fail "the installation in $other runs on this host: this script drops the page cache and fills the disks"
 backups=$(cd "$1" && pwd)
-# shellcheck disable=SC2119 # no argument: the artefact of the commit under test
 candidate
 mkdir -p "$ACC_WORK"
 root=$(docker info -f '{{.DockerRootDir}}')
@@ -31,7 +30,7 @@ cleanup() { down_all; rm -f "$ACC_WORK/fio/bulk.0.0" "$ACC_WORK/fio/fsync4k.0.0"
 trap cleanup EXIT
 install disks
 hold "$DIR" collect census
-sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$backups|" "$DIR/.env"
+set_to "$DIR" backup.to "\"file://$backups\""
 up "$DIR" clickhouse postgres
 t0=$(date +%s)
 night=$(bb "$DIR" restore --json | jq -er .plan.night) || acc_fail "$backups has not the nights of one installation"

@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::*;
 use crate::alerts;
 use crate::cli::Style;
-use crate::config;
-use crate::date::Date;
+use crate::settings::fit::Fit;
+use crate::settings::{self, Settings};
 
 /// A fixed reading time, so no case reads the clock.
 pub(crate) const NOW: i64 = 1_810_112_043_000;
@@ -23,52 +23,19 @@ pub(crate) fn no_file() -> &'static Path {
     Path::new("no-file.toml")
 }
 
-/// The limits of the shipped example file, with a two-line seed list.
-pub(crate) fn derived() -> Derived {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml");
-    derived_of(std::path::Path::new(path))
+/// The settings of a new installation with two relays to start from, and what they become in 7 GB.
+pub(crate) fn fit() -> (Settings, Fit) {
+    settings::tests::fit("", 7)
 }
 
-/// The limits of the file of `init --store nothing`: collect does not run.
-pub(crate) fn monitor_only() -> Derived {
-    of_monitor_only(derived_of)
+/// Those of an installation that keeps no event: collect does not run.
+pub(crate) fn only_measures() -> (Settings, Fit) {
+    settings::tests::fit(settings::tests::ONLY_MEASURES, 6)
 }
 
-/// What maintain starts from on that file.
-pub(crate) fn monitor_only_start() -> config::Start {
-    let today = Date::parse_day("2027-01-21").unwrap();
-    of_monitor_only(|file| config::for_role(file, config::Service::Maintain, today, None)).unwrap()
-}
-
-fn of_monitor_only<T>(read: impl FnOnce(&Path) -> T) -> T {
-    let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
-                [resources]\nmemory = \"6GB\"\n";
-    of_text(text, read)
-}
-
-fn of_text<T>(text: &str, read: impl FnOnce(&Path) -> T) -> T {
-    let (process, thread) = (std::process::id(), std::thread::current().id());
-    let name = format!("bigbrotr-limits-{process}-{thread:?}.toml");
-    let path = std::env::temp_dir().join(name);
-    std::fs::write(&path, text).unwrap();
-    let read = read(&path);
-    std::fs::remove_file(&path).unwrap();
-    read
-}
-
-/// `derived` of the file at `path`.
-pub(crate) fn derived_of(path: &std::path::Path) -> Derived {
-    let seeds = config::seeds::parse(
-        "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\n\
-         wss://relay.damus.io  # 0.178 1\nwss://nos.lol  # 0.3 1.2\n",
-    )
-    .unwrap();
-    let checked = config::check(
-        path,
-        Date::parse_day("2027-01-21").unwrap(),
-        Some(Ok(seeds)),
-    );
-    checked.valid.unwrap().1
+pub(crate) fn limits() -> Limits {
+    let (settings, fit) = fit();
+    settings.limits(&fit)
 }
 
 pub(crate) fn at(ms: i64) -> SystemTime {

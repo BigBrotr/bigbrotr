@@ -1,6 +1,6 @@
 #!/bin/sh
 # How much does NIP-85 sign in a day?
-#   sh tests/acceptance/rank.sh change [FOLDER]  on a stack with [rank] seeds and [rank.publish], in tmux, about 4
+#   sh tests/acceptance/rank.sh change [FOLDER]  on a stack with [rank] seeds and publish = true, in tmux, about 4
 #                                                days and at most 6: the assertions, the deletions and their bytes of 3 runs in a row
 #                                                (docs/spec/nip85.md#signing); reported, no pass value
 # Tools: docker compose, git, jq, awk.
@@ -35,7 +35,7 @@ change() {
     read -r last as_of key floor first previous <<EOF
 $next
 EOF
-    [ "$(echo "$key" | tr -d 0)" ] || acc_fail "run $last has no service key: [rank.publish] is off in $DIR"
+    [ "$(echo "$key" | tr -d 0)" ] || acc_fail "run $last has no service key: publish in [rank] is off in $DIR"
     if [ "$first" = 1 ]; then n=0; echo "run $last is the first of its view: not counted"; continue; fi
     [ "$key" = "$view" ] || { n=0; view=$key; }
     if [ "$as_of" = "$previous" ]; then echo "run $last has the cut of the run before it: not counted"; continue; fi

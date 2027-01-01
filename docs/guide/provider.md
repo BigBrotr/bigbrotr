@@ -18,18 +18,16 @@ install -m 600 secrets/nip85_key /mnt/stick/
 The second line keeps [a copy off this host](backup.md#what-a-backup-holds), here on a USB stick. No backup has the key, and without
 it your readers have to name a new one.
 
-**2. The settings,** in `bigbrotr.toml`. `relays` can stay empty when your client reaches the relay of the installation itself:
+**2. The settings,** in `bigbrotr.toml`. `publish_to` can stay empty when your client reaches the relay of the installation itself:
 
 ```toml
 [rank]
 seeds = ["npub1…"]
-
-[rank.publish]
-enabled = true
-relays = ["wss://relay.example.org"]
+publish = true
+publish_to = ["wss://relay.example.org"]
 ```
 
-`./bigbrotr config check` has a part `ranking`: the key that will sign, how many events go out, and where to.
+`./bigbrotr settings` says in the line `publishes` where it goes, and `./bigbrotr key` which key signs it.
 
 **3. Apply** it as [every change of the file](operate.md#change-what-is-collected). The events come after the next ranking, once a day.
 Then only what changed is sent. The first time it is all of them, for a large record tens of thousands of events: ask the operator of the
@@ -39,11 +37,11 @@ relay before.
 
 An installation with this publication on gives one event of kind 30382 for each key above the
 [floor](ranking.md#read-a-rank). To let your client use them, add the service key and the URL of a relay to your event of kind 10040,
-one tag for each value that you want. `./bigbrotr key show` prints the service key. The URL is one of two:
+one tag for each value that you want. `./bigbrotr key` prints the service key. The URL is one of two:
 
 - **Your own relay:** the address of the installation, for example `wss://bigbrotr.example.org/relay`, when your client can
   reach it ([Open it to others](public.md#internet)).
-- **Another relay:** one of `relays`, for example `wss://relay.example.org`, when it cannot.
+- **Another relay:** one of `publish_to`, for example `wss://relay.example.org`, when it cannot.
 
 Both have the same events. An example with the first one:
 

@@ -16,7 +16,7 @@
       "state": "off",
       "fix": [
         "write the URL into the secret file secrets/heartbeat_url",
-        "bigbrotr config env",
+        "bigbrotr apply",
         "docker compose up -d"
       ]
     }

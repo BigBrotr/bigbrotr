@@ -1,4 +1,4 @@
-//! Who reads and writes what in ClickHouse: the file `access.sql` (docs/spec/data.md#access-file). `config env` writes it
+//! Who reads and writes what in ClickHouse: the file `access.sql` (docs/spec/data.md#access-file). `apply` writes it
 //! into the configuration of the server (`xml`), which runs it at each start, before it answers anybody; no command runs
 //! it on a server that runs. So a program finds the rights that the server started with, and refuses those of another
 //! build (`is_of_this_build`).
@@ -62,7 +62,7 @@ pub fn fingerprint() -> String {
 
 /// Whether the server started with the file of this build, by the name of its storage of users in memory. One of an
 /// installation that started without it has the users that an earlier build made in its data folder, and a user that may
-/// not read the name is one of those. `None`: no `config env` made the configuration of this server, as in development, and
+/// not read the name is one of those. `None`: no `apply` made the configuration of this server, as in development, and
 /// each of its users is of a person.
 pub(super) async fn is_of_this_build(ch: &Client) -> Result<Option<bool>, Error> {
     let read = ch
@@ -145,7 +145,7 @@ mod tests {
         }
     }
 
-    // Property: each user of the file is one of `USERS`, whose password `config env` has. Source of truth: the text of
+    // Property: each user of the file is one of `USERS`, whose password `apply` has. Source of truth: the text of
     // the file.
     #[test]
     fn every_user_has_a_secret_file() {

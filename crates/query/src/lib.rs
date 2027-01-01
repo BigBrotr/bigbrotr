@@ -120,7 +120,7 @@ pub struct Query {
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
-    /// The storage level of each kind (`[collect.kinds]`).
+    /// The storage level of each kind (`kinds` in `[keep]`).
     kinds: KindPolicy,
     /// The name of the installation in the cut of a statistic.
     source: Source,

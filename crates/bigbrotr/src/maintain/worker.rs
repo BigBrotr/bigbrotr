@@ -37,9 +37,9 @@ use tokio::task::JoinHandle;
 use super::line::{Line, When};
 use super::search::Search;
 use super::tick::Released;
-use crate::config::QuietHour;
 use crate::date::{Date, unix_ms};
 use crate::rebuild::slice_rows;
+use crate::settings::value::QuietHour;
 
 const DAY_MS: i64 = 86_400_000;
 /// The lock of the one worker: a second maintain waits for it.
@@ -512,7 +512,7 @@ impl Worker {
     /// What a restore began, until its end.
     async fn bring_back(&self) -> Result<Turn, Error> {
         let Some(target) = &self.target else {
-            let why = "no BIGBROTR_BACKUP_URL names the target of the restore";
+            let why = "to in [backup] does not name the target of the restore";
             return Ok(Turn::Waits(Waits::Target(why.to_owned())));
         };
         let turn = save::bring_back(&self.store, target).await?;

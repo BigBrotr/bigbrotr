@@ -8,6 +8,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::status::View;
 use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
 use bigbrotr_query::status::stages::{Sizes, Stages};
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, History, MonthBytes, PartitionBytes, PartitionName};
 use bigbrotr_store::ops::prune::Month;
 use schemars::JsonSchema;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::instant;
 use crate::alerts::{self, Part};
-use crate::config::{DiskFreeMin, size};
+use crate::settings::size;
 
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -302,7 +303,7 @@ impl Months {
 pub(crate) trait Parts {
     fn collect_part(&self) -> Result<CollectDoc, ReadError>;
     fn history_part(&self) -> Result<HistoryDoc, ReadError>;
-    fn disk_part(&self, min: DiskFreeMin) -> Result<DiskDoc, ReadError>;
+    fn disk_part(&self, min: &DiskFreeMin) -> Result<DiskDoc, ReadError>;
 }
 
 /// `asks` of `HistoryDoc` and of `CollectDoc`.
@@ -394,7 +395,7 @@ impl Parts for View {
     }
 
     /// `min`: `disk_free_min` of the file, which the row does not hold.
-    fn disk_part(&self, min: DiskFreeMin) -> Result<DiskDoc, ReadError> {
+    fn disk_part(&self, min: &DiskFreeMin) -> Result<DiskDoc, ReadError> {
         let g = self.row()?;
         let guards = g.guards();
         let disk = guards.status(g.tables_bytes, g.disk, self.growth_per_day);
@@ -420,8 +421,9 @@ impl Parts for View {
             days_to_history_guard: disk.days_to_history_guard,
             disk_free_min: FreeMin {
                 setting: match min {
-                    DiskFreeMin::Auto => "auto".to_owned(),
-                    DiskFreeMin::Bytes(b) => size::text(b),
+                    // The settings never have a refusal.
+                    DiskFreeMin::Auto | DiskFreeMin::Refusal(_) => "auto".to_owned(),
+                    DiskFreeMin::Bytes(b) => size::text(*b),
                     DiskFreeMin::Percent(p) => format!("{p}%"),
                 },
                 bytes: guards.refuse,

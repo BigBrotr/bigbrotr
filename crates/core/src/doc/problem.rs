@@ -124,7 +124,7 @@ problem_types! {
         "Read `--help` of the command.";
     Config = "config", 400,
         "The command cannot run with this `bigbrotr.toml`.",
-        "Run `bigbrotr config check`.";
+        "Run `bigbrotr settings`.";
     RelayUrl = "relay-url", 400,
         "The text is not a relay URL that the URL rules accept.",
         "Write it as `wss://host`.";
@@ -195,8 +195,8 @@ problem_types! {
         "The command was stopped from the keyboard.",
         "Run it again.";
     NoBackupTarget = "no-backup-target", 400,
-        "The command needs a backup target, and `.env` names none.",
-        "Set `BIGBROTR_BACKUP_URL`.";
+        "The command needs a backup target, and the settings name none.",
+        "Write `to` in `[backup]` of `bigbrotr.toml`.";
     BackupRefused = "backup-refused", 400,
         "The backup command refuses its input.",
         "Change what `fix` names.";

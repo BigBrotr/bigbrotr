@@ -292,7 +292,7 @@ fn precedence_table() {
             PolicyError::EphemeralLean(r(0, 65535)),
         ),
         (
-            "partly overlapping ranges (the config check example)",
+            "partly overlapping ranges",
             vec![(r(1000, 2000), Meta), (r(1500, 2500), Lean)],
             PolicyError::Overlap(r(1000, 2000), r(1500, 2500)),
         ),

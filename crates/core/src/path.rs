@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(l.kept(), Kept::default());
     }
 
-    // Property: every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
+    // Property: every value that `settings` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
     // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
     // unpaced (`Table::pace` reads a zero gap as no pace). Source of truth: the formula of
     // docs/spec/config.md#resources, checked by the definition of the ceiling: the smallest whole m with m × parts >=

@@ -1,8 +1,8 @@
 # Backup
 
 With a [backup target](setup.md#backup), BigBrotr saves itself there every night: what came in on the day that is over, the
-settings and the small tables. Each month is saved again from the start within 90 nights. You do nothing. The hour is `quiet_hour` in
-`bigbrotr.toml`: 03:00 of your time when you did not change it. `./bigbrotr status` says how old the last backup is, and the
+settings and the small tables. Each month is saved again from the start within 90 nights. You do nothing. The hour is `quiet_hour` under
+`[machine]` in `bigbrotr.toml`: 03:00 of your time when you did not change it. `./bigbrotr status` says how old the last backup is, and the
 alert `BackupLate` comes after 26 hours without one.
 
 ## Look at it
@@ -48,7 +48,7 @@ database. The next night saves a damaged copy again.
 |---|---|
 | every event, with the relays that had it and when it was first seen | the secrets and the keys |
 | the relays, their checks and their history | the lookup tables: they are built again after a restore |
-| `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
+| `bigbrotr.toml`, as the last `apply` read it | `secrets/`, `compose.override.yaml`, `local/` |
 
 **The keys.** `secrets/identity_key` is the name of the installation, and no backup has it. The same is true of `probe_key` and
 `nip85_key` when you made one, and of the file of `key_file`. Copy them to a place that is not this host, and that only you can
@@ -61,7 +61,7 @@ install -m 600 secrets/identity_key /mnt/stick/
 
 ## How far back
 
-30 nights, or as `backups` in `bigbrotr.toml` says (`backups = "90 days"` in `[resources]`). The events stand once at the
+30 nights, or as `days` under `[backup]` in `bigbrotr.toml` says (`days = "90 days"`). The events stand once at the
 target and not once for each night, so more nights cost little: each has the small tables alone.
 
 What you delete with `prune` is in the copy of its month until that month is saved again, within 90 nights.

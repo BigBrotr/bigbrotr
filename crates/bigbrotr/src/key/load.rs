@@ -1,8 +1,7 @@
-//! The one loader of the key files (docs/spec/security.md#secrets): `config check` and the start of a role read them
+//! The one loader of the key files: `apply` and the start of a role read them
 //! here, under the file rules, the key format and the one separation rule. A message names a file, a rule or an npub,
 //! never a byte of a secret.
 
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::PubKey;
@@ -12,7 +11,10 @@ use bigbrotr_core::sign::{Nip85Secret, RANK_ALGORITHM, SecretKey, Signer, derive
 use bigbrotr_store::migrations::secret::Refused;
 
 use super::{npub_text, parse_key, shown};
-use crate::config::{Finding, IDENTITY_NPUB};
+use crate::settings::Finding;
+
+/// The npub of the identity key, for a service that does not have the key: `apply` writes it into `compose.yaml`.
+pub(crate) const IDENTITY_NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 
 /// The folder of the Compose secrets in a role. The `cli` service has the same files in `BIGBROTR_SECRETS_DIR`.
 pub(crate) const MOUNTED: &str = "/run/secrets";
@@ -118,14 +120,14 @@ pub(crate) struct Need {
     /// The role that signs with it, and what for.
     pub(crate) role: &'static str,
     pub(crate) purpose: &'static str,
-    /// The error of a key that cannot be used; its message is the value: `write_probe = true`.
+    /// Where the setting stands that needs it.
     pub(crate) error: Finding,
 }
 
 impl Need {
     fn error(&self, why: &str) -> Finding {
         let mut error = self.error.clone();
-        error.message = format!("{} needs {}, and {why}", error.message, self.file.named());
+        error.message = format!("it needs {} {}, and {why}", self.file.named(), self.purpose);
         error
     }
 }
@@ -252,17 +254,14 @@ impl Needs {
             || Finding {
                 key: match b {
                     KeyFile::Probe => "census.write_probe".into(),
-                    KeyFile::Nip85 => "rank.publish.enabled".into(),
+                    KeyFile::Nip85 => "rank.publish".into(),
                     _ => "census.publish.key_file".into(),
                 },
                 line: None,
-                column: None,
-                rule: String::new(),
                 message: String::new(),
             },
             |need| need.error.clone(),
         );
-        error.rule = "key-separation".into();
         error.message = format!(
             "{} and {name} are one key, {}: {why}",
             a.named(),
@@ -278,13 +277,6 @@ pub(super) fn service_key(secret: &SecretKey, view: &[u8; 32]) -> Option<Signer>
     derive_service_key(&Nip85Secret::from(secret), RANK_ALGORITHM, view).ok()
 }
 
-/// The public key of the identity key of this installation, when its file is there and passes the rules.
-pub(crate) fn identity(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
-    let path = KeyFile::Identity.path(None, env)?;
-    let key = read(KeyFile::Identity, &path).ok()?;
-    Some(key.public_key())
-}
-
 /// The identity key, for a command that does what a role does with it; `Err`: why its file cannot be used.
 pub(crate) fn identity_signer(env: impl Fn(&str) -> Option<String>) -> Result<Signer, String> {
     // Its path never misses.
@@ -292,7 +284,7 @@ pub(crate) fn identity_signer(env: impl Fn(&str) -> Option<String>) -> Result<Si
     read(KeyFile::Identity, &path).map(Signer::from)
 }
 
-/// The public identity key as `config env` writes it into `.env`, for a role that does not hold the file.
+/// The public identity key, for a role that does not hold the file.
 pub(crate) fn identity_npub(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
     match decode(env(IDENTITY_NPUB)?.trim()).ok()? {
         Input::Author(key) => Some(key),
@@ -300,29 +292,19 @@ pub(crate) fn identity_npub(env: impl Fn(&str) -> Option<String>) -> Option<PubK
     }
 }
 
-/// The mode of `file`, as `0600`, with the `[census.publish] key_file` of the file; `None`: there is none.
-pub(crate) fn file_mode(
-    file: KeyFile,
-    key_file: Option<&str>,
-    env: impl Fn(&str) -> Option<String>,
-) -> Option<String> {
-    let path = file.path(key_file, env)?;
-    let file = std::fs::metadata(path).ok()?;
-    Some(super::mode(file.mode() & 0o777))
-}
-
 /// The key of the file at `path`; `Err` says what is wrong with it and how to mend it.
 fn read(file: KeyFile, path: &Path) -> Result<SecretKey, String> {
     let bad = |why: String| format!("{} cannot be used: {why}", shown(path));
-    let owner = crate::deploy::owner_of_key(path).map_err(|why| bad(why.what))?;
-    let secret = owner.read(path).map_err(|why| match why {
-        Refused::Missing => file.missing(path),
-        Refused::Mode(_) => bad(format!(
-            "{why}; run: chmod 600 {}",
-            shell_word(&shown(path))
-        )),
-        _ => bad(why.to_string()),
-    })?;
+    let secret = crate::install::owner_of_key(path)
+        .read(path)
+        .map_err(|why| match why {
+            Refused::Missing => file.missing(path),
+            Refused::Mode(_) => bad(format!(
+                "{why}; run: chmod 600 {}",
+                shell_word(&shown(path))
+            )),
+            _ => bad(why.to_string()),
+        })?;
     parse_key(secret.bytes())
         .map(|(key, _)| key)
         .map_err(|why| {

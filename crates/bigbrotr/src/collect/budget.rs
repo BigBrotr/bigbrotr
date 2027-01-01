@@ -34,7 +34,7 @@ pub(super) struct Budget {
     /// A count whose PostgreSQL connection ended can be in the row already; then the relay counts one more than it got,
     /// never one less.
     waiting: VecDeque<NewConnection>,
-    /// `[resources] new_connections_per_second`, the most that the pace of the installation can be.
+    /// `[machine] new_connections_per_second`, the most that the pace of the installation can be.
     key: u32,
 }
 

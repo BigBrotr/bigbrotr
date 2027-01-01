@@ -305,7 +305,7 @@ fn growth(doc: &DiskDoc) -> Vec<String> {
     facts
 }
 
-/// `disk_free_min = auto: 1.2 × the largest month of the record (events/202705, 26 GB) = 31 GB`.
+/// `disk_free = auto: 1.2 × the largest month of the record (events/202705, 26 GB) = 31 GB`.
 fn setting(doc: &DiskDoc) -> String {
     let min = &doc.disk_free_min;
     let bytes = disk_size(min.bytes);
@@ -319,7 +319,7 @@ fn setting(doc: &DiskDoc) -> String {
         (None, "auto") => format!("auto = {bytes}"),
         (_, size) => format!("{} = {bytes}", inert(size)),
     };
-    format!("disk_free_min = {why}")
+    format!("disk_free = {why}")
 }
 
 /// One row for each threshold, the highest first: what stops there, and what holds now.
@@ -446,13 +446,13 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         ways.push((
             format!("bigbrotr prune --before {before} --dry-run"),
             format!(
-                "what dropping the months before {before} frees (move since forward first); the other prune forms \
+                "what dropping the months before {before} frees (change events in [keep] first); the other prune forms \
                  free space only above the history guard"
             ),
         ));
     }
     ways.push((
-        "a lower level in [collect.kinds]".to_owned(),
+        "less of some kinds, by kinds in [keep]".to_owned(),
         format!("keep less from now on, after\n{APPLY}"),
     ));
     ways.push((

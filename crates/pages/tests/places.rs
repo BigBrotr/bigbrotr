@@ -170,10 +170,11 @@ fn a_page_says_the_words_of_nostr() {
         "app", "login", "down", "topic", "sync",
     ];
     /// Where the word is a name of a NIP or the word itself.
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
         // of an author
         "one person who mended",
         "i will post",
+        "login-link",
         "log in at /login",
         "login link",
         "clickhouse_user",

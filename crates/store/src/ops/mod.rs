@@ -42,28 +42,23 @@ pub const REBUILT: [Locator; 6] = [
     Locator::ByArrival,
 ];
 
-/// The one way to apply a change of `bigbrotr.toml`, of `.env` or of the secret files (docs/spec/config.md#reload).
-pub const APPLY: &str = "bigbrotr config env && docker compose up -d";
+/// The one way to use a change of `bigbrotr.toml` or of the secret files.
+pub const APPLY: &str = "bigbrotr apply";
 
-/// `APPLY` as the steps of a document.
-pub fn apply_steps() -> Vec<String> {
-    APPLY.split(" && ").map(str::to_owned).collect()
-}
-
-/// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
-/// found no error: `[resources] disk_free_min` and `backups`, and the ClickHouse share of its `memory`.
+/// What the store takes from the settings of the app: `disk_free` and the part of ClickHouse in the memory of `[machine]`,
+/// and `days` of `[backup]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub disk_free_min: DiskFreeMin,
-    /// `[resources] backups`: so many nights can be brought back.
+    /// So many nights can be brought back.
     pub nights: u32,
-    /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares): `doctor` reads the record
+    /// The part of ClickHouse in the memory, in bytes: `doctor` reads the record
     /// checks with half of it as their memory limit, at most 8 GB (docs/spec/data.md#write-chain).
     pub clickhouse_share: u64,
 }
 
-/// What a command needs from outside the store: the configuration file with its `[resources] disk_free_min` and its
-/// ClickHouse share. A database command does not read the configuration
+/// What a command needs from outside the store: what it takes from the settings. A database command does not read the
+/// configuration
 /// file: the app that has read and checked it sets `config`. clap fills it with `Default`: the environment of the
 /// process, and no `config`, so a command that needs it and was not given it never guesses a `disk_free_min` that
 /// differs from the file collect runs with.
@@ -74,7 +69,7 @@ pub struct Facts {
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
-    /// reads it from the file and `.env`: a warning of `doctor`.
+    /// reads it: a warning of `doctor`.
     pub public_without_proxy: bool,
     /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
     /// `None`: the app did not read them.
@@ -112,7 +107,7 @@ pub enum OpsCmd {
         /// Exit 3 when a warning is found, as on a problem
         #[arg(long)]
         strict: bool,
-        /// Print one JSON document for a bug report: doctor, status, status census and config check, with no secret and
+        /// Print one JSON document for a bug report: doctor, status, status census and settings, with no secret and
         /// no relay URL
         // The binary makes it: the documents of the other commands are not of this crate.
         #[arg(long)]

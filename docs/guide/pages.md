@@ -1,6 +1,6 @@
 # The pages in a browser
 
-`./bigbrotr open` prints the link that opens them on this host, and [Open it to others](public.md) says how others get in.
+`./bigbrotr login-link` prints the link that opens them on this host, and [Open it to others](public.md) says how others get in.
 
 Each page has a word, and the same word gives its data and its command. The page of an event is `/event/ID`, its data is
 `/v1/event/ID`, and in a terminal it is `./bigbrotr event ID`. All three say the same.

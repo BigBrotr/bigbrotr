@@ -17,8 +17,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::alerts::by_id;
-use crate::cli::{Command, ConfigCmd, Global, Out, StatusArgs, StatusPart, json_line};
-use crate::doc::ConfigCheckDoc;
+use crate::cli::{Command, Global, Out, StatusArgs, StatusPart, json_line};
+use crate::settings::show::{SettingsArgs, SettingsDoc};
 
 /// The last line on stderr: the one thing that a maintainer asks for and that no command here can read.
 const LOGS: &str = "add the logs: docker compose logs --since 1h --no-color > logs.txt";
@@ -41,9 +41,9 @@ pub(crate) struct ReportDoc {
     /// The document of `status census`; null when it gave none.
     #[schemars(schema_with = "part::<CensusStatusDoc>")]
     status_census: Value,
-    /// The document of `config check`; null when it gave none.
-    #[schemars(schema_with = "part::<ConfigCheckDoc>")]
-    config_check: Value,
+    /// The document of `settings`; null when it gave none.
+    #[schemars(schema_with = "part::<SettingsDoc>")]
+    settings: Value,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -115,16 +115,12 @@ pub(crate) fn command(full: bool, strict: bool, probe: bool, global: &Global, ou
     let status = |part| Command::Status(StatusArgs { part, watch: false });
     let (first, _) = document(status(None));
     let (census, _) = document(status(Some(StatusPart::Census)));
-    let (config, _) = document(Command::Config(ConfigCmd::Check {
-        file: None,
-        strict: false,
-        kinds: Vec::new(),
-    }));
-    let settings = settings();
+    let (settings, _) = document(Command::Settings(SettingsArgs::default()));
+    let around = around();
     let strip = Strip {
         relays: relay_numbers(),
-        names: names(&settings, &global.config, &config),
-        secrets: secrets(&settings),
+        names: names(&around, &global.own(), &settings),
+        secrets: secrets(&around),
     };
     let doc = ReportDoc {
         format: ReportFormat::V1,
@@ -133,7 +129,7 @@ pub(crate) fn command(full: bool, strict: bool, probe: bool, global: &Global, ou
         doctor: strip.value(doctor),
         status: strip.value(first),
         status_census: strip.value(census),
-        config_check: strip.value(without_text(config)),
+        settings: strip.value(without_text(settings)),
     };
     let printed = match json_line(&doc) {
         Ok(text) => out.raw(&text),
@@ -166,44 +162,24 @@ fn relay_numbers() -> HashMap<String, u32> {
     relays.map(|r| (r.url, r.id.0)).collect()
 }
 
-/// The document of `config check` without the text of the operator: the value of a key has no type of its own, so a
-/// number, a truth value and a word of the program stay, and any other text goes, also that of a key that a later
-/// version adds. A list with such a text, as the relays, is its length.
-fn without_text(mut config: Value) -> Value {
-    let values = config.get_mut("values").map(Value::take);
-    // `identity.contact` stands behind the page of the software.
-    if let Some((software, _)) = config["relays_see"]
-        .as_str()
-        .and_then(|s| s.split_once("; "))
-    {
-        config["relays_see"] = format!("{software}; {TEXT})").into();
-    }
-    for list in ["errors", "warnings", "notes"] {
-        if let Some(findings) = config.get_mut(list) {
-            *findings = each_text(findings.take(), &no_quoted);
+/// The document of `settings` without the text of the operator: a number, a truth value and a word of the program stay,
+/// and any other text goes, also that of a setting that a later version adds. A list with such a text, as the relays, is
+/// its length.
+fn without_text(mut doc: Value) -> Value {
+    for list in ["errors", "warnings"] {
+        let of_list = doc.get_mut(list).and_then(Value::as_array_mut);
+        for finding in of_list.into_iter().flatten() {
+            finding["message"] = each_text(finding["message"].take(), &no_quoted);
         }
     }
-    if let Some(Value::Array(settings)) = values {
-        let settings = settings.into_iter().map(|mut setting| {
-            setting["value"] = shown(setting["value"].take());
-            setting
-        });
-        config["values"] = settings.collect();
+    let settings = doc.get_mut("settings").and_then(Value::as_array_mut);
+    for setting in settings.into_iter().flatten() {
+        setting["value"] = shown(setting["value"].take());
     }
-    if let Some(Value::Array(changes)) = config.get_mut("changes") {
-        for change in changes {
-            // What a list gains and loses comes with its items.
-            let of_a_list = change["old"].is_array() || change["new"].is_array();
-            for value in ["old", "new"] {
-                change[value] = shown(change[value].take());
-            }
-            if of_a_list {
-                let no_items = |text: &str| text.split(": ").next().unwrap_or(text).to_owned();
-                change["effects"] = each_text(change["effects"].take(), &no_items);
-            }
-        }
+    if let Some(url) = doc.pointer_mut("/plan/url").filter(|url| url.is_string()) {
+        *url = TEXT.into();
     }
-    config
+    doc
 }
 
 /// In the place of a text of the operator.
@@ -266,10 +242,10 @@ fn is_word(text: &str) -> bool {
         "auto",
         "off",
         "on",
-        "full",
-        "lean",
-        "meta",
-        "skip",
+        "new",
+        "whole",
+        "without text",
+        "not kept",
         "clearnet",
         "tor",
         "private",
@@ -290,7 +266,7 @@ fn is_word(text: &str) -> bool {
             })
     };
     // The offset of a `quiet_hour` says where its operator lives, so one with an offset is no word.
-    let hour = || crate::config::QuietHour::parse(text).is_some() && text.len() == 5;
+    let hour = || crate::settings::value::QuietHour::parse(text).is_some() && text.len() == 5;
     let unit = text.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
     let digits = text.len() - unit.len();
     WORDS.contains(&text)
@@ -418,18 +394,18 @@ fn is_token(c: char) -> bool {
     c.is_alphanumeric() || c == '-' || c == '_'
 }
 
-/// What the operator set around the file: the variables of this process and the lines of the `.env` of the install
-/// folder.
-fn settings() -> Vec<(String, String)> {
+/// What the operator set around the file: the variables of this process.
+fn around() -> Vec<(String, String)> {
     let text = |text: std::ffi::OsString| text.to_string_lossy().into_owned();
-    let process = std::env::vars_os().map(|(k, v)| (text(k), text(v)));
-    process.chain(crate::deploy::env::set_here()).collect()
+    std::env::vars_os()
+        .map(|(k, v)| (text(k), text(v)))
+        .collect()
 }
 
-/// What tells a stranger whose installation this is: each folder, file, host and user that `settings` and the values of
+/// What tells a stranger whose installation this is: each folder, file, host and user that `around` and the values of
 /// the file name, every other value of the file that is no word of the program, `file` itself, and the host, the user
 /// and the folders of this process. The longest first, so that a folder goes before the one that holds it.
-fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<String> {
+fn names(around: &[(String, String)], file: &Path, settings: &Value) -> Vec<String> {
     /// The names that the release gives to its services, logins and folders, and the loopback host.
     const OURS: &[&str] = &[
         "bigbrotr",
@@ -453,9 +429,9 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
         "secrets",
     ];
     let mut found = vec![file.display().to_string()];
-    for (key, value) in settings {
+    for (key, value) in around {
         match key.as_str() {
-            "HOME" | "USER" | "LOGNAME" | "HOSTNAME" | "BIGBROTR_DOMAIN" | "BIGBROTR_INSTANCE" => {
+            "HOME" | "USER" | "LOGNAME" | "HOSTNAME" => {
                 found.push(value.clone());
             }
             "BIGBROTR_CLICKHOUSE_URL" | "BIGBROTR_POSTGRES_URL" => {
@@ -465,7 +441,7 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
             _ if key.starts_with("BIGBROTR_") => {
                 named(value, &mut found);
                 // Its value is a path, also with no `/` in it.
-                if ["_CONFIG", "_DATA", "_DIR", "_FILE", "_SEEDS"]
+                if ["_CONFIG", "_DIR", "_FILE", "_SEEDS"]
                     .iter()
                     .any(|of_a_path| key.ends_with(of_a_path))
                 {
@@ -478,7 +454,7 @@ fn names(settings: &[(String, String)], file: &Path, config: &Value) -> Vec<Stri
     let here = std::env::current_dir();
     found.extend(here.map(|folder| folder.display().to_string()));
     found.extend(std::fs::read_to_string("/proc/sys/kernel/hostname"));
-    let settings = config["values"].as_array().into_iter().flatten();
+    let settings = settings["settings"].as_array().into_iter().flatten();
     let mut values: Vec<&Value> = settings.map(|setting| &setting["value"]).collect();
     while let Some(value) = values.pop() {
         match value {
@@ -551,16 +527,16 @@ fn named(value: &str, found: &mut Vec<String>) {
 }
 
 /// The parts of each secret that this process can read: of the files in the secrets folder and of those that a variable
-/// `*_FILE` names, and the password of each URL in `settings`. A text is compared part by part, so a secret that
+/// `*_FILE` names, and the password of each URL in `around`. A text is compared part by part, so a secret that
 /// stands inside a longer word changes nothing. A part that is itself a plain word (no digit and no capital) or shorter
 /// than 8 stays: with a hole for every `bigbrotr` of a report, a password `bigbrotr` would be easy to read.
-fn secrets(settings: &[(String, String)]) -> HashSet<String> {
+fn secrets(around: &[(String, String)]) -> HashSet<String> {
     let folder = std::fs::read_dir(Facts::default().secrets)
         .into_iter()
         .flatten();
     let mut files: Vec<PathBuf> = folder.flatten().map(|file| file.path()).collect();
     let mut texts = Vec::new();
-    for (name, value) in settings {
+    for (name, value) in around {
         if ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"].contains(&name.as_str()) {
             texts.extend(bigbrotr_store::engine_names(value).1);
         }
@@ -671,13 +647,8 @@ mod tests {
     #[test]
     fn names_of_an_installation() {
         let settings = [
-            ("BIGBROTR_DATA", "/srv/MARK it's/data/"),
             ("BIGBROTR_UID", "4242"),
             ("BIGBROTR_VERSION", "0.5.0"),
-            (
-                "BIGBROTR_BACKUP_URL",
-                "s3://buck-MARK/to/MARK?endpoint=https://s3.MARK.net:9&region=eu",
-            ),
             (
                 "BIGBROTR_POSTGRES_URL",
                 "postgres://user-MARK:pass@[fd00::MARK]:5432/bigbrotr",
@@ -687,16 +658,19 @@ mod tests {
                 "http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr",
             ),
             ("BIGBROTR_SEEDS", "file:///seeds/MARK"),
-            ("BIGBROTR_DOMAIN", "MARK.example.org"),
             ("EDITOR", "/usr/bin/other"),
         ];
         let settings = settings.map(|(k, v)| (k.to_owned(), v.to_owned()));
-        let config = json!({ "values": [
-            { "key": "identity.name", "value": "The MARK archive" },
-            { "key": "collect.relays", "value": ["wss://a.example.com/MARK"] },
-            { "key": "collect.keep", "value": "18 months" },
-            { "key": "search.kinds", "value": "text" },
-            { "key": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
+        let backup = "s3://buck-MARK/to/MARK?endpoint=https://s3.MARK.net:9&region=eu";
+        let config = json!({ "settings": [
+            { "name": "machine.data", "value": "/srv/MARK it's/data/" },
+            { "name": "backup.to", "value": backup },
+            { "name": "serve.url", "value": "https://MARK.example.org" },
+            { "name": "identity.name", "value": "The MARK archive" },
+            { "name": "collect.relays", "value": ["wss://a.example.com/MARK"] },
+            { "name": "keep.events", "value": "18 months" },
+            { "name": "search.kinds", "value": "text" },
+            { "name": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
         ] });
         let names = names(&settings, Path::new("./MARK.toml"), &config);
         for name in [
@@ -770,7 +744,7 @@ mod tests {
             ),
             ("BIGBROTR_SEEDS", "seeds-MARK.txt", &["seeds-MARK.txt"]),
             ("BIGBROTR_NOTIFY_URL_FILE", "MARK", &["MARK"]),
-            ("BIGBROTR_DATA", "data-MARK", &["data-MARK"]),
+            ("BIGBROTR_DATA_DIR", "data-MARK", &["data-MARK"]),
         ] {
             let settings = of(key, value);
             let names = names(
@@ -794,81 +768,81 @@ mod tests {
     }
 
     // Property: of the values of the file only a number, a truth value, a word of the program, a kind, a size and a day
-    // stay; a list with any other text is its length, and any other text goes, also for a key that this build does not
-    // know, in a finding (in either quotes, with an escaped quote, with no closing one, with a user before its host)
-    // and in the contact of the User-Agent. A change of the file keeps its words the same way, and what a list gains
-    // is a number. Source of truth: docs/spec/cli.md#doctor, the values written here.
+    // stay; a list with any other text is its length, and any other text goes, also for a setting that this build does
+    // not know, and in a finding (in either quotes, with an escaped quote, with no closing one, with a user before its
+    // host). Source of truth: the values written here.
     #[test]
     fn no_text_of_the_operator() {
+        let settings = [
+            (
+                "collect.relays",
+                json!(["wss://a.example.com/MARK", "wss://b.example.com"]),
+                json!(2),
+            ),
+            (
+                "collect.networks",
+                json!(["clearnet", "tor"]),
+                json!(["clearnet", "tor"]),
+            ),
+            ("keep.events", json!("18 months"), json!("18 months")),
+            ("search.kinds", json!("text"), json!("text")),
+            ("rank.from", json!("2024-02-29"), json!("2024-02-29")),
+            ("machine.disk_free", json!("5%"), json!("5%")),
+            ("machine.cores", json!(12), json!(12)),
+            (
+                "machine.later",
+                json!({ "live": 3, "by": "MARK" }),
+                json!({ "live": 3, "by": "(text)" }),
+            ),
+            ("machine.quiet_hour", json!("03:00"), json!("03:00")),
+            ("machine.quiet_hour", json!("03:00+09:00"), json!("(text)")),
+            ("later.token", json!("MARK"), json!("(text)")),
+            ("later.pin", json!("123456"), json!("(text)")),
+            ("later.on", json!(true), json!(true)),
+        ];
+        let of = |value: fn(&(&str, Value, Value)) -> Value| -> Vec<Value> {
+            settings
+                .iter()
+                .map(|one| json!({ "name": one.0, "value": value(one) }))
+                .collect()
+        };
+        let messages = [
+            (
+                "token = \"MARK\": wrong type; don't quote; write access = \"public\"",
+                "token = \"(text)\": wrong type; don't quote; write access = \"public\"",
+            ),
+            (
+                "token = 'MARK': unknown level 'MARK'; write \"30000-39999\" = \"whole\"",
+                "token = '(text)': unknown level '(text)'; write \"30000-39999\" = \"whole\"",
+            ),
+            (
+                "token = [\"a\\\"MARK\", \"MARK\"]: write 3",
+                "token = [\"(text)\", \"(text)\"]: write 3",
+            ),
+            (
+                "relays[0] = \"wss://a.example.com/…\": twice, \"b.example.com\" \"wss://c MARK\"",
+                "relays[0] = \"wss://a.example.com/…\": twice, \"(text)\" \"(text)\"",
+            ),
+            (
+                "nip05 = …@MARK\": write \"MARK",
+                "nip05 = \"(text)\": write \"(text)",
+            ),
+            (
+                r"of uid 0: sudo chown -R 1:1 '/srv/MARK'\''s/data'",
+                "of uid 0: sudo chown -R 1:1 '(text)'",
+            ),
+        ];
         let config = json!({
-            "values": [
-                { "key": "collect.relays", "value": ["wss://a.example.com/MARK", "wss://b.example.com"] },
-                { "key": "collect.networks", "value": ["clearnet", "tor"] },
-                { "key": "collect.keep", "value": "18 months" },
-                { "key": "search.kinds", "value": "text" },
-                { "key": "collect.since", "value": "2024-02-29" },
-                { "key": "resources.disk_free_min", "value": "5%" },
-                { "key": "resources.memory", "value": 12 },
-                { "key": "resources.connections", "value": { "live": 3, "by": "MARK" } },
-                { "key": "resources.quiet_hour", "value": "03:00" },
-                { "key": "resources.quiet_hour", "value": "03:00+09:00" },
-                { "key": "later.token", "value": "MARK" },
-                { "key": "later.pin", "value": "123456" },
-                { "key": "later.on", "value": true },
-            ],
-            "changes": [
-                { "key": "identity.name", "old": "MARK", "new": "all", "effects": [] },
-                { "key": "collect.default", "old": "full", "new": "meta", "effects": [
-                    { "text": "2 events stay: 9 bytes", "run": "bigbrotr prune --kinds 1" },
-                ] },
-                { "key": "census.directories", "old": ["MARK"], "new": ["a", "MARK"], "effects": [
-                    { "text": "added 1 item: MARK", "run": null },
-                ] },
-            ],
-            "relays_see": "bigbrotr/1 (+https://example.org/operators; mailto:MARK@example.org)",
-            "errors": [
-                { "message": "token = \"MARK\": wrong type; don't quote; write auth = \"on\"" },
-                { "message": "token = 'MARK': unknown level 'MARK'; write \"30000-39999\" = \"meta\"" },
-                { "message": "token = [\"a\\\"MARK\", \"MARK\"]: write 3" },
-                { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"b.example.com\" \"wss://c MARK\"" },
-                { "message": "nip05 = …@MARK\": write \"MARK" },
-                { "message": r"of uid 0: sudo chown -R 1:1 '/srv/MARK'\''s/data'" },
-            ],
+            "settings": of(|one| one.1.clone()),
+            "errors": messages.map(|(said, _)| json!({ "message": said })),
+            "warnings": [],
+            "plan": { "url": "https://MARK.example.org", "cores": 4 },
         });
         let expected = json!({
-            "values": [
-                { "key": "collect.relays", "value": 2 },
-                { "key": "collect.networks", "value": ["clearnet", "tor"] },
-                { "key": "collect.keep", "value": "18 months" },
-                { "key": "search.kinds", "value": "text" },
-                { "key": "collect.since", "value": "2024-02-29" },
-                { "key": "resources.disk_free_min", "value": "5%" },
-                { "key": "resources.memory", "value": 12 },
-                { "key": "resources.connections", "value": { "live": 3, "by": "(text)" } },
-                { "key": "resources.quiet_hour", "value": "03:00" },
-                { "key": "resources.quiet_hour", "value": "(text)" },
-                { "key": "later.token", "value": "(text)" },
-                { "key": "later.pin", "value": "(text)" },
-                { "key": "later.on", "value": true },
-            ],
-            "changes": [
-                { "key": "identity.name", "old": "(text)", "new": "all", "effects": [] },
-                { "key": "collect.default", "old": "full", "new": "meta", "effects": [
-                    { "text": "2 events stay: 9 bytes", "run": "bigbrotr prune --kinds 1" },
-                ] },
-                { "key": "census.directories", "old": 1, "new": 2, "effects": [
-                    { "text": "added 1 item", "run": null },
-                ] },
-            ],
-            "relays_see": "bigbrotr/1 (+https://example.org/operators; (text))",
-            "errors": [
-                { "message": "token = \"(text)\": wrong type; don't quote; write auth = \"on\"" },
-                { "message": "token = '(text)': unknown level '(text)'; write \"30000-39999\" = \"meta\"" },
-                { "message": "token = [\"(text)\", \"(text)\"]: write 3" },
-                { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"(text)\" \"(text)\"" },
-                { "message": "nip05 = \"(text)\": write \"(text)" },
-                { "message": "of uid 0: sudo chown -R 1:1 '(text)'" },
-            ],
+            "settings": of(|one| one.2.clone()),
+            "errors": messages.map(|(_, kept)| json!({ "message": kept })),
+            "warnings": [],
+            "plan": { "url": "(text)", "cores": 4 },
         });
         assert_eq!(without_text(config), expected);
         // A command that gave a problem has no values.

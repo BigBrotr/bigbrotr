@@ -2,6 +2,7 @@
 
 use bigbrotr_core::doc::{RoleState, VerdictState};
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level, Method, Received, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -27,7 +28,7 @@ use crate::collect::Collecting;
 use crate::maintain::worker::tests::work;
 use crate::render;
 use crate::status::Engines;
-use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
+use crate::status::tests::{NOW, PIPE, TTY, at, fit, governor, limits, only_measures, part};
 
 #[path = "../../../tests/maintain/held.rs"]
 pub(in crate::maintain) mod held;
@@ -42,7 +43,7 @@ pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
         nights: 141,
-        clickhouse_share: derived().split.clickhouse,
+        clickhouse_share: fit().1.split.part(Service::Clickhouse),
     }
 }
 
@@ -67,7 +68,7 @@ pub(in crate::maintain) async fn maintain<'a>(
     Maintain {
         store: db.store(),
         coordination,
-        keys: derived().keys,
+        limits: limits(),
         listed: None,
         target: None,
         guards: None,
@@ -296,7 +297,7 @@ async fn tick_names_the_lock_it_waits_for() {
             (value.is_some(), value.is_some())
         );
         let rows = crate::status::read(&mut reader, at(now)).await.unwrap();
-        let verdict = crate::status::build(&rows, &derived().limits(), now)
+        let verdict = crate::status::build(&rows, &limits(), now)
             .unwrap()
             .doc
             .verdict;
@@ -320,7 +321,8 @@ async fn governor_row_with_no_collect() {
     let db = TempDb::new().await;
     let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
-    m.keys = monitor_only().keys;
+    let (settings, of_memory) = only_measures();
+    m.limits = settings.limits(&of_memory);
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for now in [NOW, NOW + 40_000] {
         m.tick(at(now)).await;
@@ -328,7 +330,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.limits, now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());
@@ -402,7 +404,7 @@ async fn collection_paused_is_critical() {
         }
 
         let rows = status::read(&mut reader, at(now)).await.unwrap();
-        let doc = status::build(&rows, &m.keys.limits(), now).unwrap().doc;
+        let doc = status::build(&rows, &m.limits, now).unwrap().doc;
         let (role, verdict) = (doc.roles.collect.unwrap().state, doc.verdict);
         let sent: Vec<(String, Kind)> = std::iter::from_fn(|| posts.try_recv().ok())
             .map(|got| super::tests::doc(&got))
@@ -1353,7 +1355,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
-    let view = crate::status::build(&rows, &derived().limits(), NOW).unwrap();
+    let view = crate::status::build(&rows, &limits(), NOW).unwrap();
     assert_eq!(view.doc.verdict.reason.as_deref(), Some("RoleDown"));
     let targets = || courier(Some(hook.clone()), Some(beats.clone()));
     let mut m = maintain(&db, &url, targets()).await;
@@ -2421,7 +2423,7 @@ async fn keep_announcement() {
         m.status(at(NOW), State::Idle).await.unwrap();
         let view = crate::status::view(
             &Engines::of_postgres(db.postgres_url()),
-            &derived().limits(),
+            &limits(),
             crate::status::tests::no_file(),
             NOW,
         )
@@ -2490,7 +2492,7 @@ async fn setup_gaps_do_not_set_verdict() {
     unlock(m).await;
     let v = crate::status::view(
         &Engines::of_postgres(&url),
-        &derived().limits(),
+        &limits(),
         crate::status::tests::no_file(),
         NOW,
     )
@@ -2516,7 +2518,7 @@ async fn setup_gaps_do_not_set_verdict() {
         let doc = doctor::run(db.store(), false, &facts).await.unwrap();
         (doc.summary.warn, doc.summary.fail, doc)
     };
-    let (gaps, _) = crate::config::setup_gaps(|_| None, false);
+    let gaps = crate::settings::setup_gaps(false);
     let (warn, fail, with_gaps) = doctor(gaps).await;
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));

@@ -495,7 +495,7 @@ impl Lags {
 impl Tally {
     /// The tally of a collect that started at `since_ms`, with `since` as the file writes it and the collect share of
     /// the memory, the limit when the cgroup has none; `gap`: the time between two opens of the role; `loaded` is the
-    /// hash of what it runs (`config::Start`).
+    /// hash of what it runs (`settings::Start`).
     pub(super) fn new(
         since_ms: i64,
         since: &str,

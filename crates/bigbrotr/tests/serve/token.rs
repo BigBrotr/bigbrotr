@@ -18,7 +18,7 @@ fn text(folder: &Folder) -> String {
 }
 
 /// Property: `new` adds one line with the scope `read` and the quota given, and prints its secret with the login link,
-/// the header and the time in which serve knows it; `list` shows each token with its quota and scope and no
+/// the header and the time in which serve knows it; `token` alone shows each token with its quota and scope and no
 /// secret; `remove` with the name as its confirmation deletes the line alone. Comments, the lines of a person and a
 /// last line with no end stay as they are, and the file keeps its inode and mode 0600. Source of truth: the row of
 /// `token` in docs/spec/cli.md#short-commands, and the file written here.
@@ -76,14 +76,14 @@ fn new_list_remove() {
         item("ops", Value::Null, "ops"),
         item("reader", json!(200_000_000), "read"),
     );
-    let list = json(&["token", "list", "--json"]);
+    let list = json(&["token", "--json"]);
     let phone_item = item("phone_2", Value::Null, "ops");
     assert_eq!(
         list,
         json!({"format": "bigbrotr.tokens/1", "ok": true, "items": [ops, reader, phone_item], "next": null})
     );
     let pipe = "ops\tunlimited\tops\nreader\t200M\tread\nphone_2\tunlimited\tops\n";
-    assert_eq!(folder.run(&["token", "list"], &[]).1, pipe);
+    assert_eq!(folder.run(&["token"], &[]).1, pipe);
 
     let removed = folder.run(&["token", "remove", "reader", "--confirm=reader"], &[]);
     assert_eq!(removed.0, Some(0), "{}", removed.2);
@@ -187,7 +187,7 @@ fn refusals() {
     folder.write(FILE, &format!("{good}bad bbt_5ec4e7 read\n"));
     for args in [
         &["token", "new", "x"][..],
-        &["token", "list"],
+        &["token"],
         &["token", "remove", "lab", "--confirm=lab"],
     ] {
         refused(args, 2, "line 3");
@@ -257,7 +257,7 @@ async fn works_with_no_other_command() {
     assert!(!log.contains(&first) && !log.contains(&second), "{log}");
 }
 
-/// Property: no log line, at the most detail, and no form of `list` and `remove` holds a secret; `new` prints its own on
+/// Property: no log line, at the most detail, and no form of `token` and `token remove` holds a secret; `token new` prints its own on
 /// stdout alone. Source of truth: docs/spec/security.md#secrets, and the marker written here as the secret.
 #[test]
 fn secret_never_logged() {
@@ -268,14 +268,15 @@ fn secret_never_logged() {
         &format!("ops bbt_{marker} unlimited ops\nlab bbt_{marker}0 1M read\n"),
     );
     for args in [
-        &["token", "list", "--json", "-vvv"][..],
-        &["token", "list", "-vvv"],
+        &["token", "--json", "-vvv"][..],
+        &["token", "-vvv"],
         &["token", "remove", "none", "--confirm=none", "-vvv"],
         &["token", "remove", "ops", "-vvv"],
         &["token", "remove", "lab", "--confirm=lab", "--json", "-vvv"],
         &["token", "new", "reader", "-vvv"],
     ] {
         let (_, stdout, stderr) = folder.run(args, &[]);
+        assert!(!stderr.contains("unrecognized"), "{args:?}: {stderr}");
         assert!(!stdout.contains("5ec4e7"), "{args:?}: {stdout}");
         assert!(!stderr.contains("5ec4e7"), "{args:?}: {stderr}");
         assert!(!stderr.contains("bbt_"), "{args:?}: {stderr}");

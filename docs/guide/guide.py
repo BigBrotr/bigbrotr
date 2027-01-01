@@ -334,7 +334,7 @@ def run(binary, *args):
 
 def help_commands(text):
     """The commands that a help lists, in order and once: each stands two columns in, and no option does. Those of
-    `bigbrotr` itself are in groups, and `config` is in two."""
+    `bigbrotr` itself are in groups."""
     listed = text.split("\nGlobal options:\n")[0]
     return list(dict.fromkeys(re.findall(r"^  ([a-z][a-z0-9-]*)(?:\s|$)", listed, re.M)))
 
@@ -424,10 +424,27 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
-def reference_configuration(binary):
-    """One table per table of bigbrotr.toml, the anchor of a key its path: #collect-relays."""
-    return reference(binary, "config", "Configuration keys", {"Type"},
-                     lambda table, r: slug("%s %s" % (table, r[0])))
+def reference_settings(binary):
+    """One table for each table of bigbrotr.toml, the anchor of a setting its path: #keep-events."""
+    parts = {}
+    for one in json.loads(run(binary, "settings", "--all", "--json"))["settings"]:
+        table, _, name = one["name"].rpartition(".")
+        about = one["help"].replace("\n\n", " ") + (" Few people need it." if one["rare"] else "")
+        parts.setdefault(table, []).append(["`%s`" % name, about, one["takes"], "`%s`" % toml(one["default"])])
+    head = ["Setting", "What it does", "It takes", "Default"]
+    return ("# Settings\n\nGenerated from `bigbrotr settings --all --json` by the binary of this version. What \"auto\" becomes on "
+            "your machine: `./bigbrotr settings`.\n\n"
+            + tables_html([("[%s]" % table, head, rows) for table, rows in parts.items()], set(head[1:3]),
+                          lambda table, r: slug("%s %s" % (table, r[0]))))
+
+
+def toml(value):
+    """A value as bigbrotr.toml has it."""
+    if isinstance(value, dict):
+        return "{ %s }" % ", ".join("%s = %s" % (k, toml(v)) for k, v in value.items()) if value else "{}"
+    if isinstance(value, list):
+        return "[%s]" % ", ".join(map(toml, value))
+    return json.dumps(value, ensure_ascii=False)
 
 
 def reference_metrics(binary):
@@ -800,7 +817,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     ref = src / "reference"
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
-    (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
+    (ref / "settings.md").write_text(reference_settings(binary), encoding="utf-8")
     (ref / "api.md").write_text(reference_api(binary, ref), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")

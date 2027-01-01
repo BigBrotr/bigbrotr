@@ -2,5 +2,5 @@
 
 <!-- test: held.sh -->
 ```sh
-./bigbrotr config check --strict
+./bigbrotr settings --all
 ```

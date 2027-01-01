@@ -1,0 +1,19 @@
+#!/bin/sh
+# named IMAGE RUNTIME ARGUMENT...
+# Makes the image that `init` and `apply` run in: IMAGE, and one file more, which names RUNTIME, the image of every
+# service, by its digest. ARGUMENT: what else `docker build` gets, its --tag first. A COPY runs nothing, so any machine
+# makes the image of any other.
+set -eu
+[ $# -ge 3 ] || { echo "usage: named IMAGE RUNTIME ARGUMENT..." >&2; exit 2; }
+image=$1 runtime=$2
+shift 2
+printf '%s\n' "$runtime" | grep -Eqx '[a-z0-9][a-zA-Z0-9.:/_-]*@sha256:[0-9a-f]{64}' \
+  || { echo "named: $runtime names no image by its digest" >&2; exit 1; }
+folder=$(mktemp -d)
+trap 'rm -r "$folder"' EXIT
+printf '%s\n' "$runtime" > "$folder/image"
+chmod 644 "$folder/image"
+docker build --quiet "$@" --file - "$folder" << EOT
+FROM $image
+COPY image /usr/share/bigbrotr/image
+EOT

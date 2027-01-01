@@ -207,7 +207,7 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         s.row(
             "check",
             &[vec![format!(
-                "bigbrotr.toml: since = \"{since}\" {}",
+                "[keep] of bigbrotr.toml: events = \"{since}\" {}",
                 style.ok()
             )]],
         );

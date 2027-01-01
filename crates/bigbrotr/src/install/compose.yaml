@@ -1,0 +1,269 @@
+# compose.yaml · BigBrotr @version@ · made by `bigbrotr apply` from bigbrotr.toml. Your own changes go into compose.override.yaml, which Docker Compose reads by itself.
+# @sum@
+name: @project@
+
+x-environment: &environment
+  BIGBROTR_CONFIG: /etc/bigbrotr/settings/bigbrotr.toml   # what the last `bigbrotr apply` read
+  BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
+  BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
+  BIGBROTR_TOR_PROXY: socks5h://tor:9050
+  BIGBROTR_DISK_DIR: /disk
+  BIGBROTR_MEMORY: "@memory@"
+  BIGBROTR_IDENTITY_NPUB: "@npub@"
+  BIGBROTR_BACKUP_URL: "@backup_url@"
+x-settings: &settings {type: bind, source: ./deploy/settings, target: /etc/bigbrotr/settings, read_only: true, bind: {create_host_path: false}}
+x-disk: &disk "@data@/disk:/disk:ro"   # an empty folder of the data disk, where a service sees its free space
+x-log: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
+x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}
+x-healthy: &healthy {condition: service_healthy, restart: true}   # an engine that is made again: the others stop before it and start after it
+x-bigbrotr: &bigbrotr
+  image: @image@
+  user: "@user@"
+  environment: *environment
+  volumes: [*settings, *disk]
+  read_only: true
+  tmpfs: ["/tmp:size=64m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 45s
+  restart: unless-stopped
+  logging: *log
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+    clickhouse: *healthy
+    postgres: *healthy
+
+services:
+  # The record: every event, and which relay had it when.
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.73.10@sha256:561b5a6c558dd63670dfcba1bdc4d5994400676fe042231004d1f113f7715272
+    hostname: clickhouse
+    user: "@user@"
+    mem_limit: @memory_clickhouse@
+    cpus: @cpus_clickhouse@
+    stop_grace_period: 2m
+    ulimits: {nofile: {soft: 262144, hard: 262144}}
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BIGBROTR_APPLIED: "@applied_clickhouse@"
+    volumes:
+      - "@data@/clickhouse:/var/lib/clickhouse"
+      - ./deploy/clickhouse/config.d:/etc/clickhouse-server/config.d:ro
+      - {type: bind, source: ./deploy/clickhouse/config.d/access.xml, target: /etc/clickhouse-server/config.d/access.xml, read_only: true, bind: {create_host_path: false}}   # no start without its users and their rights
+      - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
+    ports: ["127.0.0.1:@sql_port@:8123"]   # SQL from this computer, with the password of secrets/ch_reader
+    healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}
+    restart: unless-stopped
+    logging: *log
+
+  # How far each relay was read, and what the services plan.
+  postgres:
+    image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    command: [postgres@postgres_settings@, -c, bigbrotr.applied=@applied_postgres@]
+    hostname: postgres
+    user: "@user@"
+    mem_limit: @memory_postgres@
+    stop_grace_period: 2m
+    security_opt: ["no-new-privileges:true"]
+    environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
+    secrets: [pg_bigbrotr]
+    depends_on: {clickhouse: {condition: service_started}}   # both made again: this one too goes after the others have stopped
+    volumes: ["@data@/postgres:/var/lib/postgresql"]
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"], interval: 5s, retries: 30}
+    restart: unless-stopped
+    logging: *log
+
+  # Makes the tables, then ends.
+  migrate:
+    <<: *bigbrotr
+    command: migrate
+    secrets: [ch_admin, pg_bigbrotr, pg_reader]
+    volumes:
+      - *settings
+      - *disk
+    restart: "no"
+    depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
+
+  #if collect
+  # Reads the relays, and writes the record.
+  collect:
+    <<: *bigbrotr
+    hostname: collect
+    command: collect
+    mem_limit: @memory_collect@
+    cpus: @cpus_collect@
+    environment:
+      <<: *environment
+      BIGBROTR_APPLIED: "@applied_collect@"
+      #list keys_collect
+    secrets: [ch_collect, pg_bigbrotr@secrets_collect@]
+    volumes:
+      - *settings
+      - *disk
+      #list databases
+    ulimits: {nofile: {soft: 65536, hard: 65536}}
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
+
+  #end
+  #if census
+  # Checks which relays are up, and what they say about themselves.
+  census:
+    <<: *bigbrotr
+    hostname: census
+    command: census
+    mem_limit: @memory_census@
+    environment:
+      <<: *environment
+      BIGBROTR_APPLIED: "@applied_census@"
+      #list keys_census
+    secrets: [ch_census, pg_bigbrotr@secrets_census@]
+    volumes:
+      - *settings
+      - *disk
+      #list databases
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "census"]}
+
+  #end
+  # The daily work: statistics, backups, checks, alerts.
+  maintain:
+    <<: *bigbrotr
+    hostname: maintain
+    command: maintain
+    mem_limit: @memory_maintain@
+    environment:
+      <<: *environment
+      BIGBROTR_APPLIED: "@applied_maintain@"
+      #list keys_maintain
+    secrets: [ch_admin, pg_bigbrotr@backup_login@@secrets_maintain@]
+    volumes:
+      - *settings
+      - *disk
+      - {type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}   # your bigbrotr.toml, which each backup holds
+      #if backup_folder
+      - {type: bind, source: "@backup_folder@", target: /backups}
+      #end
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "maintain"]}
+
+  # The pages, the API and the relay of the archive.
+  serve:
+    <<: *bigbrotr
+    hostname: serve
+    command: serve
+    mem_limit: @memory_serve@
+    environment:
+      <<: *environment
+      BIGBROTR_APPLIED: "@applied_serve@"
+      BIGBROTR_LISTEN: "0.0.0.0:7070"
+      BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens
+      BIGBROTR_EDGE_SUBNET: "@edge@"
+    secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
+    networks: [default, edge]
+    ports: ["127.0.0.1:@port@:7070"]   # this computer only
+    healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "serve"]}
+
+  #if proxy
+  # HTTPS for @domain@, in front of serve.
+  proxy:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    user: "@user@"
+    mem_limit: 256m
+    read_only: true
+    tmpfs: ["/config:size=1m,uid=@uid@,gid=@gid@,mode=0700"]
+    environment: {BIGBROTR_DOMAIN: "@domain@"}   # a new name makes the container again
+    networks: [edge]
+    ports: ["80:80", "443:443"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]   # its program does not start without it
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - {type: bind, source: ./deploy/caddy, target: /etc/caddy, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: ./local/caddy, target: /local, read_only: true, bind: {create_host_path: false}}   # lines of your own, in *.caddy
+      - "@data@/caddy:/data"
+    restart: unless-stopped
+    logging: *log
+
+  #end
+  #if tor
+  # The way to the .onion relays.
+  tor:
+    image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
+    hostname: tor
+    entrypoint: [tor, --allow-missing-torrc, --defaults-torrc, /nonexistent, -f, /nonexistent,
+                 --SocksPort, "0.0.0.0:9050", --DataDirectory, /var/lib/tor, --Log, "notice stdout"]
+    user: "@user@"
+    mem_limit: 256m
+    read_only: true
+    tmpfs: ["/var/lib/tor:size=64m,uid=@uid@,gid=@gid@,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: {test: ["CMD", "nc", "-z", "127.0.0.1", "9050"], interval: 5s, retries: 30}
+    restart: unless-stopped
+    logging: *log
+
+  #end
+  #if prometheus
+  # The metrics over time. It publishes no port: add one in compose.override.yaml.
+  prometheus:
+    image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    user: "@user@"
+    mem_limit: 512m
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["./deploy/prometheus:/etc/prometheus:ro", "./local/prometheus:/local:ro", "@data@/prometheus:/prometheus"]   # rules of your own in local/prometheus/*.yml
+    restart: unless-stopped
+    logging: *log
+
+  #end
+  # Answers the commands of ./bigbrotr that only read.
+  reader:
+    <<: *bigbrotr
+    hostname: reader
+    command: wait
+    labels: {bigbrotr.applied: "@applied_reader@"}   # ./bigbrotr uses it when it is the one of the last `apply`
+    mem_limit: 256m
+    secrets: [ch_reader, pg_reader]
+    environment:
+      <<: *environment
+      BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
+
+  # The commands of ./bigbrotr that write: a container for each, and none that stays.
+  cli:
+    <<: *bigbrotr
+    profiles: [cli]
+    init: true
+    working_dir: /run/bigbrotr
+    volumes:
+      - .:/run/bigbrotr
+      #if data_outside
+      - {type: bind, source: "@data@", target: "@data@"}
+      #end
+      #if backup_folder
+      - {type: bind, source: "@backup_folder@", target: /backups}
+      #end
+    environment:
+      <<: *environment
+      BIGBROTR_CONFIG:   # it works in the folder itself
+      BIGBROTR_DISK_DIR: "@data@"
+      BIGBROTR_IMAGE: @image@   # the one that `apply` names, when the image does not say its own name
+      BIGBROTR_SECRETS_DIR: /run/bigbrotr/secrets
+      BIGBROTR_BACKUP_CREDENTIALS_FILE: /run/bigbrotr/secrets/backup_credentials
+      BIGBROTR_NOTIFY_URL_FILE: /run/bigbrotr/secrets/notify_url
+      BIGBROTR_HEARTBEAT_URL_FILE: /run/bigbrotr/secrets/heartbeat_url
+      LANG:   # with no value: that of your shell
+      LC_ALL:
+      LC_CTYPE:
+      TERM:
+      NO_COLOR:
+      COLUMNS:
+    restart: "no"
+    depends_on: {}
+
+networks:
+  default: &network
+    enable_ipv6: @ipv6@
+    driver_opts: {com.docker.network.driver.mtu: "@mtu@"}
+  edge:   # serve and its proxy: serve believes the address of a visitor that the proxy names
+    <<: *network
+    ipam: {config: [{subnet: "@edge@"}]}
+
+secrets:
+  #list secrets

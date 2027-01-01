@@ -4,7 +4,7 @@
 #   sh tests/acceptance/run.sh start LENGTH [FOLDER]   right after an install, under tmux or systemd-run
 #   sh tests/acceptance/run.sh check LENGTH [FOLDER]   after it, before anything else changes the stack
 # LENGTH is 65m, 12h, 72h, 7d. FOLDER is the install folder (default: staging). The run writes to run-LENGTH beside it.
-# The stack collects every relay of the registry, or it has `memory = "3GB"` and `init --relays seeds:20`.
+# The stack collects every relay of the registry, or it has `memory = "3GB"` and `init --relays 20`.
 # COMMIT is the build that ran. From 6 h the check asks the memory rule, from 24 h the refusals of a day, from 7 days
 # that each check of the census reached 1,500 relays and that no connection went to a stranger.
 # Tools: docker, docker compose, jq, curl, python3, git, df, getent.
@@ -20,17 +20,11 @@ staging "${3:-}"
 RUN=$RUNS/run-$length
 listen=3600; [ "$seconds" -lt 172800 ] || listen=86400   # the live oracle: the first hour, or the last 24 h
 
-toml() {  # toml KEY: a dotted key of bigbrotr.toml, a list one item a line; nothing when it is absent
-  python3 -c 'import sys, tomllib
-t = tomllib.load(open(sys.argv[1], "rb"))
-for k in sys.argv[2].split("."): t = t.get(k) if isinstance(t, dict) else None
-print(*(t if isinstance(t, list) else [] if t is None else [t]), sep="\n")' "$DIR/bigbrotr.toml" "$1" || acc_fail "cannot read $1 of $DIR/bigbrotr.toml"
-}
-data() { sed -n 's/^BIGBROTR_DATA=//p' "$DIR/.env" | tail -n 1 | tr -d "\"'"; }
+data() { setting "$DIR" machine.data; }
 pid() { docker inspect -f '{{.State.Pid}}' "$(cid "$DIR" "$1")"; }
 active() { pg "$DIR" "SELECT id FROM relay WHERE state = 'active'" | sort; }
 
-# metric SERVICE NAME [SKIP]: the sum of a counter of a role on its internal port (docs/spec/deploy.md#services), less
+# metric SERVICE NAME [SKIP]: the sum of a counter of a role on its internal port, less
 # the lines whose labels match SKIP; null when it cannot be read.
 metric() {
   port=9464; [ "$1" != census ] || port=9465
@@ -80,7 +74,7 @@ allowed() {
   docker network ls -q --filter "label=com.docker.compose.project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$(cid "$DIR" collect)")" \
     | xargs docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | xargs -n 1 | sed 's/.*/* & stack/'
   awk '$1 == "nameserver" { print "*", $2, "dns" }' /etc/resolv.conf /run/systemd/resolve/resolv.conf 2> /dev/null || true
-  { cat "$DIR/secrets/notify_url" "$DIR/secrets/heartbeat_url" 2> /dev/null || true; sed -n 's/^BIGBROTR_BACKUP_[A-Z_]*=//p' "$DIR/.env"; } \
+  { cat "$DIR/secrets/notify_url" "$DIR/secrets/heartbeat_url" 2> /dev/null || true; setting "$DIR" backup.to; } \
     | sed -n 's|^["'\'']*https*://\([^/@]*@\)*\([^/:]*\).*|\2|p' | while read -r host; do
     getent ahosts "$host" | awk '{ print "maintain", $1, "operator"; print "clickhouse", $1, "operator" }' || true
   done
@@ -103,7 +97,7 @@ if [ "$mode" = start ]; then
   # audit.sh judges the relays that had NIP-77 when the run began.
   pg "$DIR" "SELECT r.id FROM relay AS r JOIN relay_status AS s ON s.relay = r.id WHERE r.state = 'active' AND s.class = 'nip77' ORDER BY 1" \
     > "$RUN/nip77-start.txt" || acc_fail "the relays with NIP-77 cannot be read"
-  { cp config/tracer-relays.txt "$RUN/relays.txt"; toml collect.relays | grep '^wss*://' > "$RUN/list.txt" && cp "$RUN/list.txt" "$RUN/relays.txt"; } || true
+  { cp config/tracer-relays.txt "$RUN/relays.txt"; setting "$DIR" collect.relays | grep '^wss*://' > "$RUN/list.txt" && cp "$RUN/list.txt" "$RUN/relays.txt"; } || true
   [ "$(grep -c '^wss*://' "$RUN/relays.txt")" -ge 5 ] || acc_fail "$RUN/relays.txt has fewer than five relays for the live oracle"
 
   (  # the governor row, written every 10 s and read every 2 s. psql ends by itself after 300 reads: one whose client a
@@ -158,12 +152,12 @@ no_oom "$RUN" "$DIR"
 no_insert_rejected "$RUN" "$DIR"
 
 echo "== the setup"
-if [ "$(toml resources.memory)" = 3GB ]; then
+if [ "$(setting "$DIR" machine.memory)" = 3GB ]; then
   want=$(git show "$(sha):config/seeds.txt" | grep -oE '^wss?://[^[:space:]#]+' | grep -v '\.onion' | head -n 20 | tr '[:upper:]' '[:lower:]' | sed 's:/*$::')
   check "$(echo "$want" | grep -c .)" == 20 "clearnet relays at the head of config/seeds.txt"
-  [ "$(toml collect.relays | tr '[:upper:]' '[:lower:]' | sed 's:/*$::')" = "$want" ] || acc_fail "at 3 GB [collect] relays is not the first 20 clearnet lines of config/seeds.txt in their order"
+  [ "$(setting "$DIR" collect.relays | tr '[:upper:]' '[:lower:]' | sed 's:/*$::')" = "$want" ] || acc_fail "at 3 GB [collect] relays is not the first 20 clearnet lines of config/seeds.txt in their order"
 else
-  got=$(toml collect.relays) || exit 1
+  got=$(setting "$DIR" collect.relays) || exit 1
   [ "${got:-discovered}" = discovered ] || acc_fail "[collect] relays is not \"discovered\": the run is on every relay"
 fi
 

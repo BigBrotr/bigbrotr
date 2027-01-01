@@ -1,4 +1,4 @@
-//! What an operator meets of serve (docs/spec/config.md#serve): the login link of `bigbrotr open`, the warning of
+//! What an operator meets of serve : the login link of `bigbrotr login-link`, the warning of
 //! `doctor`, the start and the stop of the role, and `health serve`, through the binary.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -116,18 +116,18 @@ fn open_needs_a_serve() {
     let tokens = format!("ops bbt_{secret} unlimited ops\n");
     folder.write("secrets/serve_tokens", &tokens);
     let refused = |port: &str, title: &str, fix: &[&str]| {
-        let env = [("BIGBROTR_HTTP_PORT", port)];
-        let (code, stdout, stderr) = folder.run(&["open"], &env);
+        folder.write("bigbrotr.toml", &format!("[serve]\nport = {port}\n"));
+        let (code, stdout, stderr) = folder.run(&["login-link"], &[]);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
         assert!(stderr.starts_with(&format!("error: {title}")), "{stderr}");
         for line in fix {
             assert!(stderr.contains(line), "{stderr}");
         }
-        let (code, stdout, stderr) = folder.run(&["open", "--json"], &env);
+        let (code, stdout, stderr) = folder.run(&["login-link", "--json"], &[]);
         let doc: Value = serde_json::from_str(&stdout).unwrap();
         assert_eq!(code, Some(1));
         assert_eq!(doc["type"], "/guide#serve-unavailable");
-        assert_eq!(doc["fix"][0], fix[0], "{doc}");
+        assert!(doc["fix"][0].as_str().unwrap().starts_with(fix[0]), "{doc}");
         assert!(!format!("{stdout}{stderr}").contains(&secret[..8]));
     };
     let up = "docker compose up -d --no-recreate serve";
@@ -143,8 +143,7 @@ fn open_needs_a_serve() {
     ] {
         let (port, asked) = answering(other);
         let title = format!("another program answers at 127.0.0.1:{port}");
-        let port_is_free = "set BIGBROTR_HTTP_PORT in .env to a port that is free";
-        refused(&port, &title, &[port_is_free, "docker compose up -d"]);
+        refused(&port, &title, &["set port in [serve]", "bigbrotr apply"]);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
         assert!(asked[0].starts_with("GET /v1 HTTP/1.1\r\n"), "{asked:?}");
@@ -155,8 +154,7 @@ fn open_needs_a_serve() {
 }
 
 /// Property: `open` prints the login link of the token `ops`, or of the named one, and the command for another machine;
-/// with the profile `proxy` on, from `.env` of the install folder or from the environment, also the link on the public
-/// name; the port of 127.0.0.1 is that of `BIGBROTR_HTTP_PORT`. An unknown name exits 4 and prints no secret; a missing
+/// with an address and its certificate in `[serve]` also the link there; the port of 127.0.0.1 is that of `[serve]`. An unknown name exits 4 and prints no secret; a missing
 /// or empty file, one that others can read and one with a bad line exit 2 and print no secret either. No log line holds
 /// the secret, also with the most detail. Source of truth: the row of `open` in docs/spec/cli.md#short-commands, written
 /// out here, and the session of docs/spec/api.md#access. The serve is the answer that `private` mode gives without a
@@ -170,22 +168,19 @@ fn open_prints_login() {
             .next()
             .unwrap(),
     ));
-    // An earlier value of a name loses: a case can name another port.
-    let run = |args: &[&str], env: &[(&str, &str)]| {
-        folder.run(
-            args,
-            &[&[("BIGBROTR_HTTP_PORT", port.as_str())], env].concat(),
-        )
-    };
+    let settings =
+        |serve: &str| folder.write("bigbrotr.toml", &format!("[serve]\nport = {port}\n{serve}"));
+    settings("");
+    let run = |args: &[&str]| folder.run(args, &[]);
     let (ops, read) = ("a1".repeat(24), "b2".repeat(24));
     let no_secret = |text: &str| {
         for secret in [&ops[..8], &read[..8]] {
             assert!(!text.contains(secret), "{text}");
         }
     };
-    let missing = run(&["open"], &[]);
+    let missing = run(&["login-link"]);
     folder.write("secrets/serve_tokens", "# no token yet\n");
-    let empty = run(&["open"], &[]);
+    let empty = run(&["login-link"]);
     for (code, stdout, stderr) in [missing, empty] {
         assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
         let first = "error: serve needs a tokens file with at least one token: secrets/serve_tokens is missing or empty\n";
@@ -204,34 +199,24 @@ fn open_prints_login() {
         let link = format!("https://nostr.example.org/login?token=bbt_{secret}");
         format!("{}on its public name:  {link}\n", two(secret))
     };
-    let (code, stdout, stderr) = run(&["open", "-vvv"], &[]);
+    let (code, stdout, stderr) = run(&["login-link", "-vvv"]);
     assert_eq!((code, stdout), (Some(0), two(&ops)), "{stderr}");
     no_secret(&stderr);
-    assert_eq!(run(&["open", "--token", "lab"], &[]).1, two(&read));
+    assert_eq!(run(&["login-link", "--token", "lab"]).1, two(&read));
 
-    let proxy = [
-        ("COMPOSE_PROFILES", "proxy"),
-        ("BIGBROTR_DOMAIN", "nostr.example.org"),
-    ];
-    assert_eq!(run(&["open"], &proxy).1, public(&ops));
-    assert_eq!(run(&["open"], &proxy[..1]).1, two(&ops), "no name yet");
-    assert_eq!(run(&["open"], &proxy[1..]).1, two(&ops), "no proxy");
-    folder.write(
-        ".env",
-        &format!("BIGBROTR_DATA=./data\nBIGBROTR_HTTP_PORT={port}\nCOMPOSE_PROFILES=observe,proxy\nBIGBROTR_DOMAIN=nostr.example.org\n"),
-    );
-    assert_eq!(run(&["open"], &[]).1, public(&ops));
-    let doc: Value = serde_json::from_str(&run(&["open", "--json"], &[]).1).unwrap();
+    settings("url = \"https://nostr.example.org\"\nhttps = true\n");
+    assert_eq!(run(&["login-link"]).1, public(&ops));
+    let doc: Value = serde_json::from_str(&run(&["login-link", "--json"]).1).unwrap();
     assert_eq!(
         (&doc["format"], &doc["token"]),
-        (&"bigbrotr.open/1".into(), &"ops".into())
+        (&"bigbrotr.login_link/1".into(), &"ops".into())
     );
     assert_eq!(
         doc["public_link"],
         format!("https://nostr.example.org/login?token=bbt_{ops}")
     );
 
-    let (code, stdout, stderr) = run(&["open", "--token", "nope", "--json"], &[]);
+    let (code, stdout, stderr) = run(&["login-link", "--token", "nope", "--json"]);
     let problem: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(
         (code, &problem["what"]),
@@ -245,14 +230,14 @@ fn open_prints_login() {
         "secrets/serve_tokens",
         &format!("{tokens}phone bbt_{ops} 5 ops\n"),
     );
-    let (code, stdout, stderr) = run(&["open"], &[]);
+    let (code, stdout, stderr) = run(&["login-link"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
     assert!(stderr.contains("line 3: rows per minute"), "{stderr}");
     no_secret(&stderr);
     folder.write("secrets/serve_tokens", &tokens);
     let file = folder.0.join("secrets/serve_tokens");
     fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
-    let (code, stdout, stderr) = run(&["open"], &[]);
+    let (code, stdout, stderr) = run(&["login-link"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
     assert!(
         stderr.contains("chmod 600 secrets/serve_tokens"),
@@ -261,7 +246,7 @@ fn open_prints_login() {
     no_secret(&stderr);
 }
 
-/// Property: `doctor` warns `public mode without a proxy` for `access = "public"` with neither the profile `proxy` nor
+/// Property: `doctor` warns `public mode without a proxy` for `access = "public"` with neither `https` nor
 /// a trusted proxy, exit 0 and 3 with `--strict`; one of the two, or `private`, gives no warning. Source of truth:
 /// docs/spec/cli.md#doctor.
 #[tokio::test]
@@ -283,7 +268,7 @@ async fn public_without_proxy() {
         folder.write(
             "bigbrotr.toml",
             &format!(
-                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{serve}\n"
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[machine]\nmemory = \"11GB\"\n[serve]\n{serve}\n"
             ),
         );
         let env = [
@@ -314,26 +299,11 @@ async fn public_without_proxy() {
     assert_eq!(doctor(public, &[], &[]), (Some(0), 1, 1.into()));
     assert_eq!(doctor(public, &["--strict"], &[]), (Some(3), 1, 1.into()));
     let none = (Some(0), 0, Value::from(0));
-    assert_eq!(
-        doctor(
-            public,
-            &["--strict"],
-            &[("COMPOSE_PROFILES", "observe,proxy")]
-        ),
-        none
-    );
+    let https = format!("{public}\nurl = \"https://nostr.example.org\"\nhttps = true");
+    assert_eq!(doctor(&https, &["--strict"], &[]), none);
     let trusted = format!("{public}\ntrusted_proxies = [\"10.0.0.5\"]");
     assert_eq!(doctor(&trusted, &["--strict"], &[]), none);
     assert_eq!(doctor("access = \"private\"", &["--strict"], &[]), none);
-    folder.write(
-        ".env",
-        "BIGBROTR_DATA=./data\nCOMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN=nostr.example.org\n",
-    );
-    assert_eq!(
-        doctor(public, &["--strict"], &[]),
-        none,
-        "the profile of .env"
-    );
 }
 
 /// The secret of the token of the tests, and the cookie key: neither may be in any output.
@@ -360,7 +330,7 @@ async fn installed(db: &TempDb, serve: &str) -> (Folder, Vec<(&'static str, Stri
     let folder = Folder::new(db.name());
     folder.write(
         "bigbrotr.toml",
-        &format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{serve}\n"),
+        &format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n[machine]\nmemory = \"11GB\"\n[serve]\n{serve}\n"),
     );
     folder.write(
         "secrets/serve_tokens",
@@ -463,10 +433,9 @@ async fn status_row(db: &TempDb) -> Option<(String, String, String, i64)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_starts_and_stops() {
     let db = TempDb::new().await;
-    for (serve, signal, exit, document) in [
-        ("", "TERM", 0, 200),
-        ("surfaces = [\"web\"]", "INT", 130, 404),
-    ] {
+    for (serve, signal, exit, document) in
+        [("", "TERM", 0, 200), ("doors = [\"web\"]", "INT", 130, 404)]
+    {
         let (folder, env) = installed(&db, serve).await;
         let (role, addr, line) = serving(&env).await;
         assert_eq!(
@@ -522,17 +491,17 @@ async fn serve_starts_and_stops() {
     }
 }
 
-/// Property: `open` prints the link of a serve that runs, and the link logs in, in each access mode, with a seed list or
-/// with none, and with the API off; once that serve has ended, `open` prints no link. A serve with no list that it can
+/// Property: `login-link` prints the link of a serve that runs, and the link logs in, in each access mode, with a seed list or
+/// with none, and with the API off; once that serve has ended, it prints no link. A serve with no list that it can
 /// read says so in its log, and `/v1/config` has no plan of collect, which are the rates of the list; every
-/// other part stays. Source of truth: docs/spec/cli.md#short-commands, "What reads it" of docs/spec/census.md#seeds.
+/// other part stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn open_and_serve_without_seeds() {
+async fn a_login_link_logs_in() {
     let db = TempDb::new().await;
     for (serve, seeds) in [
         ("", true),
         ("access = \"public\"", false),
-        ("access = \"public\"\nsurfaces = [\"web\"]", false),
+        ("access = \"public\"\ndoors = [\"web\"]", false),
     ] {
         let (folder, mut env) = installed(&db, serve).await;
         if !seeds {
@@ -540,9 +509,11 @@ async fn open_and_serve_without_seeds() {
             env.push(("BIGBROTR_SEEDS", "/no-such-folder/seeds.txt".to_owned()));
         }
         let (role, addr, _) = serving(&env).await;
-        let port = addr.port().to_string();
-        let port = [("BIGBROTR_HTTP_PORT", port.as_str())];
-        let (code, link, stderr) = folder.run(&["open", "--json"], &port);
+        folder.write(
+            "bigbrotr.toml",
+            &format!("[serve]\nport = {}\n", addr.port()),
+        );
+        let (code, link, stderr) = folder.run(&["login-link", "--json"], &[]);
         assert_eq!(code, Some(0), "{serve}: {stderr}");
         let link: Value = serde_json::from_str(&link).unwrap();
         let link = link["link"].as_str().unwrap();
@@ -552,18 +523,18 @@ async fn open_and_serve_without_seeds() {
         assert!(head.to_lowercase().contains("\nset-cookie: "), "{head}");
 
         let bearer = format!("Authorization: Bearer {}", ops());
-        if !serve.contains("surfaces") {
+        if !serve.contains("doors") {
             let (_, _, doc) = page(addr, "/v1/config", &[&bearer]);
             let doc: Value = serde_json::from_str(&doc).unwrap();
             assert_eq!(doc["collect"].is_null(), !seeds, "{doc}");
-            for part in ["memory", "disk", "traffic", "filters"] {
+            for part in ["memory", "disk"] {
                 assert!(doc[part].is_object(), "{part}: {doc}");
             }
         }
         let (status, log) = role.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
         assert_eq!(log.contains("no seed list"), !seeds, "{log}");
-        let (code, stdout, stderr) = folder.run(&["open"], &port);
+        let (code, stdout, stderr) = folder.run(&["login-link"], &[]);
         assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
         assert!(stderr.starts_with("error: serve does not run"), "{stderr}");
     }
@@ -850,8 +821,8 @@ async fn secrets_not_logged() {
         stderr.contains("ClickHouse refused the login of reader_public"),
         "{stderr}"
     );
-    // ClickHouse gets the password of the file at its next start, from what `config env` writes.
-    let fix = "bigbrotr config env && docker compose up -d";
+    // ClickHouse gets the password of the file at its next start, from what `apply` writes.
+    let fix = "bigbrotr apply";
     assert!(stderr.contains(fix), "{stderr}");
     assert!(!stderr.contains(&password), "{stderr}");
 }
@@ -871,10 +842,10 @@ async fn serve_warns_what_stands_open() {
     let trusted = format!("{open}\ntrusted_proxies = [\"10.0.0.5\"]");
     let every = ("BIGBROTR_LISTEN", "0.0.0.0:0");
     let edge = ("BIGBROTR_EDGE_SUBNET", "172.31.255.0/28");
-    let proxy = ("COMPOSE_PROFILES", "proxy");
+    let proxied = format!("{open}\nurl = \"https://nostr.example.org\"\nhttps = true");
     for (serve, more, warns) in [
         (open, vec![], vec![public]),
-        (open, vec![proxy], vec![]),
+        (&proxied, vec![], vec![]),
         (&trusted, vec![], vec![]),
         ("", vec![every], vec![plain]),
         ("", vec![every, edge], vec![]),

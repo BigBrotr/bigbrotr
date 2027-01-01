@@ -10,7 +10,6 @@ use crate::cli::Style;
 
 pub(crate) mod census;
 pub(crate) mod checked;
-mod config;
 pub(crate) mod coverage;
 pub(crate) mod doctor;
 pub(crate) mod facts;
@@ -34,7 +33,6 @@ pub(crate) mod upgrade;
 #[cfg(test)]
 pub(crate) mod screens;
 
-pub(crate) use config::config_check;
 pub(crate) use inert::{ascii, inert};
 pub(crate) use ops::ops;
 pub(crate) use prune::{prune_plan, prune_result};

@@ -59,7 +59,6 @@ use tokio::sync::{mpsc, watch};
 use crate::census;
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::reach::offset_of;
-use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::key::identity_signer;
@@ -69,6 +68,9 @@ use crate::render::form::{count, counted, day, second, span, word};
 use crate::render::inert::inert_line;
 use crate::render::mark::Mark;
 use crate::render::screen::Screen;
+use crate::settings::Settings;
+use crate::settings::fit::MESSAGE_POOL;
+use crate::settings::value::Relays;
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
 /// and silence (30 s), 120 s for three steps. A NIP-77 relay with many slow rounds (each round has its own silence) reaches
@@ -76,7 +78,7 @@ use crate::render::screen::Screen;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 /// A stopped actor sends its goodbye within 1 s (`actor::GOODBYE_WAIT`); the command does not wait longer.
 const STOP_WAIT: Duration = Duration::from_secs(2);
-/// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
+/// The largest event that is read: no step fails on an event
 /// that a collect of any file admits.
 pub(crate) const MAX_EVENT_SIZE: u32 = 512 * 1024;
 /// The history pool of the one actor (docs/spec/flow.md#permits): room for the largest NIP-77 message
@@ -340,24 +342,27 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    let config = match crate::config::alone(&global.config) {
-        Ok(config) => config,
-        Err(errors) => {
-            return crate::file_error(global, &errors, "no relay is tested").print(out);
-        }
+    let config = match crate::read_settings(global, out, "no relay is tested") {
+        Ok((config, _)) => config,
+        Err(code) => return code,
     };
     let tor = match dials(&url, &config) {
         Ok(tor) => tor,
         Err(failure) => return failure.print(out),
     };
     // As collect: a relay that asks for AUTH gets the answer of the identity key.
-    let signer = match config.auth.then(|| identity_signer(crate::env)).transpose() {
+    let signer = match config
+        .collect
+        .log_in
+        .then(|| identity_signer(crate::env))
+        .transpose()
+    {
         Ok(signer) => signer.map(Arc::new),
         Err(why) => {
             return Failure::new(
                 Exit::Usage,
                 ProblemType::Config,
-                "auth = \"on\" needs the identity key".into(),
+                "log_in = true needs the identity key".into(),
                 why,
                 Vec::new(),
             )
@@ -379,7 +384,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
         let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
         let here = Host {
-            own: config.own_hosts.hold(&url),
+            own: config.machine.own_hosts.hold(&url),
             collects: config.collects(),
         };
         let now = clock::now();
@@ -398,7 +403,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
                 live: live(row),
             }),
             write_probe: config.census.write_probe,
-            seeds: census::first_relays(config::seeds::Seeds::load().as_ref(), &config.relays),
+            seeds: census::first_relays(&config.collect.relays),
         };
         let engines = guard.clone();
         let on = (&store, (&ch[..], &pg[..]));
@@ -406,7 +411,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let Some(checked) = checked else {
             return Ok(Err((NoClass::Interrupted, counts.is_some())));
         };
-        let policy = config.kinds.policy();
+        let policy = config.keep.kinds.policy();
         let kinds = store.record_kinds().await.map_err(Fail::Store)?;
         let roles = budget.role_statuses().await.map_err(Fail::Store)?;
         let asks = Asking {
@@ -493,7 +498,7 @@ impl Fail {
 }
 
 /// The Tor proxy of `config` when it dials the network of `url`; `Err`: nothing here dials it.
-pub(crate) fn dials(url: &RelayUrl, config: &config::Config) -> Result<Option<Proxy>, Failure> {
+pub(crate) fn dials(url: &RelayUrl, config: &Settings) -> Result<Option<Proxy>, Failure> {
     let tor = tor_proxy(config)?;
     let (why, fix) = match url.network() {
         Network::Clearnet => return Ok(tor),
@@ -524,7 +529,7 @@ impl Dialler {
     /// `Ok(Err)`: the guard refuses the address of `url`.
     pub(crate) async fn new(
         url: &RelayUrl,
-        config: &config::Config,
+        config: &Settings,
         tor: Option<Proxy>,
         (clickhouse, postgres): (&str, &str),
     ) -> Result<Result<Dialler, NoClass>, Fail> {
@@ -559,15 +564,14 @@ pub(crate) async fn guarded<R: Resolve>(
 }
 
 /// Whether a collect can use the `active` relay `url` now, so the class of its row is that collect's to write: a process
-/// holds the collect lock, and the file of `-c` says `"discovered"` or lists the relay. No file there says nothing
-/// of the file that the collect read: the relay counts as in use.
+/// holds the collect lock, and the settings say `"discovered"` or list the relay. With an error in them the relay counts as
+/// in use.
 async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, Error> {
     if !store.collect_locked().await? {
         return Ok(false);
     }
-    let seeds = config::seeds::Seeds::load();
-    let file = config::check(&global.config, crate::date::today(), seeds);
-    Ok(file.sound().is_none_or(|(config, _)| match config.relays {
+    let running = crate::settings::alone(global).ok();
+    Ok(running.is_none_or(|config| match config.collect.relays {
         Relays::Discovered => true,
         Relays::Listed(list) => list.contains(url),
     }))
@@ -617,7 +621,7 @@ struct Checked {
 /// connections count in the shared budget, as those of the census, and leave the live sockets the same ones. `None`:
 /// `interrupted` ended them, and what went out is counted.
 async fn checks(
-    config: &config::Config,
+    config: &Settings,
     (store, (ch, pg)): (&Store, (&str, &str)),
     guard: Guard,
     named: &Named,
@@ -628,7 +632,7 @@ async fn checks(
     let budget = Coordination::connect(pg).await.map_err(Fail::Store)?;
     let resolver = Resolver::new().map_err(Fail::Host)?;
     let net = Net::new(guard, resolver, table, clock, budget, Duration::ZERO)
-        .with_own_hosts(config.own_hosts.clone())
+        .with_own_hosts(config.machine.own_hosts.clone())
         .beside_live(config.collects())
         .by_hand(named.counts);
     let of = Installation::read(store).await.map_err(Fail::Store)?;

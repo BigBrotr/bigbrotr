@@ -40,7 +40,7 @@ pub(crate) struct Heartbeat<F> {
 }
 
 impl<F: Fn() -> Map<String, Value>> Heartbeat<F> {
-    /// The heartbeat of the run of `role` that started at `since` with the hash `loaded` (`config::Start`), with the
+    /// The heartbeat of the run of `role` that started at `since` with the hash `loaded` (`settings::Start`), with the
     /// `fields` of each moment and `wait` as the longest wait for one answer (`ANSWER_WAIT`).
     pub(crate) async fn connect(
         postgres_url: &str,

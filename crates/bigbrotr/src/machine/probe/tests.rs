@@ -1,4 +1,4 @@
-//! The probe on folders of its own, and its numbers with times that a test gives (docs/spec/deploy.md#host-probe).
+//! The probe on folders of its own, and its numbers with times that a test gives.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::*;
-use crate::config::GB;
+use crate::settings::size::GB;
 
 impl Measured {
     /// A host whose disk ended the writes `took`, with `others` operations a second of other programs.
@@ -54,8 +54,7 @@ impl Need {
             signatures_per_s: 2_035,
             collect: 375,
             memory: 9 * GB,
-            computed: 8_600_000_000,
-            with_index: 8_600_000_000,
+            needed: 8_600_000_000,
         }
     }
 }
@@ -249,16 +248,11 @@ fn folders_that_cannot_be_measured() {
             disk: Err(Unmeasured::NotHere),
             ..Measured::fast(folder)
         };
-        let (_, mut short) = measured.judge(None);
-        let sentence = short[0].sentence();
-        (short.remove(0).fix.remove(0), sentence)
+        measured.judge(None).1.remove(0).fix.remove(0)
     };
     let mounted = "docker compose run --rm -v '/ssd/my data:/ssd/my data' cli doctor --probe";
-    let (fix, sentence) = away("/ssd/my data");
-    assert_eq!(fix, mounted);
-    let after = format!("After the start: {mounted}.");
-    assert!(sentence.ends_with(&after), "{sentence}");
-    let (fix, _) = away("../data");
+    assert_eq!(away("/ssd/my data"), mounted);
+    let fix = away("../data");
     assert!(fix.starts_with("name the folder itself"), "{fix}");
 }
 
@@ -363,31 +357,15 @@ fn warns_for_each_part() {
         };
         keys(&small, &need)
     };
-    // A short list whose text index asks for more than its relays do (docs/spec/config.md#search-cost).
-    let of_index = Need {
-        memory: 8 * GB,
-        computed: 7 * GB,
-        with_index: 10 * GB,
-        ..Need::of_the_network()
-    };
-    let (probe, _) = fast.judge(Some(&of_index));
-    assert_eq!(probe.memory.unwrap().needed_bytes, Some(10 * GB));
-    let says = fast.memory_short(&of_index).unwrap().says;
-    assert_eq!(
-        says,
-        "the configured relays need 10.0 GB with the text index and memory = \"8GB\": the text index can stop by \
-         itself; collection goes on."
-    );
     assert!(of_memory(11 * GB, 11 * GB).is_empty());
     assert_eq!(of_memory(11 * GB, 11 * GB - 1), ["probe.memory"]);
     assert_eq!(of_memory(6 * GB, 64 * GB), ["probe.memory"]);
 
     let hdd = Measured::hdd("./data").judge(None).1.remove(0);
     assert_eq!(
-        hdd.sentence(),
+        hdd.says,
         "the disk of ./data is too slow: 59 synced writes a second, and BigBrotr needs 200. It is an HDD or as slow as \
-         one: an HDD is not supported, and a disk this slow is the usual cause of slowness. On an SSD elsewhere: --data \
-         <dir>."
+         one: an HDD is not supported, and a disk this slow is the usual cause of slowness."
     );
     let busy = Measured::busy("./data").judge(None).1.remove(0);
     assert_eq!(

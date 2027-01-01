@@ -1,9 +1,9 @@
 -- Who reads and writes what in ClickHouse, and how much of the machine (docs/spec/data.md#access-file): the CPU workloads,
 -- the settings profiles, and the SQL users with their grants.
--- They are in no table and in no data folder: config env writes this file into the configuration of ClickHouse, which
+-- They are in no table and in no data folder: `apply` writes this file into the configuration of ClickHouse, which
 -- runs it at each start, before it answers anybody. So a start always ends with exactly these rights, whatever a power
 -- loss did to the disk, and a right that this file takes away is gone at the next start.
--- config env fills in what is in {}: {ch_collect} and the like are the SHA-256 of the passwords in secrets/, the numbers
+-- `apply` fills in what is in {}: {ch_collect} and the like are the SHA-256 of the passwords in secrets/, the numbers
 -- those of the machine (docs/spec/flow.md#reader-limits).
 -- A test database runs the same statements with its own name for bigbrotr and with users and profiles of its own
 -- (docs/spec/code.md#users-of-a-pair).

@@ -2,17 +2,16 @@
 # build-image [RUNTIME [NAME]]
 # The image of a release from this source, under the name of the release on this machine, so that the commands of the
 # documents work as they are written before that release is public (docs/guide/source.md). Docker does the whole build.
-# `init` takes compose.yaml out of its image, and that file names the image of the services by its digest, which an image
-# has only from a registry (docs/spec/deploy.md#compose): one on 127.0.0.1 is there while this runs, with no port that
-# another program could have, and is removed.
+# The image that `init` runs in names the one of the services by its digest, which an image has only from a registry: one
+# on 127.0.0.1 is there while this runs, with no port that another program could have, and is removed.
 # RUNTIME: an image of this source that is there already; NAME: another name than that of the release. Both for docs/guide/session.py.
 set -eu
 [ $# -le 2 ] || { echo "usage: build-image [RUNTIME [NAME]]" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=$(sed -n '/^\[workspace.package\]/,/^\[[^w]/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml")
 name=${2:-ghcr.io/bigbrotr/bigbrotr:$version}
-work=$(mktemp -d) registry=""
-trap 'rm -r "$work"; [ -z "$registry" ] || docker rm --force "$registry" > /dev/null' EXIT
+registry=""
+trap '[ -z "$registry" ] || docker rm --force "$registry" > /dev/null' EXIT
 trap 'exit 130' INT TERM HUP  # dash runs the line above for an exit, and for no signal
 registry=$(docker run -d --rm -p 127.0.0.1::5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04)
 own=$(docker port "$registry" 5000/tcp | head -n 1)/bigbrotr
@@ -27,7 +26,7 @@ if [ $# -gt 0 ]; then
 else
   docker build --build-arg BIGBROTR_BUILD_COMMIT="$(git -C "$root" rev-parse HEAD)" -t "$own:$version-runtime" "$root"
 fi
-"$root/crates/bigbrotr/src/deploy/release-images" "$own" "$version" "$version" "$work" > /dev/null
+"$root/deploy/release/images" "$own" "$version" > /dev/null
 docker tag "$own:$version" "$name"
 docker rmi "$own:$version" > /dev/null
 echo "$name is on this machine, built from $(git -C "$root" rev-parse --short=12 HEAD)"

@@ -1,0 +1,20 @@
+#!/bin/sh
+# publish STORE REPOSITORY TAG
+# Copies the two images of index, TAG-runtime and TAG, from the registry of this machine to REPOSITORY, byte for
+# byte: the digest that compose.yaml pins and that the tests saw is the digest that a user gets. TAG comes last: `init`
+# runs from it, and its compose.yaml names TAG-runtime.
+set -eu
+[ $# -eq 3 ] || { echo "usage: publish STORE REPOSITORY TAG" >&2; exit 2; }
+store=$1 repository=$2 tag=$3
+digest() { docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$1"; }
+# A registry can say "not found" for some seconds after it took a tag, so it is asked for a minute.
+published() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11; do digest "$1" && return; sleep 5; done
+  digest "$1"
+}
+for name in "$tag-runtime" "$tag"; do
+  here=$(digest "$store:$name")
+  docker buildx imagetools create --progress quiet --tag "$repository:$name" "$store@$here"
+  there=$(published "$repository:$name")
+  [ "$there" = "$here" ] || { echo "publish: $repository:$name has the digest $there, not $here" >&2; exit 1; }
+done

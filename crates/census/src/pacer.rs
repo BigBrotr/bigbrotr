@@ -28,7 +28,7 @@ struct State {
 }
 
 impl Pacer {
-    /// `key`: `[resources] new_connections_per_second`. `collects`: collect runs in this installation.
+    /// `key`: `[machine] new_connections_per_second`. `collects`: collect runs in this installation.
     pub(crate) fn new(key: u32, collects: bool) -> Pacer {
         Pacer {
             state: Mutex::new(State {

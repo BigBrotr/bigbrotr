@@ -104,7 +104,7 @@ A wrong line stops nothing: it is left out, and the command ends with exit code 
 | the id is not that of the event, the signature is wrong | It is not the event that its author signed. Often a program changed the content or the tags: import what the relay sent |
 | a field of a wrong form | Look at the line in `rejects/1.jsonl`: an id in capitals, or tags that are a text |
 | left out: no relay, or a time that cannot be | The URL names no public relay (`localhost`, an address of a home network), or the last time is before the first, or still to come |
-| not kept | `[collect.kinds]` of your `bigbrotr.toml` leaves the kind out, or a person removed the event with `bigbrotr prune` |
+| not kept | `kinds` in `[keep]` of your `bigbrotr.toml` leaves the kind out, or a person removed the event with `bigbrotr prune` |
 
 ## Who says so
 
@@ -118,7 +118,7 @@ A relay that is new here enters as `dormant`: a file cannot prove that it answer
 census checks it once a day and makes it `active` when it answers. Then collect reads it too.
 
 Do you want an installation that asks no relay, and only holds what you import? Write `relays = []` under `[collect]` in
-`bigbrotr.toml`, then run `bigbrotr config env` and start the services as always. Collect and census do not run then, and
+`bigbrotr.toml`, then type `./bigbrotr apply`. Collect and census do not run then, and
 `bigbrotr status` has no line of them: it shows how many events are stored, and your last import. The statistics count
 what you imported. Where only a relay that was read here could answer, as for how late the events arrive, they say
 `not collected`, and never 0.

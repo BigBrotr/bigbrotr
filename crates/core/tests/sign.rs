@@ -1,4 +1,4 @@
-//! Property: the public key of a secret key is its x-only public key of BIP-340, the npub that `key show` prints, and
+//! Property: the public key of a secret key is its x-only public key of BIP-340, the npub that `key` prints, and
 //! only the numbers from 1 to n - 1 are secret keys (docs/spec/security.md#secrets, docs/spec/cli.md#key). No byte of
 //! a secret key reaches a `Debug` output. A `Signer` signs events that `verify::admit` and the `nostr` crate accept,
 //! with the signature that BIP-340 gives for its auxiliary bytes (docs/spec/census.md#keys). The NIP-85 service key of

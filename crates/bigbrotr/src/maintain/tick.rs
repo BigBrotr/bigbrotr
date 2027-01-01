@@ -39,7 +39,6 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
     self, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown,
 };
-use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::heartbeat::silent;
 use crate::maintain::lag::Lag;
@@ -49,6 +48,7 @@ use crate::status::{
     self, BACKUP_TARGET, EVALUATED, FAILED, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
     setup_gaps,
 };
+use bigbrotr_query::status::Limits;
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -64,7 +64,7 @@ pub(crate) type Released = Vec<(BodyWriter, Result<u64, Error>)>;
 pub(crate) struct Maintain<'a> {
     pub(crate) store: &'a Store,
     pub(crate) coordination: Coordination,
-    pub(crate) keys: FromKeys,
+    pub(crate) limits: Limits,
     /// The canonical URLs of an explicit `[collect] relays` list; `None` without one.
     pub(crate) listed: Option<BTreeSet<String>>,
     /// The kind of the backup target (`Address::kind`; `unknown` for a value that names none); `None` with no target:
@@ -83,7 +83,7 @@ pub(crate) struct Maintain<'a> {
     /// the rows of its jobs would not be safe. Its next start proves the disk again.
     pub(crate) ends: Option<Error>,
     pub(crate) since: SystemTime,
-    /// The hash of what this maintain runs (`config::Start`).
+    /// The hash of what this maintain runs (`settings::Start`).
     pub(crate) config: String,
     /// The hash of what ClickHouse started with, at the last tick that it answered.
     pub(crate) clickhouse: Option<String>,
@@ -391,7 +391,7 @@ impl Maintain<'_> {
         let refusal = disk::apply_engine_setting(self.store, self.disk_free_min);
         match engine.of(refusal).await {
             Some(Ok(tables)) if !tables.is_empty() => {
-                tracing::info!(?tables, "engine refusal of disk_free_min written")
+                tracing::info!(?tables, "the engine refuses writes below disk_free")
             }
             Some(Ok(_)) | None => {}
             Some(Err(e)) => {
@@ -444,10 +444,10 @@ impl Maintain<'_> {
         let Some(guards) = self.guards.filter(|_| self.loaded && self.lock.is_some()) else {
             return;
         };
-        let Some(volume) = (self.keys.limits().disk)() else {
+        let Some(volume) = (self.limits.disk)() else {
             return;
         };
-        let inputs = Inputs::of_disk(self.keys.collects, volume.free, guards);
+        let inputs = Inputs::of_disk(self.limits.collects, volume.free, guards);
         let e = alerts::evaluate(&inputs, &self.previous, now_ms);
         if !e.changes.is_empty() {
             self.keep(&e);
@@ -460,13 +460,12 @@ impl Maintain<'_> {
     async fn verdict(&mut self, now: SystemTime) -> VerdictState {
         let rows = status::read(&mut self.coordination, now).await;
         rows.ok()
-            .and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+            .and_then(|rows| status::build(&rows, &self.limits, unix_ms(now)).ok())
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement the worker stops, and it lets go
-    /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone
-    /// (docs/spec/deploy.md#upgrade).
+    /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone.
     async fn schema(&mut self, now_ms: i64) {
         self.waits = false;
         if self.work.gives_way() {
@@ -659,7 +658,7 @@ impl Maintain<'_> {
     /// rules of the disk and of the engine read it (docs/spec/flow.md#governor). A collect that an earlier file started
     /// still writes its own.
     async fn governor(&self, now: SystemTime) -> Result<(), Error> {
-        if !self.keys.collects && !self.store.collect_locked().await? {
+        if !self.limits.collects && !self.store.collect_locked().await? {
             governor::tick_alone(self.store, self.disk_free_min, now).await?;
         }
         Ok(())
@@ -774,7 +773,7 @@ impl Maintain<'_> {
                 .await
                 .map_err(|e| e.to_string())?,
         };
-        let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
+        let inputs = alerts::inputs(&rows, &relays, &self.limits, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
         self.work.clock(inputs.clock_offset_s);
         self.guards = inputs.guards.or(self.guards);

@@ -84,7 +84,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
 # name decides whether it is a test script.
 HELD = """#!/bin/sh
 # bigbrotr export --out <dir>
-./bigbrotr config check > /dev/null
+./bigbrotr settings > /dev/null
 bigbrotr --version
 """
 
@@ -148,7 +148,7 @@ class Check(unittest.TestCase):
         # The source of truth: the rule each fixture breaks, written here, not read from the check.
         cases = {
             "no-test": "names no test",
-            "script-lacks": "the test script held.sh does not hold the command: ./bigbrotr config check --strict",
+            "script-lacks": "the test script held.sh does not hold the command: ./bigbrotr settings --all",
             "script-comment": "the test script held.sh does not hold the command: bigbrotr export --out",
             "hidden": "a \"$ \" line in a text block",
             "unsafe": "unsafe markup",
@@ -230,50 +230,25 @@ class Session(unittest.TestCase):
     """docs/guide/session.py runs the pages on a host that other projects use too."""
 
     def test_two_folders_of_init_are_the_same_but_for_what_is_of_one_run(self):
-        # The source of truth: two folders that `init` made of the same answers on 28 December 2026.
         root = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
         self.addCleanup(shutil.rmtree, root)
-        toml = "# written on 2026-12-%s\n# this machine: 28 cores · 75.8 GB RAM (%s GB available) · %s TB free on ./data (SSD)\n"
-        env = "BIGBROTR_IDENTITY_NPUB=npub1%s\nBIGBROTR_GENERATED=0.1.0 toml:%s env:a0e6d46a secrets:%s\n"
-        compose = 'image: a@sha256:%s\nBIGBROTR_APPLIED: "%s"\nBIGBROTR_ROLES: "serve:%s clickhouse:%s postgres:%s"\n'
-        postgres = "9ff912443cfa4bf6"
-        for name, toml_of, env_of, made in (("one", ("28", "48.6", "3.71"), ("zwn5", "56c2d7c0", "9ab6ca3b"), "56" * 32),
-                                            ("two", ("29", "9.0", "3.70"), ("lgd9", "9aabeced", "4bc63c8d"), "9a" * 32)):
-            (root / name / "secrets").mkdir(parents=True)
-            for file, text in (("bigbrotr.toml", toml % toml_of), (".env", env % env_of), ("made", made + "  .env\n"),
-                               ("secrets/ch_admin", made), ("compose.yaml", compose % ("0" * 64, made[:16], made, made[:16], postgres))):
+        compose = 'name: bigbrotr\n# %s\nimage: a@sha256:%s\nBIGBROTR_IDENTITY_NPUB: "npub1%s"\n'
+        for name, made, npub in (("one", "56" * 32, "zwn5"), ("two", "9a" * 32, "lgd9")):
+            for folder in ("secrets", "data"):
+                (root / name / folder).mkdir(parents=True)
+            for file, text in (("bigbrotr.toml", "[keep]\n"), ("secrets/ch_admin", made), ("data/" + name, name),
+                               ("compose.yaml", compose % (made, "0" * 64, npub))):
                 (root / name / file).write_text(text)
         self.assertIsNone(session.same_folder(root / "one", root / "two"))
-        for name, change in (("made", lambda f: f.chmod(0o600)), ("secrets/ch_admin", lambda f: f.write_text("short")),
+        for name, change in (("bigbrotr.toml", lambda f: f.chmod(0o600)), ("secrets/ch_admin", lambda f: f.write_text("short")),
                              ("compose.yaml", lambda f: f.write_text(f.read_text().replace("0" * 64, "1" * 64))),
-                             ("compose.yaml", lambda f: f.write_text(f.read_text().replace(postgres, "0" * 16))),
-                             ("compose.yaml", lambda f: f.write_text(f.read_text().replace('"%s"' % ("9a" * 8), '""'))),
-                             (".env", lambda f: f.write_text(f.read_text() + "MORE=1\n")), ("bigbrotr.toml", lambda f: f.unlink())):
+                             ("bigbrotr.toml", lambda f: f.unlink())):
             with self.subTest(name):
                 shutil.copytree(root / "two", root / "other")
                 change(root / "other" / name)
                 self.assertEqual(session.same_folder(root / "one", root / "other"),
                                  "the short line and the long one make different folders: " + name)
                 shutil.rmtree(root / "other")
-
-    def test_a_removal_of_images_that_names_one_of_another_project_removes_nothing(self):
-        # The source of truth: the calls that a docker of this test got. The names of the run hold its process id.
-        folder = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
-        self.addCleanup(shutil.rmtree, folder)
-        own = ["guide-%d/clickhouse:run" % os.getpid(), "127.0.0.1:5000/bigbrotr:guide-runtime@sha256:00"]
-        (folder / "docker").write_text('#!/bin/sh\necho "$*" >> "%s/calls"\n[ "$2" = down ] || cat "%s/images"\n' % (folder, folder))
-        (folder / "docker").chmod(0o755)
-        line = "docker compose down --rmi all"
-        for images, code in ((own, 0), ([*own, "postgres:18"], 1), (["other/127.0.0.1:5000/bigbrotr:guide"], 1)):
-            with self.subTest(images):
-                (folder / "calls").write_text("")
-                (folder / "images").write_text("\n".join(images) + "\n")
-                script = "\n".join(session.guarded(line, "127.0.0.1:5000/bigbrotr:"))
-                r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], capture_output=True, text=True,
-                                   env={"PATH": "%s:%s" % (folder, os.environ["PATH"])})
-                self.assertEqual(r.returncode, code, r.stdout)
-                removed = "compose down --rmi all" in (folder / "calls").read_text().split("\n")
-                self.assertEqual(removed, code == 0)
 
     def test_a_command_that_fails_ends_the_session_wherever_it_stands(self):
         # The source of truth: the page. Each of its lines is a step that the next one needs.
@@ -285,19 +260,19 @@ class Session(unittest.TestCase):
                 (folder.parent / "sleep").symlink_to("/bin/true")  # a curl line is typed again after a second
                 path = "%s:%s" % (folder.parent, os.environ["PATH"])
                 blocks = [("page.md:1", ["true && true", failing, "true"]), ("page.md:9", ["true"])]
-                error = session.play(blocks, folder, {"PATH": path}, None, "none:")
+                error = session.play(blocks, folder, {"PATH": path}, None)
                 self.assertIn("page.md:1: the block exited 1", error or "no error")
 
     def test_the_first_answers_are_typed_again_until_a_role_gives_them(self):
         # The source of truth: the pages ("type it again"), and a command that fails two times, as before a first tick.
-        for line in ("./bigbrotr status", "./bigbrotr open"):
+        for line in ("./bigbrotr status", "./bigbrotr login-link"):
             with self.subTest(line):
                 folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
                 folder.mkdir()
                 self.addCleanup(shutil.rmtree, folder.parent)
                 (folder / "bigbrotr").write_text("#!/bin/sh\necho x >> calls\n[ $(wc -l < calls) -gt 2 ]\n")
                 (folder / "bigbrotr").chmod(0o755)
-                error = session.play([("page.md:1", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                error = session.play([("page.md:1", [line])], folder, {"PATH": os.environ["PATH"]}, None)
                 self.assertIsNone(error)
                 self.assertEqual((folder / "calls").read_text().count("x"), 4)
 
@@ -349,7 +324,7 @@ class Session(unittest.TestCase):
                 for _, where, command in guide.session_commands(folder):
                     blocks.setdefault(where, []).append(command)
                 (folder / "run").mkdir()
-                error = session.play(list(blocks.items()), folder / "run", {"PATH": os.environ["PATH"]}, None, "none:", document)
+                error = session.play(list(blocks.items()), folder / "run", {"PATH": os.environ["PATH"]}, None, document)
                 self.assertEqual(error, reason)
 
     def test_a_line_with_a_pipe_runs_as_it_is_typed_unless_it_asks_the_api(self):
@@ -364,7 +339,7 @@ class Session(unittest.TestCase):
                 folder.mkdir()
                 self.addCleanup(shutil.rmtree, folder.parent)
                 (folder / "typed").write_text("echo ran > made\n")
-                error = session.play([("page.md:4", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                error = session.play([("page.md:4", [line])], folder, {"PATH": os.environ["PATH"]}, None)
                 self.assertEqual(error, reason)
                 self.assertEqual((folder / "made").exists(), reason is None)
 
@@ -440,14 +415,12 @@ class Build(unittest.TestCase):
         return json.loads(subprocess.run([str(BIN), "--json", "schema", name], capture_output=True, text=True,
                                          check=True).stdout)
 
-    def test_the_configuration_reference_is_schema_config(self):
-        rows = self.rows("docs/dev/reference/configuration.html")
-        keys = self.document("config")["keys"]
-        self.assertGreater(len(keys), 30)
-        want = sorted([k["name"], k["type"].replace("`", ""), k["release"]] for k in keys)
-        self.assertEqual(sorted([r[0], r[1], r[4]] for r in rows.values()), want)
-        self.assertEqual(rows["collect-relays"][0], "relays")
-        self.assertEqual(rows["census-publish-relays"][0], "relays")
+    def test_the_settings_page_has_every_setting_of_the_binary(self):
+        rows = self.rows("docs/dev/reference/settings.html")
+        settings = json.loads(guide.run(BIN, "settings", "--all", "--json"))["settings"]
+        self.assertGreater(len(settings), 30)
+        self.assertEqual(list(rows), [s["name"].replace(".", "-").replace("_", "-") for s in settings])
+        self.assertEqual([r[0] for r in rows.values()], [s["name"].rpartition(".")[2] for s in settings])
 
     def test_the_alert_page_has_the_anchor_that_each_alert_names(self):
         rows = self.rows("docs/dev/alerts.html")
@@ -604,8 +577,7 @@ class Build(unittest.TestCase):
         # A reference has tables and blocks of Markdown, and the place that a link names.
         for page in (book / "reference").glob("*.md"):
             self.assertNotRegex(guide.INLINE.sub("", guide.prose(page.read_text())), r"</?(p|div|table|t[rdh]|pre|details)\b", page)
-        self.assertIn('\n| <a id="collect-relays"></a>`relays` | array of URLs, or `"discovered"` |',
-                      (book / "reference/configuration.md").read_text())
+        self.assertIn('\n| <a id="collect-relays"></a>`relays` | ', (book / "reference/settings.md").read_text())
 
     def test_a_block_of_a_page_is_the_same_in_markdown(self):
         block = "```html\n<!-- kept --> <p>kept</p>\n# kept { #kept }\n```"

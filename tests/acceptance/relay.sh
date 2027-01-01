@@ -33,7 +33,7 @@ need docker "docker compose" websocat curl jq python3 git comm
 FILTERS=crates/serve/tests/data/filters-1000.jsonl
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
 WEBSOCAT=$(command -v websocat)
-SHARE=268435456   # the part of serve at 3 GB (docs/spec/config.md#shares)
+SHARE=268435456   # the part of serve at 3 GB
 staging "${1:-/data/staging-2/current}"; STACK=$DIR
 dc() { (cd "$STACK" && docker compose "$@"); }
 s=$(sha) || exit 1
@@ -41,7 +41,7 @@ same_build "$STACK" serve
 for r in "$RUNS"/*/RUN_START; do
   [ ! -f "$r" ] || [ -z "$(find "$(dirname "$r")" -type f -mmin -10 | head -n 1)" ] || acc_fail "a long run uses this stack: $(dirname "$r") was written in the last 10 minutes"
 done
-sed -n '/^\[resources\]/,/^\[/p' "$STACK/bigbrotr.toml" | grep -Eq '^memory *= *"3GB"' || acc_fail "$STACK/bigbrotr.toml has no [resources] memory = \"3GB\""
+[ "$(setting "$STACK" machine.memory)" = 3GB ] || acc_fail "$STACK/bigbrotr.toml has no memory = \"3GB\" in [machine]"
 ! grep -Eq '^[^#]*memory_parts' "$STACK/bigbrotr.toml" || acc_fail "$STACK/bigbrotr.toml sets a part of memory by hand"
 TOKEN=$(awk '$1 == "ops" { print $2 }' "$STACK/secrets/serve_tokens" 2> /dev/null)
 [ -n "$TOKEN" ] || acc_fail "no ops token in $STACK/secrets/serve_tokens"
@@ -140,12 +140,10 @@ def full_rows(f):
         where.append("created_at <= %d" % f["until"])
     return int(sql("ch", "SELECT count() FROM bigbrotr.events FINAL WHERE " + " AND ".join(where))[0][0])
 
-# The stored level of a kind by [collect] default and [collect.kinds] (docs/spec/config.md#kinds): a number beats a
-# range, a narrower range a wider one, a range beats `encrypted`, `encrypted` a class, a class `default`; ephemeral
-# kinds are `skip` unless a number or a range names them.
+# How a kind is stored, by `kinds` in [keep]: a number beats a range, a narrower range a wider one, a range beats
+# `encrypted`, `encrypted` a class, a class `others`; ephemeral kinds are not kept unless a number or a range names them.
 with open(toml_path, "rb") as fh:
-    collect = tomllib.load(fh).get("collect", {})
-rules = collect.get("kinds", {})
+    rules = tomllib.load(fh).get("keep", {}).get("kinds", {})
 ENCRYPTED = {4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234}
 
 def level(k):
@@ -159,9 +157,9 @@ def level(k):
     if ranges:
         return min(ranges)[1]
     if 20000 <= k < 30000:
-        return "skip"
+        return "not kept"
     if k in ENCRYPTED:
-        return rules.get("encrypted", "lean")
+        return rules.get("encrypted", "without text")
     if k in (1, 2) or 4 <= k < 45 or 1000 <= k < 10000:
         cls = "regular"
     elif k in (0, 3) or 10000 <= k < 20000:
@@ -172,12 +170,12 @@ def level(k):
         cls = None
     if cls in rules:
         return rules[cls]
-    return collect.get("default", "full")
+    return rules.get("others", "whole")
 
 def lean_only(f):
     ks = f.get("kinds")
     return (isinstance(ks, list) and len(ks) > 0
-            and all(isinstance(k, int) and level(k) in ("lean", "meta") for k in ks))
+            and all(isinstance(k, int) and level(k) == "without text" for k in ks))
 
 def address(e):
     """The coordinate of a replaceable or addressable event (docs/spec/data.md#current-state), else None."""
@@ -745,8 +743,8 @@ echo "$ACC_NAME: of 16 sessions at one moment $complete completed; the others we
 
 cp "$STACK/bigbrotr.toml" "$dir/bigbrotr.toml"
 changed=1
-sed -i '/^\[resources\]/,/^\[/s/^memory *= *"3GB"/memory = "4GB"/' "$STACK/bigbrotr.toml"
-printf '\n[resources.memory_parts]\nserve = "850MB"\n' >> "$STACK/bigbrotr.toml"
+set_to "$STACK" machine.memory '"4GB"'
+set_to "$STACK" machine.memory_parts '{ serve = "850MB" }'
 up "$STACK" serve
 SHARE=850000000
 measure 16

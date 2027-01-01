@@ -21,10 +21,10 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::Instant;
 
 use crate::cli::{Class, Failure};
-use crate::config::Config;
 use crate::login::User;
+use crate::settings::Settings;
 
-/// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
+/// The SOCKS5 proxy of Tor relays, and its value with none set: the `tor` service.
 const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
 const TOR_SERVICE: &str = "socks5h://tor:9050";
 
@@ -62,7 +62,7 @@ pub(crate) fn outlives(folder: &Path, typed: &str) -> Result<(), Failure> {
             format!(
                 "or open its disk: in compose.override.yaml\n  services: {{cli: {{volumes: [\"{shown}:{shown}\"]}}}}"
             ),
-            format!("then: bigbrotr config env\n{typed}"),
+            format!("then: bigbrotr apply\n{typed}"),
         ],
     ))
 }
@@ -170,7 +170,7 @@ impl Signals {
 
 /// The proxy that Tor relays are dialled through: `None` when `networks` of `config` does not hold `"tor"`, which leaves
 /// the variable unread. `Err`: its value is no proxy; it can hold a password, so it is never shown.
-pub(crate) fn tor_proxy(config: &Config) -> Result<Option<Proxy>, Failure> {
+pub(crate) fn tor_proxy(config: &Settings) -> Result<Option<Proxy>, Failure> {
     if !config.tor() {
         return Ok(None);
     }

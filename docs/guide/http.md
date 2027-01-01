@@ -13,7 +13,7 @@ TOKEN=$(./bigbrotr token new script -q)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/meta
 ```
 
-A new token works within 10 seconds. `echo "$TOKEN"` shows it, and `./bigbrotr open --token script` prints it again, in a link.
+A new token works within 10 seconds. `echo "$TOKEN"` shows it, and `./bigbrotr login-link --token script` prints it again, in a link.
 `./bigbrotr token remove script` ends it. While `curl` runs, the other users of this host can read the token in the list of
 processes (`ps`): there, let a program send the header.
 

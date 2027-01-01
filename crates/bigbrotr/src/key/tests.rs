@@ -257,7 +257,7 @@ fn random_keys_read_back() {
     }
 }
 
-/// The line of the key `name` of `key show`: `file` in the folder of the secrets, or no file.
+/// The line of the key `name` of `key`: `file` in the folder of the secrets, or no file.
 fn line(name: &str, file: Option<&str>, used: &[(&str, &str)]) -> KeyLine {
     let there = |text: &str| file.map(|_| text.to_owned());
     let of = |part: fn(&(&str, &str)) -> String| used.iter().map(part).collect();
@@ -273,7 +273,7 @@ fn line(name: &str, file: Option<&str>, used: &[(&str, &str)]) -> KeyLine {
     }
 }
 
-/// The document of `key show` on a new installation.
+/// The document of `key` on a new installation.
 fn shown_key() -> ShowDoc {
     ShowDoc {
         format: ShowFormat::V1,
@@ -322,23 +322,22 @@ fn written<F>(format: F, source_mode: Option<&str>, notes: &[&str]) -> WrittenDo
         form: "nsec".into(),
         source_mode: source_mode.map(str::to_owned),
         old_file: Some("secrets/identity_key.old-2027-05-18".into()),
-        generated: vec![".env".into()],
         notes: notes.iter().map(|n| (*n).to_owned()).collect(),
     }
 }
 
-// Property: in a pipe `key show` is one tab-separated row for each key, with its npub or `none` first after its name, and
+// Property: in a pipe `key` is one tab-separated row for each key, with its npub or `none` first after its name, and
 // so is a key that is written, with the old file last; neither has a note. Source of truth: docs/spec/cli.md#output
 // ("Pipe or file") and #key.
 #[test]
 fn rows_in_a_pipe() {
     let npub = npub(&parse_key(NSEC.as_bytes()).unwrap().0);
-    let off = "used by export (signs each folder); used by no role: [collect] auth and [census.publish] enabled are off";
+    let off = "used by export (signs each folder); used by no role: log_in in [collect] and enabled in [census.publish] are off";
     assert_eq!(
         show_text(&shown_key(), &PIPE),
         format!(
             "identity\t{npub}\tsecrets/identity_key\t0600\t{off}\n\
-             probe\tnone\tmade by: bigbrotr key new probe, when [census] write_probe = true\n\
+             probe\tnone\tmade by: bigbrotr key new probe\n\
              nip85\tnone\tmade by: bigbrotr key new nip85\n"
         )
     );
@@ -347,7 +346,7 @@ fn rows_in_a_pipe() {
         format!("nip85\t{npub}\tsecrets/nip85_key\t0600\t{VIEW}\tused by maintain (NIP-85)\n");
     assert!(used.ends_with(&of_nip85), "{used}");
     assert_eq!(
-        written_text(&written(NewFormat::V1, None, &[RESTART]), "new", &PIPE),
+        written_text(&written(NewFormat::V1, None, &[USE]), "new", &PIPE),
         format!(
             "identity\t{npub}\tsecrets/identity_key\t0600\tsecrets/identity_key.old-2027-05-18\n"
         )

@@ -14,12 +14,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_named};
-use crate::config::Config;
 use crate::login::User;
 use crate::read::from_core;
 use crate::render::form::{thousands, word};
 use crate::render::inert::{inert, inert_line};
 use crate::render::screen::{Screen, WIDTH, words};
+use crate::settings::Settings;
 
 /// `bigbrotr.relay.alias/1`: the address after the decision, and the version of the relay map that holds it.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -85,7 +85,7 @@ fn run(args: &RelayAliasArgs, out: &Out) -> Result<AliasDoc, u8> {
     };
     if action.confirm(args.confirm.as_deref()).map_err(stop)? == Confirm::Ask {
         // Which relays collect reads says nothing of a state, so the file is not needed.
-        let question = from_core(&Config::default(), out, async |core| {
+        let question = from_core(&Settings::default(), out, async |core| {
             wanted.question(&core).await
         })?;
         action.ask(out, |_| question).map_err(stop)?;

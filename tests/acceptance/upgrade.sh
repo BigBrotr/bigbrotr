@@ -1,6 +1,6 @@
 #!/bin/sh
-# Does an upgrade keep the record, and does the way back work? The upgrade is from the artefact `candidate` to
-# `candidate-next`, the same build with one more migration (docs/spec/code.md#artefacts).
+# Does an upgrade keep the record, and does the way back work? The upgrade is from the image
+# dev-SHA to dev-SHA-next, the same build with one more migration.
 #   sh tests/acceptance/upgrade.sh [LENGTH]   the time of collect before it: 10m (default), 12h, 24h
 # 1. with collect and census stopped, so that nothing adds a row: a backup; the documented upgrade, the rollback from
 #    the night before it, and the upgrade again: each time `doctor` ends with 0, each service runs the right image, the
@@ -16,10 +16,8 @@ need docker "docker compose" gh git jq sha256sum python3 timeout
 length=${1:-10m}
 collect=$(seconds "$length") || exit 1
 backup_folder $((5 + collect / 720))
-nx=$(artefact candidate-next) || exit 1
-candidate "$nx"; next=$CANDIDATE; new=$VERSION; new_image=$IMAGE
-# shellcheck disable=SC2119 # no argument: the artefact of the commit under test
-candidate; old=$VERSION; old_image=$IMAGE
+candidate -next; new=$VERSION; new_image=$RUNTIME
+candidate; old=$VERSION; old_image=$RUNTIME
 [ "$new" != "$old" ] || acc_fail "candidate-next has the version of the candidate ($old)"
 echo "$new_image" | grep -q '@sha256:[0-9a-f]\{64\}$' || acc_fail "the image of candidate-next is not pinned by digest: $new_image"
 COMMIT=$(sha) || exit 1
@@ -27,7 +25,7 @@ probe=$(git show "$COMMIT:tests/upgrade/probe.sql" 2> /dev/null | fingerprint)
 git cat-file -e "$COMMIT:tests/upgrade/probe.sql" || acc_fail "$COMMIT has no tests/upgrade/probe.sql"
 trap down_all EXIT
 install upgrade; a=$DIR
-sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$BACKUP|" "$a/.env"
+set_to "$a" backup.to "\"file://$BACKUP\""
 up "$a"
 dc() { (cd "$a" && docker compose "$@"); }
 probes() { ch "$a" "SELECT count() FROM bigbrotr.schema_migrations WHERE sha256 = '$probe'"; }
@@ -63,7 +61,7 @@ prepare() {  # prepare STEP: the documented upgrade up to `docker compose up -d`
   rm -rf "$a/next" && mkdir -p "$a/next" && cp "$next/compose.yaml" "$next/SHA256SUMS" "$a/next/"
   bb "$a" upgrade --from next > "$a/upgrade-$1.out" 2>&1 || { tail -n 20 "$a/upgrade-$1.out" >&2; acc_fail "$1: upgrade --from failed"; }
   test -s "$a/compose.yaml.$old" || acc_fail "$1: upgrade kept no compose.yaml.$old"
-  bb "$a" config env > /dev/null || acc_fail "$1: config env failed"
+  bb "$a" apply --no-start > /dev/null || acc_fail "$1: apply --no-start failed"
   bb "$a" migrate --dry-run > "$a/plan-$1.out" || acc_fail "$1: migrate --dry-run failed"
   pending=$(grep -E '^ +(ch|pg) +[0-9]+_[A-Za-z0-9_]+ ' "$a/plan-$1.out" || true)
   { [ "$(echo "$pending" | grep -c .)" = 1 ] && echo "$pending" | grep -qE '^ +ch .* online( |$)'; } \
@@ -74,8 +72,8 @@ rollback() {  # the documented way back, into a new data folder
   of=$(bb "$a" backup --json | jq -er .installation) || acc_fail "backup --json names no installation"
   dc down > /dev/null 2>&1
   mv "$a/compose.yaml.$old" "$a/compose.yaml"
-  sed -i "s|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|" "$a/.env"
-  bb "$a" config env > /dev/null || acc_fail "config env for the rollback failed"
+  set_to "$a" machine.data '"./data-rollback"'
+  bb "$a" apply --no-start > /dev/null || acc_fail "apply --no-start for the rollback failed"
   dc up -d --wait clickhouse postgres > /dev/null 2>&1 || acc_fail "the engines of the rollback did not start"
   night=$(bb "$a" restore --of "$of" --json | jq -er .plan.night) || acc_fail "no night of $of is at the target"
   bb "$a" restore --of "$of" --confirm="$night" > "$a/restore.out" || acc_fail "restore of $night exited $?"

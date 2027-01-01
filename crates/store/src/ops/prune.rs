@@ -200,10 +200,10 @@ impl Args {
                 .clone()
                 .filter(|stores| stores.len() == list.kinds().len())
                 .ok_or_else(|| Error::PruneRefused {
-                    reason: "the levels of these kinds in [collect.kinds] of bigbrotr.toml were not read, so prune \
+                    reason: "kinds in [keep] of bigbrotr.toml was not read, so prune \
                              cannot tell whether collect would store their rows again"
                         .to_owned(),
-                    fix: "bigbrotr config check".to_owned(),
+                    fix: "bigbrotr settings".to_owned(),
                 })?;
             return Ok(Action::Kinds {
                 list: list.clone(),
@@ -232,10 +232,10 @@ impl Args {
             });
         };
         let since = self.since.ok_or_else(|| Error::PruneRefused {
-            reason: "the since of [collect] in bigbrotr.toml was not read, so prune cannot tell whether history \
+            reason: "events in [keep] of bigbrotr.toml was not read, so prune cannot tell whether history \
                      would fetch these months again"
                 .to_owned(),
-            fix: "bigbrotr config check".to_owned(),
+            fix: "bigbrotr settings".to_owned(),
         })?;
         Ok(Action::Before { month, since })
     }
@@ -889,6 +889,15 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
     Ok(())
 }
 
+/// How a kind of this level is kept, as `kinds` in `[keep]` says it.
+fn word(level: Level) -> &'static str {
+    match level {
+        Level::Full => "whole",
+        Level::Lean | Level::Meta => "without text",
+        Level::Skip => "not kept",
+    }
+}
+
 /// Refused while the file stores a kind of `kinds` at a level richer than `target`: collect would store the rows again.
 /// `stores`: the level of each kind in the file. The refusal names every such kind.
 fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Error> {
@@ -902,7 +911,7 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
             .map(|(kind, _)| *kind)
             .collect();
         if !at.is_empty() {
-            named.push(format!("{} as {}", named_kinds(&at), level.as_str()));
+            named.push(format!("{} {}", named_kinds(&at), word(level)));
             keys.push(kinds::runs(&at));
         }
     }
@@ -912,12 +921,12 @@ fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Er
     let rules: Vec<String> = keys
         .iter()
         .flat_map(|runs| runs.split(", "))
-        .map(|run| format!("\"{run}\" = \"{}\"", target.as_str()))
+        .map(|run| format!("\"{run}\" = \"{}\"", word(target)))
         .collect();
     Err(Error::PruneRefused {
         reason: format!(
-            "bigbrotr.toml still stores {}. Pruning these rows now would let collect store them again at that level. \
-             Change [collect.kinds] first, then run prune",
+            "bigbrotr.toml still stores {}. Pruning these rows now would let collect store them again. \
+             Change kinds in [keep] first, then run prune",
             named.join(" and ")
         ),
         fix: format!("{}\nthen: {APPLY}", rules.join(", ")),
@@ -950,17 +959,17 @@ fn whole_partitions(month: Month) -> Result<(), Error> {
 /// Refused while `since` asks history for a month before `month`: history would fetch the rows again.
 fn collected(month: Month, since: History) -> Result<(), Error> {
     let asks = match since {
-        History::All => Some("since = \"all\" asks"),
+        History::All => Some("events = \"all\" in [keep] asks"),
         History::LiveOnly => None,
-        History::From(s) => (s < month.start_s()).then_some("since asks"),
+        History::From(s) => (s < month.start_s()).then_some("events in [keep] asks"),
     };
     match asks {
         Some(written) => Err(Error::PruneRefused {
             reason: format!(
                 "bigbrotr.toml still collects this period: {written} history for months before {month}. \
-                 Deleting them now would let history fetch them again. Move since forward first, then run prune"
+                 Deleting them now would let history fetch them again. Change events in [keep] first, then run prune"
             ),
-            fix: format!("since = \"{month}-01\"\nthen: {APPLY}"),
+            fix: format!("events = \"{month}-01\"\nthen: {APPLY}"),
         }),
         None => Ok(()),
     }
@@ -2410,18 +2419,15 @@ mod tests {
         let refusals = [
             (
                 collected(Month::new(2025, 1), History::All),
-                "since = \"2025-01-01\"",
+                "events = \"2025-01-01\"",
             ),
-            (refuse(&kinds, Some("7"), false), "\"7\" = \"skip\""),
+            (refuse(&kinds, Some("7"), false), "\"7\" = \"not kept\""),
         ];
         for (refused, key) in refusals {
             let Err(Error::PruneRefused { fix, .. }) = refused else {
                 panic!("not refused: {key}")
             };
-            assert_eq!(
-                fix,
-                format!("{key}\nthen: bigbrotr config env && docker compose up -d")
-            );
+            assert_eq!(fix, format!("{key}\nthen: bigbrotr apply"));
         }
     }
 
@@ -2452,15 +2458,15 @@ mod tests {
         };
         assert!(
             reason.starts_with(
-                "bigbrotr.toml still stores kind 4 as full and kinds 30000-30001 as lean. "
+                "bigbrotr.toml still stores kind 4 whole and kinds 30000-30001 without text. "
             ),
             "{reason}"
         );
         assert!(!reason.contains("1059"), "{reason}");
         assert_eq!(
             fix,
-            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"\n\
-             then: bigbrotr config env && docker compose up -d"
+            "\"4\" = \"without text\", \"30000-30001\" = \"without text\"\n\
+             then: bigbrotr apply"
         );
         let meta = list(vec![Level::Meta; 5]);
         assert!(refuse(&meta, Some("4,1059,30000-30002"), false).is_ok());

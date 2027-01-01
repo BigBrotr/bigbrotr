@@ -1,13 +1,9 @@
 #!/bin/sh
-# deploy/staging/install [--fresh] [SHA]: put the build of SHA on the staging stack (docs/spec/deploy.md#staging),
-# project bigbrotr-staging. Default SHA: the newest commit of dev with a green push run of ci.yml. It makes the
-# installation folder $STAGING/<SHA>/ with the steps of a user (docs/spec/deploy.md#compose): `init --yes` in the image
-# dev-<SHA>, three keys of bigbrotr.toml (memory, bandwidth and cores), `config env`, `docker compose up -d --wait`; it
-# adds the deploy/staging/compose.override.yaml and the seed list of the commit, and points $STAGING/current at the
-# folder. cores is the number of cores that the override gives: without it `config env` makes the settings of ClickHouse
-# for the whole host.
-# memory is computed at each install, because the registry and the build change it: the need_bytes that `config check`
-# computes x 1.25, rounded up to a whole GB.
+# deploy/staging/install [--fresh] [SHA]: put the build of SHA on the staging stack, project bigbrotr-staging. Default SHA:
+# the newest commit of dev with a green push run of ci.yml. It makes the installation folder $STAGING/<SHA>/ of what is a
+# person's in one: the bigbrotr.toml and the compose.override.yaml of this folder at that commit, the seed list, and the
+# secrets of the build before. `bigbrotr apply` of the image dev-<SHA> makes the rest, as after an upgrade; then
+# `docker compose up -d --wait`, and $STAGING/current points at the folder.
 # The data ($STAGING/data) and the secrets go from build to build; the folder of the old build goes after the switch.
 # Only --fresh drops data. A build that does not start on the data that is there (its migrate says that another build
 # made the database) is an end with the words of migrate, and the old build starts again.
@@ -18,7 +14,7 @@
 # engines. A 65-minute run starts so: its check counts the relays whose first sighting of an event came since
 # RUN_START, and history does not ask again the windows that kept data covers, so on kept data only a relay with a new
 # event counts.
-# A run holds the stack (docs/spec/deploy.md#staging): install refuses while the RUN_START of a run folder
+# A run holds the stack: install refuses while the RUN_START of a run folder
 # ($STAGING/run-<length>, of tests/acceptance/run.sh) is under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the data,
 # before it, so the check of a run never counts the rows of two builds or of none. One install at a time
 # ($STAGING/.install.lock).
@@ -26,13 +22,12 @@
 # containers, with their times and the lines of the stop, in $STAGING/logs/<UTC time>-<SHA of that stack>.log.gz, so
 # a soak reads the lines since its last reading also across an install; a file goes after 7 days. When they cannot be
 # kept, the stack starts again and install ends.
-# It runs as the user that owns the checkout, never as root: the containers run as the uid that runs `init`.
+# It runs as the user that owns the checkout, never as root: the containers run as the user of the secrets.
 #   STAGING  the staging folder (default /data/staging)
 #   IMAGE    the repository of the images (default ghcr.io/bigbrotr/bigbrotr)
 #   BACKUP   the folder of the backups, on another file system than STAGING: a backup beside the data is refused;
 #            default $STAGING/backup, where such a file system is mounted
 #   SEEDS    a file in place of the config/seeds.txt of the commit: the candidates of the first pass
-#            (docs/spec/census.md#seeds-first)
 set -eu
 STAGING=${STAGING:-/data/staging}
 image=${IMAGE:-ghcr.io/bigbrotr/bigbrotr}
@@ -40,7 +35,6 @@ data=$STAGING/data
 backup=${BACKUP:-$STAGING/backup}
 cd "$(dirname "$0")/../.."
 fail() { echo "deploy/staging/install: $*" >&2; exit 1; }
-# As root, init would write BIGBROTR_UID=0 into .env, so every container would run as root.
 [ "$(id -u)" -ne 0 ] || fail "runs as root: the stack would run as uid 0; run it as the user that owns the checkout"
 fresh=""
 if [ "${1:-}" = --fresh ]; then fresh=1; shift; fi
@@ -75,43 +69,33 @@ old=$(readlink "$STAGING/current" 2> /dev/null || true)
 
 # Every check that needs no change of the running stack comes before the old stack stops, so a refusal leaves it running.
 # bigbrotr ARGS: the command on the new folder. Not ./bigbrotr: `docker compose run` would change the network of the
-# project, which the old stack still uses. Only the folder is mounted: init refuses a data folder that it finds in use.
+# project, which the old stack still uses.
 bigbrotr() {
-  docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -w "$dir" \
+  docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -v "$data:$data" -v "$backup:$backup" -w "$dir" \
     -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" "$@"
 }
 if [ ! -e "$dir/.done" ]; then
   docker image inspect "$image" > /dev/null 2>&1 || docker pull -q "$image" > /dev/null \
     || fail "no image $image: a green push run of dev makes it"
   rm -rf "$dir"
-  mkdir -p "$dir" "$backup"
+  mkdir -p "$dir" "$data" "$backup"
   [ "$(stat -c %d "$dir")" != "$(stat -c %d "$backup")" ] \
     || fail "$backup is on the file system of the data: mount another one there, or name a folder of one with BACKUP"
   git show "$sha:deploy/staging/compose.override.yaml" > "$dir/compose.override.yaml"
+  git show "$sha:deploy/staging/bigbrotr.toml" | sed -e "s|@data@|$data|" -e "s|@backup@|$backup|" > "$dir/bigbrotr.toml"
   if [ -n "${SEEDS:-}" ]; then
     cp "$SEEDS" "$dir/seeds.txt"
   else
-    git show "$sha:config/seeds.txt" > "$dir/seeds.txt" \
-      || fail "the commit $sha ships no seed list: SEEDS=FILE gives one (docs/spec/census.md#seeds-first)"
+    git show "$sha:config/seeds.txt" > "$dir/seeds.txt" || fail "the commit $sha ships no seed list: SEEDS=FILE gives one"
   fi
-  bigbrotr init --yes --data "$data" --backup "file://$backup" > "$dir/init.log" 2>&1 \
-    || { cat "$dir/init.log" >&2; fail "init of $image failed"; }
   # The engines keep the passwords that they started with, and the instance keeps its identity.
+  mkdir -m 700 "$dir/secrets"
   if [ -n "$old" ] && [ -e "$STAGING/$old/secrets/identity_key" ]; then
     cp -p "$STAGING/$old/secrets/"* "$dir/secrets/"
+  else
+    bigbrotr key new identity > "$dir/apply.log" 2>&1 || { cat "$dir/apply.log" >&2; fail "no identity key in $dir"; }
   fi
-  # The last line of a key wins. The ports and the network of an installation of this host stay free.
-  printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging BIGBROTR_HTTP_PORT=27070 \
-    BIGBROTR_EDGE_SUBNET=172.31.254.0/28 >> "$dir/.env"
-  cores=$(sed -n 's/^  cpuset: "\([0-9]*\)-\([0-9]*\)"$/\1 \2/p' "$dir/compose.override.yaml" | awk 'NR == 1 { print $2 - $1 + 1 }')
-  [ -n "$cores" ] || fail "the compose.override.yaml of $sha gives no cpuset"
-  sed -i 's|^\[resources\]$|&\nbandwidth = "20MB/s"\ncores = '"$cores|" "$dir/bigbrotr.toml"
-  need=$(bigbrotr -c "$dir/bigbrotr.toml" config check --json | jq -er .collect.need_bytes) \
-    || fail "config check of $dir gives no need_bytes"
-  gb=$(((need * 5 + 3999999999) / 4000000000))
-  sed -i "s|^memory = \"[^\"]*\"|memory = \"${gb}GB\"|" "$dir/bigbrotr.toml"
-  bigbrotr -c "$dir/bigbrotr.toml" config env > /dev/null || fail "config env of $dir failed"
-  echo "deploy/staging/install: need_bytes $need, memory ${gb}GB"
+  bigbrotr apply --no-start > "$dir/apply.log" 2>&1 || { cat "$dir/apply.log" >&2; fail "apply of $image failed"; }
   : > "$dir/.done"
 fi
 (cd "$dir" && docker compose config --quiet) || fail "docker compose config in $dir failed"

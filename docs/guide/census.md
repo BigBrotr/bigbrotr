@@ -56,14 +56,13 @@ installation:
 install -m 600 secrets/probe_key /mnt/stick/
 ```
 
-The second line keeps [a copy off this host](backup.md#what-a-backup-holds), here on a USB stick: no backup has the key. Then set
-`write_probe = true` under `[census]` in `bigbrotr.toml`, and apply as every change:
+The second line keeps [a copy off this host](backup.md#what-a-backup-holds), here on a USB stick: no backup has the key. Then turn it on
+in `bigbrotr.toml`, and apply as every change:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^# write_probe = .*|write_probe = true|' bigbrotr.toml
-./bigbrotr config check
-./bigbrotr config env && docker compose up -d
+printf '\n[census]\nwrite_probe = true\n' >> bigbrotr.toml
+./bigbrotr apply
 ```
 
 An `OK` of a relay is no proof. The test reads the event back at once, and again a day later.
@@ -90,11 +89,12 @@ enabled = true
 relays = ["wss://relay.example.org"]
 ```
 
-From then on there is one event an hour for each relay that answers. There is none for a relay that is down or that refuses you,
-none for a second address of another relay, and none for a relay of your own network. What the events say, and what they do not:
+`./bigbrotr settings` then says to which relays it goes, and signed with which key. From then on there is one event an hour for
+each relay that answers. There is none for a relay that is down or that refuses you, none for a second address of another relay,
+and none for a relay of your own network. What the events say, and what they do not:
 [NIP-66 at BigBrotr](https://bigbrotr.com/nip66/), with [the tags of `bigbrotr-1`](https://bigbrotr.com/nip66/bigbrotr-1/). Relays
 are found and checked also when this is off. The row `publish` of `./bigbrotr status census` says what each relay took.
 
 Ask the operator of a relay before you send hundreds of events an hour to it. With `relays` empty the events are only on
 [your own relay](outbound.md#what-it-serves). They are signed with the identity key, or with the key of `key_file` when you set
-one: `./bigbrotr key show` prints its `npub`.
+one: `./bigbrotr key` prints its `npub`.

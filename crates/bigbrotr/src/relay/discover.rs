@@ -117,11 +117,9 @@ pub(crate) struct NewUrls {
 
 /// The command: exit 0 after a pass, written or dry; 1 while another pass writes.
 pub(crate) fn command(args: &RelayDiscoverArgs, global: &Global, out: &Out) -> u8 {
-    let own = match crate::config::alone(&global.config) {
-        Ok(config) => config.serve.url,
-        Err(errors) => {
-            return crate::file_error(global, &errors, "no candidate is written").print(out);
-        }
+    let own = match crate::read_settings(global, out, "no candidate is written") {
+        Ok((config, _)) => config.serve.url.relay(),
+        Err(code) => return code,
     };
     crate::with_store(User::Reader, out, async |store| {
         let at_ms = clock::now_ms();

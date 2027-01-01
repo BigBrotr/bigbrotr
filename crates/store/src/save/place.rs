@@ -25,7 +25,7 @@ use tokio::time::Instant;
 
 use crate::Error;
 
-/// Where `config env` mounts the folder of a `file://` target in `maintain` and `cli`.
+/// Where `apply` mounts the folder of a `file://` target in `maintain` and `cli`.
 pub const FILE_MOUNT: &str = "/backups";
 
 /// A signed request is valid this long; the request goes at once.
@@ -38,7 +38,7 @@ const PATIENCE: Duration = Duration::from_secs(600);
 /// The wait after the first request that failed, twice as long after each one up to the second value (start values).
 const PAUSE: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
 
-const FIX: &str = "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials";
+const FIX: &str = "check to in [backup] and secrets/backup_credentials";
 
 /// What `BIGBROTR_BACKUP_URL` names, with no credential: the rules of `parse` give a user, a password and any other query
 /// key no place, so its text can be shown.
@@ -63,7 +63,7 @@ impl Address {
         if let Some(folder) = url.strip_prefix("file://") {
             if !folder.starts_with('/') || folder.len() < 2 {
                 return Err(refused(
-                    "BIGBROTR_BACKUP_URL: a file:// target names an absolute folder, file:///mnt/usb/backups",
+                    "to in [backup]: a file:// target names an absolute folder, file:///mnt/usb/backups",
                 ));
             }
             return Ok(Address::File {
@@ -72,7 +72,7 @@ impl Address {
         }
         let Some(rest) = url.strip_prefix("s3://") else {
             return Err(refused(
-                "BIGBROTR_BACKUP_URL is neither file:///<folder> nor s3://<bucket>/<prefix>",
+                "to in [backup] is neither file:///<folder> nor s3://<bucket>/<prefix>",
             ));
         };
         let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -84,12 +84,12 @@ impl Address {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
         if !bucket_ok {
             return Err(refused(
-                "BIGBROTR_BACKUP_URL: the bucket name is 3 to 63 of a-z, 0-9, '-' and '.'",
+                "to in [backup]: the bucket name is 3 to 63 of a-z, 0-9, '-' and '.'",
             ));
         }
         if !prefix.is_empty() && !prefix.split('/').all(is_name) {
             return Err(refused(
-                "BIGBROTR_BACKUP_URL: each folder of the prefix is A-Z, a-z, 0-9, '-', '_' and '.'",
+                "to in [backup]: each folder of the prefix is A-Z, a-z, 0-9, '-', '_' and '.'",
             ));
         }
         let mut endpoint = None;
@@ -100,7 +100,7 @@ impl Address {
                 Some(("region", v)) if !v.is_empty() => v.clone_into(&mut region),
                 _ => {
                     return Err(refused(
-                        "BIGBROTR_BACKUP_URL: the query of an s3:// target holds only endpoint= and region=",
+                        "to in [backup]: the query of an s3:// target holds only endpoint= and region=",
                     ));
                 }
             }
@@ -115,7 +115,7 @@ impl Address {
         });
         let Some(endpoint) = endpoint else {
             return Err(refused(
-                "BIGBROTR_BACKUP_URL: endpoint= is http(s)://<host>[:<port>], with no user, path or query",
+                "to in [backup]: endpoint= is http(s)://<host>[:<port>], with no user, path or query",
             ));
         };
         Ok(Address::S3 {
@@ -207,7 +207,7 @@ impl Target {
             });
         };
         let bucket = Bucket::new(endpoint, UrlStyle::Path, bucket, region)
-            .map_err(|e| refused(&format!("BIGBROTR_BACKUP_URL: {e}")))?;
+            .map_err(|e| refused(&format!("to in [backup]: {e}")))?;
         let text = credentials()?;
         let words: Vec<&str> = text.split_whitespace().collect();
         let (key, secret) = match (words.as_slice(), text.trim_end().lines().count()) {

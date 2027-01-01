@@ -4,9 +4,8 @@
 //! curve, measured on bucket 00), and 1.56 and 2.04 relays per event at 20 and 100 lines; between two of these lines the
 //! share and the copies rise by the same step at each line, and no relay serves more alone than the first one. The bytes
 //! are those of the default levels in the table of docs/spec/deploy.md#sizing, shared by the kind groups as measured on
-//! 523,848 events of bucket 00, and those of the text are measured on 647,568 events of it
-//! (docs/spec/config.md#search-cost).
-//! A file of the process tests (`super::seeds`) and of the unit tests of `config check` (`tests/config/check.rs`).
+//! 523,848 events of bucket 00, and those of the text are measured on 647,568 events of it.
+//! A file of the process tests (`super::seeds`) and of the unit tests of the settings.
 
 /// The relays of `"discovered"` in the worked cases.
 pub(crate) const RELAYS: usize = 1812;

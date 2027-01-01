@@ -56,7 +56,7 @@ async fn a_relay_that_an_event_names_is_found_asked_and_read() {
     let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
     std::fs::write(
         &file.1,
-        "[collect]\nrelays = \"discovered\"\n\n[resources]\nmemory = \"8GB\"\n",
+        "[collect]\nrelays = \"discovered\"\n\n[machine]\nmemory = \"8GB\"\n",
     )
     .unwrap();
     let person = format!(

@@ -1,5 +1,4 @@
-# The release artefacts of a version tag (docs/spec/code.md#ci, the tier "Release"; docs/spec/deploy.md#compose, "three
-# steps", #platforms and #signed-releases), from a commit whose push run of ci.yml is green. The only place that builds a
+# The release artefacts of a version tag, from a commit whose push run of ci.yml is green. The only place that builds a
 # release: the images and the binaries have the plain version and no test feature.
 # - On a tag v*.*.*: the images go to ghcr.io and the files to a draft release. The owner writes the notes and publishes
 #   it. A tag that has a release already, also a draft, is refused, so no published file changes.
@@ -61,7 +60,7 @@ jobs:
         name: Before any build, a green commit, lists of at most 60 days, and a tag that is the version of the workspace
         timeout-minutes: 2
         run: |
-          crates/bigbrotr/src/deploy/release-check "$GITHUB_SHA" config
+          deploy/release/check "$GITHUB_SHA" config
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           tag=$version release=v$version
           if [ "$MODE" = draft ]; then tag=draft-${GITHUB_SHA:0:12} release=$tag; fi
@@ -142,11 +141,11 @@ jobs:
           docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
           until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
           mkdir files index
-          crates/bigbrotr/src/deploy/release-index "$STORE" "$REPOSITORY" "$TAG" "$VERSION" files images/*/image.tar
-          crates/bigbrotr/src/deploy/release-attachments "$STORE" "$REPOSITORY" "$TAG" "$VERSION" files
-          crates/bigbrotr/src/deploy/release-verify files "$VERSION"
+          deploy/release/index "$STORE" "$REPOSITORY" "$TAG" images/*/image.tar
+          deploy/release/attachments "$STORE" "$REPOSITORY" "$TAG" "$VERSION" files
+          deploy/release/verify files "$VERSION"
           for name in "$TAG" "$TAG-runtime"; do docker buildx imagetools inspect --raw "$STORE:$name" > "index/$name.json"; done
-          sed 's/.*@/image=/' files/image-digest.txt >> "$GITHUB_OUTPUT"
+          sed -n '1s/.*@/image=/p' files/image-digest.txt >> "$GITHUB_OUTPUT"
           echo "runtime=sha256:$(sha256sum "index/$TAG-runtime.json" | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -161,7 +160,7 @@ jobs:
         timeout-minutes: 5
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          crates/bigbrotr/src/deploy/release-publish "$STORE" "$REPOSITORY" "$TAG"
+          deploy/release/publish "$STORE" "$REPOSITORY" "$TAG"
       - name: Sign every file
         if: env.MODE != 'dry'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -222,4 +221,4 @@ jobs:
             commit=("$GITHUB_SHA")
             echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           fi
-          crates/bigbrotr/src/deploy/release-verify files "$VERSION" "${commit[@]}"
+          deploy/release/verify files "$VERSION" "${commit[@]}"

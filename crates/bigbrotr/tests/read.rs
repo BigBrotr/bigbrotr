@@ -35,7 +35,7 @@ fn config(db: &TempDb, name: &str, relays: &[&str], key: Option<u32>) -> std::pa
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [{}]\n[resources]\nmemory = \"8GB\"\n{key}",
+            "[collect]\nrelays = [{}]\n[machine]\nmemory = \"8GB\"\n{key}",
             list.join(", ")
         ),
     )

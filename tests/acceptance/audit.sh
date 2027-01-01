@@ -6,7 +6,7 @@
 #   (docs/spec/collect.md#audit).
 # - Under 1% of the ids of the dumps created in those 7 days are missing: not seen by this installation (src 0) before
 #   the end of the run. An id that no installation stores is no loss: an ephemeral kind, a wrong id or signature, an
-#   event over max_event_size (docs/spec/config.md#event-size). The dumps hold events of each whole UTC day of the run.
+#   event over max_event_size. The dumps hold events of each whole UTC day of the run.
 # - Reported: what relays removed, and the size and the time of its table (docs/spec/statistics.md#relay-removal-month).
 # Tools: docker compose, jq, zstd, gzip, python3.
 set -eu

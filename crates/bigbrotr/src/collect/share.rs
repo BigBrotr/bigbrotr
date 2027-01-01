@@ -1,6 +1,6 @@
 //! The collect share while collect runs (docs/spec/flow.md#sizes-follow): what its connections
 //! leave goes to the queues, and the number of connections follows the relays that collect has found. `Share::follow` is
-//! the one place that gives each of them its size, from the numbers of `config::CollectShare::split`.
+//! the one place that gives each of them its size, from the numbers of `fit::CollectShare::split`.
 
 use std::sync::{Arc, RwLock};
 
@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::admit::{SharedMap, write_map};
 use super::memory::Account;
-use crate::config::{Collect, CollectShare, Demand, SOCKET};
+use crate::settings::fit::{Collect, CollectShare, Demand, SOCKET};
 use crate::status::stages::Sizes;
 
 /// The parts that hold the memory of collect, for one run of the role. Clones share them.
@@ -114,7 +114,7 @@ mod tests {
 
     use super::*;
     use crate::collect::memory::READING;
-    use crate::config::{Connections, part_for};
+    use crate::settings::fit::part_for;
 
     // Property (#2955): a registry that jumps from 100 to 2,500 relays opens no connection whose memory a queue still
     // holds: with the pools and the lists full, the connections and what the queues hold stay inside what the share has
@@ -126,7 +126,7 @@ mod tests {
         let of = CollectShare {
             bytes: part_for(3_000),
             bandwidth: Some(5_000_000),
-            connections: Connections::Auto,
+            connections: None,
         };
         let first = of.split(Demand::of(100));
         let pools = (Pool::new(0, 0, 0), ListRoom::of_rest(0));

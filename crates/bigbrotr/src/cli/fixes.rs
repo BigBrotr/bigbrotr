@@ -37,7 +37,13 @@ const VALUES: [&str; 16] = [
 const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     (
         "up",
-        &["-d", "--wait", "--force-recreate", "--no-recreate"],
+        &[
+            "-d",
+            "--wait",
+            "--force-recreate",
+            "--no-recreate",
+            "--remove-orphans",
+        ],
         &[],
     ),
     ("ps", &["-a"], &["--status"]),
@@ -52,34 +58,21 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     ("run", &["--rm"], &["-v"]),
 ];
 
-/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml): the keys under `services:` of the
-/// file, and that of each piece that a line `# join: <path>` puts there.
-static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
-    let key = |line: &str| {
-        let name = line.split_once(':')?.0;
-        let is_key = name.starts_with(|c: char| c.is_ascii_lowercase());
-        is_key.then(|| name.to_owned())
-    };
-    let release = read("crates/bigbrotr/src/deploy/release.yaml");
-    let (_, services) = release.split_once("\nservices:\n").unwrap();
-    let mut found = Vec::new();
-    for line in services
+/// The services of `compose.yaml`: the keys under `services:` of its template.
+static SERVICES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    let template = include_str!("../install/compose.yaml");
+    let (_, services) = template.split_once("\nservices:\n").unwrap();
+    let services = services.split_once("\nnetworks:\n").unwrap().0;
+    let keys = services
         .lines()
-        .map_while(|l| l.strip_prefix("  ").or(l.is_empty().then_some(l)))
-    {
-        match line.strip_prefix("# join: ") {
-            Some(piece) => found.extend(read(piece).lines().filter_map(key)),
-            None => found.extend(key(line)),
-        }
-    }
-    found
+        .filter_map(|line| line.strip_prefix("  ")?.strip_suffix(':'));
+    keys.filter(|key| key.bytes().all(|b| b.is_ascii_lowercase()))
+        .collect()
 });
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 12] = [
+const SENTENCES: [(&str, &str); 11] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
@@ -88,10 +81,6 @@ const SENTENCES: [(&str, &str); 12] = [
     (
         "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",
-    ),
-    (
-        "bigbrotr init --secrets writes a missing one",
-        "bigbrotr init --secrets",
     ),
     (
         "bigbrotr relay list prints the relays",
@@ -290,12 +279,11 @@ fn literals(source: &str) -> Vec<String> {
 // program: each literal that starts with one, up to a `:`, `;`, `(` or `,` after it. The fix of a role that is down or
 // late names that role and holds no placeholder, and that of an engine that is down asks no engine. A command that
 // starts one service leaves every container that runs as it is. Source of truth: the command tree of clap, the options
-// of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
+// of Compose in its reference, the services of compose.yaml.
 #[test]
 fn exist_where_printed() {
     for service in ["clickhouse", "collect", "tor", "cli", "prometheus", "proxy"] {
-        let of = SERVICES.iter().filter(|s| *s == service).count();
-        assert_eq!(of, 1, "{service}: {:?}", *SERVICES);
+        assert!(SERVICES.contains(&service), "{service}: {:?}", *SERVICES);
     }
     assert!(refused("docker compose ps -a nginx").is_some());
     let mut files = Vec::new();

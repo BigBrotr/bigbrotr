@@ -70,7 +70,7 @@ type Unknown = Vec<(&'static str, u16, MissingWord)>;
 #[derive(Debug)]
 pub struct Publishing {
     pub secret: Nip85Secret,
-    /// `[rank.publish] relays`; empty: the events are served only.
+    /// `publish_to` in `[rank]`; empty: the events are served only.
     pub relays: Vec<RelayUrl>,
     /// The identity key of the installation, which the kind 0 names; `None`: it is not known.
     pub controller: Option<PubKey>,

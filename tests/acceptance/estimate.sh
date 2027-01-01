@@ -1,7 +1,7 @@
 #!/bin/sh
 # Is the size that `init` names the size that the record has? The bytes of an event, by the definition of
 # docs/spec/data.md#kind-group-ids, for each kind group with over 1% of the events of a run and for the whole record:
-# inside the range that `init --yes --json` prints, or within 30% of its middle (docs/spec/deploy.md#sizing).
+# inside the range that `init --yes --json` prints, or within 30% of its middle.
 #   sh tests/acceptance/estimate.sh [LENGTH] [FOLDER]   after that run of run.sh (default 7d)
 # A run shorter than 7 days is reported, not judged: its day is not a whole one.
 # Staging is only read. The events of the run go into a ClickHouse of the same image with no network, one group at a
@@ -13,7 +13,6 @@ set -eu
 need docker "docker compose" jq gh git python3
 length=${1:-7d}
 staging "${2:-}"; ran "$length"
-# shellcheck disable=SC2119 # the artefact of the commit under test
 candidate
 
 w="$ACC_WORK/estimate"; x=acc-estimate-ch
@@ -29,10 +28,10 @@ jq -e '.format == "bigbrotr.init/1" and (.estimate | [.bytes_per_event_low, .byt
 # The defaults are the answers of staging only when staging keeps what they keep.
 python3 -c 'import sys, tomllib
 def levels(p):
-    c = tomllib.load(open(p, "rb")).get("collect", {})
-    return c.get("default", "full"), c.get("kinds", {}), c.get("content_max", "none")
+    keep = tomllib.load(open(p, "rb")).get("keep", {})
+    return keep.get("kinds", {}), keep.get("text_max", "none")
 a, b = levels(sys.argv[1]), levels(sys.argv[2])
-sys.exit(None if a == b else "the levels are %s, those of init --yes %s" % (a, b))' "$DIR/bigbrotr.toml" "$w/bigbrotr.toml" \
+sys.exit(None if a == b else "it keeps %s, init --yes %s" % (a, b))' "$DIR/bigbrotr.toml" "$w/bigbrotr.toml" \
   || acc_fail "the stack does not keep what init --yes keeps, so the estimate is of another record"
 
 if [ "$length" = 7d ]; then days="insert_day > $((START / 86400000)) AND insert_day < $(((START + 604800000) / 86400000))"   # the whole UTC days
@@ -46,7 +45,7 @@ docker run -d --name "$x" --network none --memory 8g --ulimit nofile=262144:2621
 est() { docker exec -i "$x" clickhouse-client --query "$1"; }
 i=0; until est "SELECT 1" < /dev/null > /dev/null 2>&1; do i=$((i + 1)); [ $i -le 60 ] || acc_fail "the second ClickHouse does not answer after 60 s"; sleep 1; done
 # The table of staging, on the one disk of this server. The search text and its index are not in the bytes of an event:
-# init counts them by themselves (docs/spec/config.md#search-cost).
+# init counts them by themselves.
 ch "$DIR" "SHOW CREATE TABLE bigbrotr.events FORMAT TSVRaw" | sed -e '1s/^CREATE TABLE bigbrotr\.events\b/CREATE TABLE est.events/' \
   -e "s/storage_policy = '[^']*', *//; s/, *storage_policy = '[^']*'//; s/SETTINGS *storage_policy = '[^']*'//" > "$w/events.sql"
 { est "CREATE DATABASE est" < /dev/null && est "$(cat "$w/events.sql")" < /dev/null && est "ALTER TABLE est.events DROP INDEX IF EXISTS search_text" < /dev/null \

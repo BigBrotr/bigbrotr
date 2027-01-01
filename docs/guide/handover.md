@@ -5,21 +5,21 @@ person before you. Five commands, none changes anything:
 
 <!-- test: run:install -->
 ```sh
-cat README
+cat README.md
 ./bigbrotr status
 ./bigbrotr doctor
-./bigbrotr key show
-./bigbrotr config check
+./bigbrotr key
+./bigbrotr settings
 ```
 
-1. `README`: what this folder is, and what each file is for.
+1. `README.md`: what this folder is, and what each file is for.
 2. `status`: does it work now, and when was the last backup?
 3. `doctor`: is the record whole?
-4. `key show`: the names of this installation on the network, and which copies must be off this host. Ask for them.
-5. `config check`: what it collects, and what that costs.
+4. `key`: the names of this installation on the network, and which copies must be off this host. Ask for them.
+5. `settings`: what it collects, what that takes of this host, who can read it, and what it publishes.
 
 Ask the person before you for three things that no command can show: where `notify_url` and `heartbeat_url` point, who has
-the copies of `identity_key` and of the other keys that `key show` lists, and the account of the backup target. If
+the copies of `identity_key` and of the other keys that `key` lists, and the account of the backup target. If
 nobody knows, [set them up](setup.md) new.
 
 ## With another user of the host
@@ -30,5 +30,4 @@ first:
 
 1. `docker compose down`
 2. `sudo chown -R "$(id -u):$(id -g)" .`, and the same for the data folder and for a backup folder on this host.
-3. In `.env`, write your numbers into `BIGBROTR_UID` (`id -u`) and `BIGBROTR_GID` (`id -g`).
-4. `./bigbrotr config env && docker compose up -d`
+3. `./bigbrotr apply`: it goes on as the user who has `secrets/`.

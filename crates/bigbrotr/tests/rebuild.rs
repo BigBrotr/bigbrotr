@@ -34,11 +34,11 @@ fn config(db: &TempDb, disk_free_min: Option<&str>) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rebuild");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{}.toml", db.name()));
-    let key = disk_free_min.map_or(String::new(), |v| format!("disk_free_min = \"{v}\"\n"));
+    let key = disk_free_min.map_or(String::new(), |v| format!("disk_free = \"{v}\"\n"));
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n{key}"
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[machine]\nmemory = \"8GB\"\n{key}"
         ),
     )
     .unwrap();
@@ -255,10 +255,9 @@ async fn refuses_what_no_rebuild_takes() {
 }
 
 // Property (restricted): `rebuild ids` with a file that does not exist, and with a file whose
-// `disk_free_min` has no unit, exits 2 with the reason and the fix, before any engine: without the engine addresses the
+// `disk_free` has no unit, exits 2 with the reason and the fix, before any engine: without the engine addresses the
 // answer is the same. No `job` row and no `governor` row is written, and the record, `ids` and `derived` stay as
-// they were. Source of truth: docs/spec/cli.md#rebuild (the reason, word for word, and "before any engine is reached"),
-// docs/spec/config.md#resources (`disk_free_min` is `"auto"`, a size or a percent), the rows by SQL.
+// they were. Source of truth: the two files written here, the rows by SQL.
 #[tokio::test]
 async fn refused_without_a_checked_file() {
     let db = TempDb::new().await;
@@ -266,7 +265,11 @@ async fn refused_without_a_checked_file() {
     stray(&db).await;
     let before = state(&db).await;
     let malformed = config(&db, Some("200"));
-    for file in [malformed.with_extension("missing"), malformed] {
+    let missing = malformed.with_extension("missing");
+    for (file, why) in [
+        (missing, "there is no file"),
+        (malformed, "disk_free in [machine]"),
+    ] {
         for engines in [true, false] {
             let args = ["rebuild", "ids", "--json"];
             let mut run = command("bigbrotr", db.name(), &file, &args);
@@ -278,16 +281,13 @@ async fn refused_without_a_checked_file() {
             assert_eq!(out.status.code(), Some(2), "{file:?}: {}", stderr(&out));
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(doc["type"], "/guide#config", "{doc}");
-            assert_eq!(
-                doc["detail"],
-                "rebuild needs disk_free_min of [resources], and the configuration file was not read or did \
-                 not pass its check",
-                "{doc}"
-            );
+            let title = doc["title"].as_str().unwrap();
             assert!(
-                doc["fix"][0].as_str().unwrap().contains("-c <file>"),
+                title.ends_with("so rebuild does not start: it needs disk_free of [machine]"),
                 "{doc}"
             );
+            assert!(doc["detail"].as_str().unwrap().contains(why), "{doc}");
+            assert_eq!(doc["fix"][0], "bigbrotr settings", "{doc}");
         }
     }
     let jobs: i64 = db

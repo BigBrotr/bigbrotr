@@ -110,7 +110,7 @@ pub const fn host_part(collects: bool) -> u32 {
     if collects { 10 } else { 50 }
 }
 
-/// The hosts of the user, `[resources] own_hosts`: no limit of a host or of its address holds there
+/// The hosts of the user, `[machine] own_hosts`: no limit of a host or of its address holds there
 /// (docs/spec/collect.md#own-hosts).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnHosts(Arc<BTreeSet<String>>);

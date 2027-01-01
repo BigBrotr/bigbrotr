@@ -23,7 +23,7 @@ pub use day::{Day, closed_days, is_closed, last_closed, last_removal, put_checks
 pub use open::InvariantsPart;
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
 
-use super::apply_steps;
+use super::APPLY;
 use super::progress::{self, Bar};
 use super::prune::Run;
 use super::stop::Stop;
@@ -144,12 +144,12 @@ pub struct ConfigState {
     pub path: String,
     /// The first 8 hex digits of the SHA-256 of its bytes; null when it cannot be read.
     pub hash: Option<String>,
-    /// `config check` finds no error in it.
+    /// `settings` finds no error in it.
     pub valid: bool,
     /// Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding
     /// `config` names the roles that have not.
     pub config_applied: Option<bool>,
-    /// No input of `config env` changed after its last run; null with an error in the file or in the folder.
+    /// No input of `apply` changed after its last run; null with an error in the file or in the folder.
     pub generated_current: Option<bool>,
 }
 
@@ -326,7 +326,7 @@ pub struct Args {
     /// The time of the sample that the read of part of the open days takes.
     pub sample: Duration,
     pub disk_free_min: Option<disk::DiskFreeMin>,
-    /// The ClickHouse share of `[resources] memory` in bytes, which sets the memory limit of the reads of the record
+    /// The ClickHouse share of `[machine] memory` in bytes, which sets the memory limit of the reads of the record
     /// checks (`day::memory`); `None` with no checked configuration file.
     pub clickhouse_share: Option<u64>,
 }
@@ -401,7 +401,7 @@ fn public_without_proxy() -> Finding {
                  one visitor from another"
             .to_owned(),
         fix: vec![
-            "set COMPOSE_PROFILES=proxy and BIGBROTR_DOMAIN in .env, then: bigbrotr config env && docker compose up -d"
+            "write url and https = true in [serve], then: bigbrotr apply"
                 .to_owned(),
             "with a reverse proxy of your own, write its address in [serve] trusted_proxies".to_owned(),
         ],
@@ -567,13 +567,13 @@ impl DoctorDoc {
         let (detail, fix) = if file.error.is_some() {
             (
                 format!("{} is not valid", file.path),
-                vec!["bigbrotr config check".to_owned()],
+                vec!["bigbrotr settings".to_owned()],
             )
         } else if left.is_empty() {
             self.summary.ok += 1;
             return;
         } else {
-            (left.join(" · "), apply_steps())
+            (left.join(" · "), vec![APPLY.to_owned()])
         };
         self.warn(Finding {
             key: "config".to_owned(),

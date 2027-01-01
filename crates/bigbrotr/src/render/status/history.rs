@@ -14,7 +14,7 @@ use super::super::inert::inert;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, over, relays, runs};
 use crate::cli::Style;
-use crate::config::size;
+use crate::settings::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{PARTS_CALM, PARTS_MOST, shared_limit};
@@ -22,7 +22,7 @@ use crate::status::stages::{PARTS_CALM, PARTS_MOST, shared_limit};
 /// The command of the screen.
 const OWN: &str = "bigbrotr status history";
 /// The key of the memory of every service.
-const MEMORY: &str = "memory under [resources]";
+const MEMORY: &str = "memory in [machine]";
 /// The key of the memory of collect alone: beyond its most a higher `memory` gives it nothing.
 const OF_COLLECT: &str = "collect under [resources.memory_parts]";
 /// The column of the values of the limits, after an indent of two spaces.
@@ -187,8 +187,8 @@ pub(super) fn why_no_faster(
 ) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
     const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
-    // Beyond the most of collect a higher `memory` gives it nothing (docs/spec/config.md#collect-most).
-    const MORE_MEMORY: &str = "A higher memory, or collect under [resources.memory_parts], in bigbrotr.toml makes it \
+    // Beyond the most of collect a higher `memory` gives it nothing.
+    const MORE_MEMORY: &str = "A higher memory, or a larger collect in memory_parts, in bigbrotr.toml makes it \
                                faster.";
     let w = &c.history.waits;
     let wait = |n: u32| {

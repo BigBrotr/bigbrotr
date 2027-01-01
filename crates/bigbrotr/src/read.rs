@@ -15,10 +15,10 @@ use bigbrotr_store::coordination::Coordination;
 
 use crate::cli::read::{CoverageArgs, Range, RankArgs};
 use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
-use crate::config::Config;
 use crate::date::Date;
 use crate::login::User;
 use crate::render;
+use crate::settings::Settings;
 
 /// The items of a page with no `--limit`, as in the API.
 const PAGE: u16 = 100;
@@ -29,12 +29,12 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         Ok(asked) => asked,
         Err(failure) => return failure.print(out),
     };
-    let (config, derived) = crate::file_to_read(global);
+    let (config, fit) = crate::settings_to_read(global);
     let limit = args.page.limit.unwrap_or(PAGE);
     let read = async |core: Query| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
-            let doc = estimate(&core, from, limit, derived.split.graph, out).await;
+            let doc = estimate(&core, from, limit, fit.split.graph, out).await;
             let doc = doc.map_err(|e| unranked(&e))?;
             unlisted(out, || render::rank::estimate_notes(&doc, out.style()));
             return Ok(out.document(&doc, |style| render::rank::estimate(&doc, style)));
@@ -191,13 +191,13 @@ fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
 /// Runs `ask` on the query core, as `reader` when the URL names no user.
 fn on_core(global: &Global, out: &Out, ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let (config, _) = crate::file_to_read(global);
+    let (config, _) = crate::settings_to_read(global);
     with_core(&config, out, ask)
 }
 
 /// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
 pub(crate) fn with_core(
-    config: &Config,
+    config: &Settings,
     out: &Out,
     work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
 ) -> u8 {
@@ -206,7 +206,7 @@ pub(crate) fn with_core(
 
 /// `with_core` for a command that goes on with what `work` read: `Err` is the exit code after the problem.
 pub(crate) fn from_core<T>(
-    config: &Config,
+    config: &Settings,
     out: &Out,
     work: impl AsyncFnOnce(Query) -> Result<T, Failure>,
 ) -> Result<T, u8> {
@@ -219,22 +219,22 @@ pub(crate) fn from_core<T>(
 }
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
-pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
+pub(crate) async fn open(ch: &str, pg: &str, config: &Settings) -> Result<Query, ReadError> {
     let store = Store::connect(ch, pg).await?.ending_dropped_reads();
     on(store, pg, config).await
 }
 
 /// The query core on `store`, whose PostgreSQL is `pg`.
-pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query, ReadError> {
+pub(crate) async fn on(store: Store, pg: &str, config: &Settings) -> Result<Query, ReadError> {
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
-    let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
-    let kinds = config.kinds.policy().clone();
+    let source = config.source();
+    let kinds = config.policy();
     let core = Query::new(store, coordination, collect, kinds, source).await?;
-    let core = core.ranking(!config.rank.seeds.is_empty());
+    let core = core.ranking(config.ranks());
     let publications = [
         (Publication::Nip66, config.publish.enabled),
-        (Publication::Nip85, config.rank.publish.enabled),
+        (Publication::Nip85, config.rank.publish),
     ];
     let on = publications.into_iter().filter(|(_, on)| *on);
     let on: Vec<Publication> = on.map(|(publication, _)| publication).collect();
@@ -242,12 +242,12 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.
-pub(crate) fn about(config: &Config) -> About {
+pub(crate) fn about(config: &Settings) -> About {
     let (version, commit) = match bigbrotr_net::VERSION.split_once('+') {
         Some((version, commit)) => (version, Some(commit.to_owned())),
         None => (bigbrotr_net::VERSION, None),
     };
-    let serves = |surface| config.serve.surfaces.contains(&surface);
+    let serves = |surface| config.serve.doors.contains(&surface);
     About {
         software: Software {
             version: version.to_owned(),
@@ -257,15 +257,15 @@ pub(crate) fn about(config: &Config) -> About {
             Access::Private => AccessMode::Private,
             Access::Public => AccessMode::Public,
         },
-        contact: config.identity.contact.clone(),
+        contact: config.identity.contact.0.clone(),
         api: serves(Surface::Api),
         web: serves(Surface::Web),
         relay: serves(Surface::Relay),
-        geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
+        geo: config.census.geo_database.0.is_some() || config.census.asn_database.0.is_some(),
         nip66: config.publish.enabled,
-        nip85: config.rank.publish.enabled,
+        nip85: config.rank.publish,
         nip85_served: serves(Surface::Relay),
-        nip85_relays: !config.rank.publish.relays.is_empty(),
+        nip85_relays: !config.rank.publish_to.is_empty(),
     }
 }
 

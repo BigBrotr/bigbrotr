@@ -53,7 +53,7 @@
 # Reference
 
 - [Command line](reference/commands.md)
-- [Configuration keys](reference/configuration.md)
+- [Settings](reference/settings.md)
 - [Alerts](alerts.md)
 - [Metrics](reference/metrics.md)
 - [HTTP API](reference/api.md)

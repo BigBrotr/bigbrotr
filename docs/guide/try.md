@@ -1,10 +1,8 @@
 # Try it small
 
-20 relays and the last 7 days: events come within a minute, and the machine is the smallest one of
-[What it needs](requirements.md), with 3 GB of memory free. The newest profile, contact list and relay list of each author
-come too, however old they are. The cost (estimates): about 39 to 54 GB of disk for this history, then about 54 to 74 GB a
-month; and at most 1.4 TB of traffic for this history, then about 0.45 TB a month. It is a whole installation: when you like
-it, you let it grow, and nothing starts again.
+20 relays, from now on: events come within a minute, and the machine is the smallest one of [What it needs](requirements.md). The
+newest profile, contact list and relay list of each author come too, however old they are. The cost (estimates): about 75 GB of disk
+a month, and about 0.45 TB a month of traffic. It is a whole installation: when you like it, you let it grow, and nothing starts again.
 
 ## Start
 
@@ -21,7 +19,7 @@ An empty folder, one command that writes the installation, one that starts it:
 ```sh
 mkdir bigbrotr && cd bigbrotr && \
 docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --since 7d
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays 20 --keep new
 docker compose up -d
 ```
 
@@ -39,24 +37,23 @@ look again after a minute. [First answers](answers.md) has the commands to try n
 
 ## Let it grow
 
-Open `bigbrotr.toml`. The list `relays` has the 20 relays. For the whole network and all history, put these two lines
-in the place of `relays` and `since`:
+Open `bigbrotr.toml`. The list `relays` under `[collect]` has the 20 relays, and `events` under `[keep]` says how far back. For the
+whole network and all history, change the two lines:
 
 ```toml
 relays = "discovered"
-since = "all"
+events = "all"
 ```
 
-`config check` says what the change costs, before anything happens. The second line applies it:
+`settings` says what the change takes, before anything happens. `apply` uses it:
 
 <!-- test: run:try -->
 ```sh
-./bigbrotr config check
-./bigbrotr config env && docker compose up -d
+./bigbrotr settings
+./bigbrotr apply
 ```
 
-What was collected stays. For more memory, change the line `memory` under `[resources]`: `config check` names the
-need.
+What was collected stays.
 
 ## Leave
 

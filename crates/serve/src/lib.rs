@@ -38,7 +38,7 @@ pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
 
 /// Each path of `router`, with who it answers.
 pub fn marks(surfaces: &[Surface]) -> Vec<(String, RouteAccess)> {
-    // Made once: a route comes with the schema of its documents, which is most of the time of `config check`.
+    // Made once: a route comes with the schema of its documents, which is most of the time of `settings`.
     static API: LazyLock<Vec<(String, RouteAccess)>> =
         LazyLock::new(|| http::api().marks().to_vec());
     let api = if surfaces.contains(&Surface::Api) {

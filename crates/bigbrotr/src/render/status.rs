@@ -33,7 +33,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use crate::alerts;
 use crate::cli::Style;
-use crate::config::size;
+use crate::settings::size;
 use crate::site::docs;
 use crate::status::parts::Fires;
 use crate::status::stages::{LIVE_LAG_S, shared_limit};
@@ -277,7 +277,7 @@ fn version(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 }
 
 /// What the files of the installation still wait for: the roles that do not run them, then the generated files, each on
-/// a line of its own, and the one way under them; no line with nothing to do (docs/spec/config.md#reload).
+/// a line of its own, and the one way under them; no line with nothing to do.
 fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     // The roles run on with the file applied last, whatever stands in the edited one.
     let wrong = doc.config_error.iter().map(|why| {
@@ -705,6 +705,7 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         let job = inert_line(&w.job);
         vec![match w.of.as_str() {
             "live" => format!("{job} waits for live"),
+            crate::keep::YES => format!("{job} waits for your yes: {}", crate::keep::COMMAND),
             of => format!("{job} waits for the end of {}", inert_line(of)),
         }]
     });
@@ -1045,7 +1046,7 @@ pub(super) fn network(
         // The checks of the census need some of them.
         let most = (holds - holds / 10).max(1);
         groups.push(vec![
-            format!("set [resources] connections = {most}"),
+            format!("set connections = {most} in [machine]"),
             "or use a network that holds more".to_owned(),
         ]);
     } else if let Some(broken) = n.broken {
@@ -1273,7 +1274,7 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 
 /// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with
 /// `last_sent_ms` (docs/spec/api.md#res-status): `since` when the alert fails, but `at` the last request of the
-/// heartbeat, which is not retried. Never a URL (docs/spec/deploy.md#monitoring). The heartbeat stops while the
+/// heartbeat, which is not retried. Never a URL. The heartbeat stops while the
 /// verdict is `fail`, and while maintain evaluates no rule (`unknown`). No line with both off: `setup` says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if ![&doc.notify, &doc.heartbeat]

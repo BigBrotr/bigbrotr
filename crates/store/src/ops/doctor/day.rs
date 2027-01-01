@@ -28,7 +28,7 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 const KEY_BYTES: u64 = 1_000;
 
 /// The memory limit of each read of a check of insert days (docs/spec/data.md#write-chain): min(8 GB, `share` / 2),
-/// where `share` is the ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares). A read that
+/// where `share` is the ClickHouse share of `[machine] memory` in bytes (docs/spec/config.md#shares). A read that
 /// needs more fails as its own query, and the other half of the share stays for the inserts of the writer and the
 /// merges. `None`, with no checked configuration file: 8 GB. At least 1 B: ClickHouse reads `max_memory_usage = 0` as
 /// no limit.

@@ -1,6 +1,5 @@
 //! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--dry-run` each pending one with its type and
-//! the size of its rewrite, and what the release changes in the configuration file; the check of the backup; the
-//! rewrite of each heavy migration in the ledger; then the schema.
+//! the size of its rewrite; the check of the backup; the rewrite of each heavy migration in the ledger; then the schema.
 
 use std::fmt::Write;
 
@@ -10,16 +9,13 @@ use super::form::{DASH, DOT, count, minute, size, span, word};
 use super::inert::inert;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
-use crate::config::Changes;
-use crate::doc::MigrateDoc;
+use bigbrotr_store::MigrateDoc;
 
-/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the keys that the release
-/// changes, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the
+/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the backup, the rewrites, then what runs at start; else one line per migration applied, the backup, the
 /// rewrites, then the result. A pipe or a file gets the same lines, with the words of the symbols and bare counts:
 /// `migrate --dry-run > plan.txt` is a plan to read, and `tests/acceptance/upgrade.sh` reads its lines from such a
 /// file. `-q` leaves out the lines of the migrations applied.
-pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
-    let doc = &whole.store;
+pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
     let mut s = String::new();
     if !style.quiet {
         for a in &doc.applied {
@@ -55,9 +51,6 @@ pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
         );
     }
     pending(&mut s, doc, style);
-    if let Some(changes) = &whole.config {
-        config(&mut s, changes, style);
-    }
     backup(&mut s, &doc.backup, style);
     for r in &doc.rewrites {
         rewrite(&mut s, r);
@@ -87,7 +80,7 @@ fn number(p: &Planned) -> &str {
 
 /// One line per pending migration: its engine, name, type and the size of its rewrite, and for a heavy one the free
 /// disk it needs. Then the files that are no migration, when they wait too.
-fn pending(s: &mut String, doc: &bigbrotr_store::MigrateDoc, style: &Style) {
+fn pending(s: &mut String, doc: &MigrateDoc, style: &Style) {
     let again = match doc.counted_again.len() {
         0 => "no number changes".to_owned(),
         1 => "1 table is counted again".to_owned(),
@@ -163,27 +156,6 @@ fn pending(s: &mut String, doc: &bigbrotr_store::MigrateDoc, style: &Style) {
 fn counted_again(s: &mut String, tables: &[String], style: &Style) {
     if !tables.is_empty() {
         under(s, "     counted again: ", &tables.join(", "), style);
-    }
-}
-
-/// The keys that the release adds and the keys of the file that this binary does not read, then for each of these the
-/// error of `config check`; or why the file was not read. The names come from the file, so they print inert.
-fn config(s: &mut String, changes: &Changes, style: &Style) {
-    if let Some(why) = &changes.not_read {
-        s.push_str("config  not read\n");
-        under(s, "  ", why, style);
-        return;
-    }
-    let list = |keys: Vec<&str>| match keys.as_slice() {
-        [] => "none".to_owned(),
-        keys => keys.join(", "),
-    };
-    let new = list(changes.new_keys.iter().map(String::as_str).collect());
-    let removed = list(changes.removed_keys.iter().map(|r| &*r.key).collect());
-    let keys = format!("new keys: {new}{DOT}removed keys: {removed}");
-    under(s, "config  ", &keys, style);
-    for key in &changes.removed_keys {
-        under(s, "  ", &key.message, style);
     }
 }
 

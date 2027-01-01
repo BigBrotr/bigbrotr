@@ -31,7 +31,7 @@ pub struct EventsDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub searched_from: Option<u64>,
-    /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
+    /// The kinds of the filter that `kinds` in `[keep]` does not keep; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
     // docs/spec/statistics.md#untagged.

@@ -43,11 +43,11 @@ const OTHER_STATEMENTS: &str = "<clickhouse><startup_scripts>
   <scripts><query>CREATE DATABASE IF NOT EXISTS of_a_person</query></scripts>
 </startup_scripts></clickhouse>";
 
-/// The mark that `config env` leaves on every ClickHouse of an installation.
+/// The mark that `apply` leaves on every ClickHouse of an installation.
 const OF_AN_INSTALLATION: &str =
     "<clickhouse><macros><bigbrotr>an installation</bigbrotr></macros></clickhouse>";
 
-/// What `config env` writes for these passwords.
+/// What `apply` writes for these passwords.
 fn file(password: impl Fn(&str) -> String) -> String {
     xml(MACHINE, |user| hex::encode(Sha256::digest(password(user))))
 }
@@ -103,7 +103,7 @@ impl Server {
             let e = e.unwrap();
             assert!(matches!(e, Error::OtherRights), "{e}");
             assert_eq!(e.exit_code(), 2);
-            let fix = "bigbrotr config env && docker compose up -d";
+            let fix = "bigbrotr apply";
             assert_eq!(e.problem().fix, [fix]);
         }
     }
@@ -176,7 +176,7 @@ impl Server {
     }
 }
 
-// Property: a start of ClickHouse with the file of `config env` ends with exactly its users, passwords, rights, profiles
+// Property: a start of ClickHouse with the file of `apply` ends with exactly its users, passwords, rights, profiles
 // and workloads, or with no server; what the data folder holds of them counts for nothing. The cases share one server,
 // for the users are of the whole server (docs/spec/code.md#own-engine), and each takes the server of the one before.
 #[tokio::test]
@@ -382,7 +382,7 @@ async fn a_new_password_takes_the_next_start(server: &Server, first: &[String]) 
     assert_eq!(server.state().await, first);
 }
 
-// Between `config env` and the next start the server has its old rights, although it reads the new file at once: what it
+// Between `apply` and the next start the server has its old rights, although it reads the new file at once: what it
 // says of them stays, and the programs that run with them go on. Source of truth: the state before, and a file with a
 // right less and the fingerprint of another build, read again by the statement of the engine for it.
 async fn the_next_file_waits_for_a_start(server: &Server, pair: &TempDb) {

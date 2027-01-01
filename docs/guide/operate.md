@@ -9,13 +9,13 @@ want to change something.
 |---|---|---|
 | `./bigbrotr status` | Now: does each role work, and is something wrong? | under a second |
 | `./bigbrotr doctor` | The record: is it whole, and is it backed up? | seconds |
-| `./bigbrotr config check` | The file: is it right, and what does each value cost? | a second |
+| `./bigbrotr settings` | The settings: are they right, and what do they take here? | a second |
 
 <!-- test: run:install -->
 ```sh
 ./bigbrotr status
 ./bigbrotr doctor
-./bigbrotr config check
+./bigbrotr settings
 ```
 
 Each first line is the answer. When something is wrong, the command to type stands under it: one after `fix:` changes
@@ -31,20 +31,25 @@ repairs, and `serve` has the pages and the API. If one ends, Docker starts it ag
 
 ## Change what is collected
 
-Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does: to set the key, take
-the `#` away and change the value. [Configuration keys](reference/configuration.md) lists them all. Then always the same
-two lines:
+Edit `bigbrotr.toml`. Each setting stands there with what it does; one at its default has a `#` in front: to set it, take the `#`
+away and change the value. Then always the same line:
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr config check
-./bigbrotr config env && docker compose up -d
+./bigbrotr apply
 ```
 
-`config check` changes nothing. The second line restarts only the roles whose keys changed, and all of them when a
-database starts again too, as after another `memory`. Collection has a gap of some seconds, and history fills it.
+It checks the whole file first. A wrong value is named with its line and with what is right, nothing is written, and everything runs
+on. Else it shows what changed, and starts again only the services that read it: all of them when a database is one, as after another
+`memory`. Collection then has a gap of some seconds, and history fills it. The same line takes a new file in `secrets/`.
 
-The same second line applies a change of `.env` or a new file in `secrets/`.
+`./bigbrotr settings` changes nothing: it shows what the file becomes on this machine, also before `apply`.
+`./bigbrotr settings keep` explains a table, `./bigbrotr settings keep.events` one setting with what it takes, and
+`./bigbrotr settings --all` every one, also those that few people need. [The reference](reference/settings.md) has the same.
+
+`apply` stops where you would be surprised: when another `data` or `project` would start BigBrotr with an empty record, and when
+somebody edited `compose.yaml`. It never removes an event. As installed, BigBrotr keeps all; when you ask for less in `[keep]`,
+all goes on as before until you have seen with `./bigbrotr keep` what would go, and say yes.
 
 ## Relays
 
@@ -57,7 +62,7 @@ The same second line applies a change of `.env` or a new file in `secrets/`.
 
 ## The pages { #pages }
 
-`serve` answers on this host only, at `http://127.0.0.1:7070`, and only to a token. `./bigbrotr open` prints the link with
+`serve` answers on this host only, at `http://127.0.0.1:7070`, and only to a token. `./bigbrotr login-link` prints the link with
 yours. When nothing answers there, it prints no link, ends with 1 and names the command that starts `serve`.
 
 To let another person, a program or everybody read: [Open it to others](public.md).
@@ -89,8 +94,8 @@ Relays that refuse, close or answer nonsense are no errors. They are results, an
 
 ## Graphs
 
-[Metrics](reference/metrics.md) of every role are there for Prometheus. The line `COMPOSE_PROFILES=observe` in `.env`
-(`proxy,observe` for both) starts one beside the installation, with the alert rules in it. It opens no port: to see its
+[Metrics](reference/metrics.md) of every role are there for Prometheus. `prometheus = true` under `[alerts]` in `bigbrotr.toml`
+starts one beside the installation, with the alert rules in it. It opens no port: to see its
 pages at `http://127.0.0.1:9090`, write this into the file `compose.override.yaml` of the install folder, then apply:
 
 ```yaml

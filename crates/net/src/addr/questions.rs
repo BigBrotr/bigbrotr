@@ -13,7 +13,7 @@ use bigbrotr_core::url::RelayUrl;
 use super::{Inner, State, Table};
 use crate::metrics::AnswerLabel;
 
-/// The default of the key `[resources] questions_at_once`. Of three servers asked in the field, one gave twice as much to 2
+/// The default of the key `[machine] questions_at_once`. Of three servers asked in the field, one gave twice as much to 2
 /// questions as to 1 and no more to 4.
 pub const QUESTIONS_AT_ONCE: usize = 2;
 

@@ -45,9 +45,9 @@ connection, have a delay, and it is as right as the two clocks.
 
 ## What your own settings leave out
 
-- A kind at `skip` is not stored, and its number is "not known", not 0. A kind at `meta` is stored with no content and
-  almost no tags, so a search and a count of tags cannot see it. `./bigbrotr config check --kinds 4,30023` shows the level of a kind.
-- `keep` and `./bigbrotr prune` remove events. The statistics keep the counts of what was seen.
+- A kind that `kinds` in `[keep]` says is `"not kept"` is not stored, and its number is "not known", not 0. One stored
+  `"without text"` cannot be found by the search. `./bigbrotr settings --kinds 4,30023` shows how these kinds are stored.
+- `events` in `[keep]` and `./bigbrotr prune` remove events. The statistics keep the counts of what was seen.
 - **Imported events** came from another program. They count as "a relay had it", and never in a time, because the clock was another
   one. Each answer names the imports that it holds.
 

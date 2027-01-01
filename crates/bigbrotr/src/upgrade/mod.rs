@@ -26,25 +26,19 @@ pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
 use crate::cli::{Action, COPY_FOLDER, Class, Confirm, Failure, Out, UpgradeArgs, out_of_sight};
 use crate::date::Date;
-use crate::deploy::owner::Owner;
+use crate::install::owner::Owner;
 use crate::login::User;
-use crate::{deploy, render};
+use crate::{install, render};
 
 const COMPOSE: &str = "compose.yaml";
 const SUMS: &str = "SHA256SUMS";
-/// The commands after the exchange of the file, which the new binary runs. `./bigbrotr` runs the first one itself.
+/// The commands after the exchange of the file, which the new binary runs.
 pub(crate) const STEPS: [&str; 4] = [
-    "bigbrotr config env",
+    "bigbrotr apply --no-start",
     "bigbrotr migrate --dry-run",
     "docker compose up -d",
     "bigbrotr doctor",
 ];
-
-/// What the person runs of `STEPS`.
-fn steps() -> Vec<String> {
-    let mine = usize::from(crate::caller::is_wrapper());
-    STEPS[mine..].iter().map(|s| (*s).to_owned()).collect()
-}
 
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
@@ -158,7 +152,7 @@ fn run(args: &UpgradeArgs, out: &Out) -> Result<u8, u8> {
         }
     };
     let here = Here {
-        owner: deploy::env::owner_here().map_err(|why| failed(why.into()))?,
+        owner: install::owner(),
         ..here
     };
     let Planned {
@@ -371,7 +365,7 @@ async fn plan(here: &Here<'_>, to: &To<'_>, github: &GitHub) -> Result<Planned, 
         images: images.collect(),
         kept: Some(here.kept()),
         wrote: Some(COMPOSE.to_owned()),
-        next: steps(),
+        next: STEPS.map(Into::into).to_vec(),
         to: Some(build.name),
         ..document(here)
     };
@@ -500,7 +494,7 @@ fn place(here: &Here<'_>, old: &[u8], new: &[u8], command: &str) -> Result<(), F
     }
     let kept = here.keeps(old)?;
     let mode = fs::metadata(&path).map_err(not_written)?.mode() & 0o777;
-    deploy::env::replace(&kept, old, mode, here.owner)
-        .and_then(|()| deploy::env::replace(&path, new, mode, here.owner))
+    install::host::replace(&kept, old, mode, here.owner)
+        .and_then(|()| install::host::replace(&path, new, mode, here.owner))
         .map_err(not_written)
 }

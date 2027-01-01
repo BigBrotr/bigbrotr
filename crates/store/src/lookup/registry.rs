@@ -31,7 +31,7 @@ pub struct Collect {
     pub relays: Relays,
     /// `[collect] networks`: no role contacts a relay of another network.
     pub networks: Vec<url::Network>,
-    /// `[resources] own_hosts`: the census gives their relays no longer interval for their number.
+    /// `[machine] own_hosts`: the census gives their relays no longer interval for their number.
     pub own_hosts: OwnHosts,
 }
 

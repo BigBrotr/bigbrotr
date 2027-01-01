@@ -43,6 +43,7 @@ use bigbrotr_core::doc::{CollectRelays, ProblemType};
 use bigbrotr_core::nip66::Asked;
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, KindRuns, Level, RelayId, clock};
 use bigbrotr_net::actor::{self, Fingerprints, Limits, Shared, status as net_status};
@@ -74,15 +75,18 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
-use crate::config::kinds;
-use crate::config::live_cap::LiveTraffic;
-use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::host::{
     ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, tick, tor_proxy,
 };
 use crate::key::KeyFile;
 use crate::login::User;
 use crate::metrics::Handles;
+use crate::settings::events::Window;
+use crate::settings::fit::{self, Fit};
+use crate::settings::live_cap::LiveTraffic;
+use crate::settings::seeds::Seeds;
+use crate::settings::value::{Relays, Value};
+use crate::settings::{self, Settings, Start};
 
 use actors::{Crew, Listed};
 pub(crate) use history::known_copies;
@@ -157,85 +161,81 @@ impl From<Error> for Ended {
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     crate::host::collect_starts();
-    let seeds = Seeds::load();
-    let (start, mut keys) = match config::start(path, Service::Collect, seeds.clone(), out) {
+    let (start, mut keys) = match settings::start(path, Service::Collect, out) {
         Ok(started) => started,
         Err(code) => return code,
     };
     let Start {
-        config,
-        derived,
+        settings: config,
+        fit,
         loaded,
-        ..
     } = start;
     if !config.collects() {
-        tracing::info!("collect does not run: every kind is skip in [collect]");
+        tracing::info!("collect does not run: the settings name no relay, or keep no kind");
         return 0;
     }
     let tor = match tor_proxy(&config) {
         Ok(tor) => tor,
         Err(failure) => return failure.print(out),
     };
-    let policy = config.kinds.policy().clone();
-    // collect reads `relays` and `memory`, so the `else` never runs.
-    let Some(derived) = derived else {
-        return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
-    };
-    let urls: Vec<RelayUrl> = match &config.relays {
+    let policy = config.policy();
+    let urls: Vec<RelayUrl> = match &config.collect.relays {
         Relays::Discovered => Vec::new(),
         Relays::Listed(list) => list
             .iter()
-            .filter(|u| config.networks.contains(&u.network()))
+            .filter(|u| config.collect.networks.contains(&u.network()))
             .cloned()
             .collect(),
     };
-    // `config check` keeps it at 512 KiB at most.
-    let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
+    let limits = Limits::start(crate::probe::MAX_EVENT_SIZE);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Collect, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     let admitting = (limits, policy);
-    let since = derived.since.first_s();
-    let traffic = seeds.as_ref().and_then(|seeds| seeds.as_ref().ok());
-    let traffic = LiveTraffic::of(config.transfer_per_month, traffic);
+    let window = config.keep.window(crate::date::today());
+    let since = window.first_s();
+    // The start has read the list already.
+    let seeds = Seeds::load().unwrap_or_else(|_| Seeds::none());
+    let traffic = LiveTraffic::of(config.machine.transfer_per_month.0, Some(&seeds));
     let listed = Listed {
-        urls: match config.relays {
+        urls: match config.collect.relays {
             Relays::Discovered => None,
             Relays::Listed(_) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
         },
-        networks: config.networks.clone(),
-        // `config check` read the list, so it can be read; with none the order is that of the relay ids.
-        seeds: Arc::new(match seeds {
-            Some(Ok(seeds)) => seeds.order(),
-            Some(Err(_)) | None => HashMap::new(),
-        }),
+        networks: config.collect.networks.clone(),
+        // With no list the order is that of the relay ids.
+        seeds: Arc::new(seeds.order()),
         traffic,
-        auth: config.auth,
+        auth: config.collect.log_in,
     };
-    let present = config.kinds.policy().below_since();
+    let present = config.keep.kinds.policy().below_since();
     let setup = history::Setup {
-        file: config.rule(crate::date::today()),
+        file: config.keep.rule(),
         wants: Wants {
             since,
-            all: KindRuns::wanted(config.kinds.policy()),
+            all: KindRuns::wanted(config.keep.kinds.policy()),
             present: (!present.is_empty()).then(|| present.into_iter().collect()),
-            again: config.read_again_percent,
+            again: config.machine.read_again_percent.0.into(),
         },
-        logged: logged(&config, since),
+        logged: logged(&config, &window),
         every: history::READ_EVERY,
         clock: Arc::new(clock::now),
     };
     let tally = stages::Tally::new(
         clock::now_ms(),
-        &config.since.to_string(),
-        (derived.split.collect, derived.collect_gap),
+        &window.to_string(),
+        (
+            fit.share.bytes,
+            collect_gap(config.machine.new_connections_per_second.0),
+        ),
         loaded,
     );
     let identity = keys.take(KeyFile::Identity).map(Arc::new);
     let own_key = keys.take(KeyFile::Publish).map(Arc::new);
     let asked = since.map(|since_s| Asked {
         is_all_kinds: config
+            .keep
             .kinds
             .policy()
             .runs()
@@ -246,14 +246,14 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let reach = Reach {
         config: &config,
         tor,
-        signer: identity.filter(|_| config.auth),
+        signer: identity.filter(|_| config.collect.log_in),
     };
     let ended = runtime.block_on(run(
         &ch,
         &pg,
         (urls, reach, Arc::new(publish)),
         admitting,
-        (&derived, config.disk_free_min),
+        (&config, &fit),
         (listed, setup, tally),
         &handles,
     ));
@@ -308,13 +308,12 @@ struct Started {
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor,
-/// `bandwidth` with the key `new_connections_per_second`, and the collect share with what it holds for the relays of the
-/// file or of the seed list.
+/// `bandwidth` with `new_connections_per_second`, and the share of collect with what it holds for its relays.
 type Pools = (
     (Pool, ListRoom),
     governor::Limits,
     (Option<u64>, u32),
-    (config::CollectShare, config::Collect),
+    (fit::CollectShare, fit::Collect),
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
@@ -341,7 +340,7 @@ async fn run(
     pg: &str,
     (urls, reach, publish): (Vec<RelayUrl>, Reach<'_>, Arc<Publish>),
     (limits, policy): (Limits, KindPolicy),
-    (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
+    (config, fit): (&Settings, &Fit),
     (listed, setup, tally): (Listed, history::Setup, stages::Tally),
     handles: &Handles,
 ) -> Result<Stopped, Ended> {
@@ -351,12 +350,15 @@ async fn run(
     // After the handlers: a scrape that lists the pools shows a role that a SIGTERM stops cleanly.
     let pools = (
         (
-            flow::pools(derived, &handles.core),
-            ListRoom::of_rest(derived.collect.rest),
+            flow::pools(fit, &handles.core),
+            ListRoom::of_rest(fit.collect.rest),
         ),
-        flow::limits(derived, disk_free_min),
-        (derived.bandwidth, derived.new_connections_per_second),
-        (derived.share, derived.collect),
+        flow::limits(config),
+        (
+            config.machine.bandwidth.0,
+            config.machine.new_connections_per_second.0,
+        ),
+        (fit.share, fit.collect),
     );
     let inputs = Inputs {
         ch,
@@ -472,9 +474,11 @@ impl Inputs<'_> {
             (bandwidth, collect_gap(key), share.lists.clone()),
             (Arc::new(TokioClock::default()), &handles.net),
         );
-        shared.table.own_hosts(self.reach.config.own_hosts.clone());
+        shared
+            .table
+            .own_hosts(self.reach.config.machine.own_hosts.clone());
         shared.table.part(Part {
-            questions: self.reach.config.questions_at_once,
+            questions: usize::try_from(self.reach.config.machine.questions_at_once.0).unwrap_or(1),
             ..Part::default()
         });
         let verify = shared.verify.clone();
@@ -515,15 +519,15 @@ impl Inputs<'_> {
         let of_census = &self.reach.config.census;
         let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
         let places = Arc::new(facts::places::Places::new(
-            path(&of_census.asn_database),
-            path(&of_census.geo_database),
+            path(&of_census.asn_database.0),
+            path(&of_census.geo_database.0),
         ));
         let facts = facts::facts(
             guard.clone(),
             Arc::clone(&self.resolver),
             shared.table.clone(),
             of_facts,
-            self.reach.config.own_hosts.clone(),
+            self.reach.config.machine.own_hosts.clone(),
             Arc::clone(&places),
         );
         let admission = admit::Admission {
@@ -545,7 +549,7 @@ impl Inputs<'_> {
             ),
             facts,
             facts_at: facts_at.into_iter().collect(),
-            own_hosts: self.reach.config.own_hosts.clone(),
+            own_hosts: self.reach.config.machine.own_hosts.clone(),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };
@@ -798,7 +802,7 @@ impl Inputs<'_> {
                 table: table.clone(),
             }),
             read: Arc::new(read),
-            own_hosts: self.reach.config.own_hosts.clone(),
+            own_hosts: self.reach.config.machine.own_hosts.clone(),
             places,
             limits: HashMap::new(),
         }
@@ -1290,61 +1294,36 @@ pub(crate) async fn schema(store: &Store, role: &str) -> Result<SchemaLock, Erro
     }
 }
 
-/// The `config_log` row of `config`, with no time yet: each start writes it with its own
-///. `levels` maps each kind rule, its left side as the file writes it without quotes
-/// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level, and `content_max` to its bytes. `config_hash`
-/// is the sha256 of the JSON text, with no spaces and with sorted keys, of the `[collect]` table with each key at its
-/// value or its default: so two files that say the same give the same hash, whatever their order, comments or spelling.
-/// The relays of a list are canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table
-/// can try the paths that are made of a public key. `since`: what `Window::first_s` gives.
-fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
-    let rule = |r: &kinds::Rule| {
-        (
-            r.left.key().trim_matches('"').to_owned(),
-            kinds::level_name(r.level),
-        )
-    };
-    // Sorted whatever the features of `serde_json`: its map keeps the order of insertion with `preserve_order`.
-    let table: BTreeMap<String, &str> = [&config.kinds.encrypted]
+/// The `config_log` row of `config`, with no time yet: each start writes it with its own. `levels` maps each line of
+/// `kinds` to its level, and `content_max` to its bytes. `config_hash` is the sha256 of what the settings say of the
+/// record, as JSON with sorted keys: two files that say the same give the same hash. The relays of a list stand there
+/// with a secret path as `/…`: the hash is public, and who knows the rest can try the paths that are made of a public key.
+fn logged(config: &Settings, window: &Window) -> ConfigStart {
+    let most = config.keep.text_max.0;
+    let mut levels: BTreeMap<String, serde_json::Value> = config
+        .keep
+        .kinds
+        .levels()
         .into_iter()
-        .chain(&config.kinds.rules)
-        .map(rule)
+        .map(|(line, level)| (line, level.into()))
         .collect();
-    let mut levels: BTreeMap<String, serde_json::Value> = table
-        .clone()
-        .into_iter()
-        .chain([rule(&config.kinds.default)])
-        .map(|(left, level)| (left, level.into()))
-        .collect();
-    if let Some(most) = config.kinds.content_max {
+    if let Some(most) = most {
         levels.insert(CONTENT_MAX.to_owned(), most.into());
     }
-    let relays = match &config.relays {
-        Relays::Discovered => serde_json::json!("discovered"),
-        Relays::Listed(list) => {
-            serde_json::json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>())
-        }
-    };
-    let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
-    let collect: BTreeMap<&str, serde_json::Value> = [
-        (CONTENT_MAX, config.kinds.content_max.into()),
-        (
-            "default",
-            kinds::level_name(config.kinds.default.level).into(),
-        ),
-        ("kinds", serde_json::json!(table)),
-        ("max_event_size", config.max_event_size.into()),
+    let networks: Vec<&str> = config.collect.networks.iter().map(|n| n.as_str()).collect();
+    let said: BTreeMap<&str, serde_json::Value> = [
+        ("kinds", serde_json::json!(levels)),
         ("networks", networks.into()),
-        ("relays", relays),
-        ("since", config.since.to_string().into()),
+        ("relays", Value::shown(&config.collect.relays).into()),
+        ("since", window.to_string().into()),
     ]
     .into();
     ConfigStart {
         at_ms: 0,
-        config_hash: Sha256::digest(serde_json::json!(collect).to_string()).into(),
+        config_hash: Sha256::digest(serde_json::json!(said).to_string()).into(),
         levels: serde_json::json!(levels),
-        since: since.unwrap_or(u64::MAX),
-        networks: config.networks.clone(),
+        since: window.first_s().unwrap_or(u64::MAX),
+        networks: config.collect.networks.clone(),
     }
 }
 
@@ -1392,6 +1371,7 @@ mod tests {
     use bigbrotr_store::testkit::{self, Running, TempDb};
 
     use super::*;
+    use crate::settings::tests::of as settings_of;
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -1540,31 +1520,11 @@ mod tests {
         }
     }
 
-    /// The `config_log` row of the file `text`.
-    fn logged_of(name: &str, text: &str) -> ConfigStart {
-        let (config, derived) = checked_of(name, text);
-        logged(&config, derived.since.first_s())
-    }
-
-    /// The file `text`, checked as valid on the day of the seeds.
-    pub(super) fn checked_of(name: &str, text: &str) -> (Config, config::Derived) {
-        let seeds = config::seeds::parse(
-            "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
-        )
-        .unwrap();
-        let path = std::env::temp_dir().join(format!(
-            "bigbrotr-logged-{}-{name}.toml",
-            std::process::id()
-        ));
-        std::fs::write(&path, text).unwrap();
-        let checked = config::check(
-            &path,
-            crate::date::Date::parse_day("2027-01-21").unwrap(),
-            Some(Ok(seeds)),
-        );
-        std::fs::remove_file(&path).unwrap();
-        let errors: Vec<&str> = checked.errors.iter().map(|f| f.message.as_str()).collect();
-        checked.valid.unwrap_or_else(|| panic!("{errors:?}"))
+    /// The `config_log` row of the file `text`, as a start on 2027-01-21 writes it.
+    fn logged_of(text: &str) -> ConfigStart {
+        let config = settings_of(text);
+        let today = crate::date::Date::parse_day("2027-01-21").unwrap();
+        logged(&config, &config.keep.window(today))
     }
 
     // Property: a known read waits for no read of the history runner, which can take minutes: with every place of the runner
@@ -1593,33 +1553,35 @@ mod tests {
     }
 
     /// The setup of a role that reads the relays of the registry.
-    fn setup_of(config: &Config, derived: &config::Derived) -> history::Setup {
-        let since = derived.since.first_s();
+    fn setup_of(config: &Settings) -> history::Setup {
+        let window = config.keep.window(crate::date::today());
+        let since = window.first_s();
         history::Setup {
-            file: config.rule(crate::date::today()),
+            file: config.keep.rule(),
             wants: Wants {
                 since,
-                all: KindRuns::wanted(config.kinds.policy()),
+                all: KindRuns::wanted(config.keep.kinds.policy()),
                 present: None,
-                again: config.read_again_percent,
+                again: config.machine.read_again_percent.0.into(),
             },
-            logged: logged(config, since),
+            logged: logged(config, &window),
             every: history::READ_EVERY,
             clock: Arc::new(SystemTime::now),
         }
     }
 
-    // Property: the row of a start holds the bottom that history has by the rule in force: else every relay that is read whole
-    // would lack the months before. Source of truth: the calendar, the running month and the 4 before.
+    // Property: with months in `events` the row of a start holds the bottom that history has: else every relay that is
+    // read whole would lack months. Source of truth: the calendar, the running month and the 4 before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_start_says_the_bottom_that_keep_leaves() {
-        const KEEP: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"2024-12-27\"\nkeep = \"4 months\"\n\n[resources]\nmemory = \"8GB\"\n";
+        const KEEP: &str =
+            "[collect]\nrelays = [\"wss://relay.damus.io\"]\n[keep]\nevents = \"4mo\"\n";
         let db = TempDb::new().await;
-        let (config, derived) = checked_of("under-keep", KEEP);
+        let config = settings_of(KEEP);
         let ch = std::env::var("BB_TEST_CLICKHOUSE")
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
-        let (pg, setup) = (db.postgres_url(), setup_of(&config, &derived));
+        let (pg, setup) = (db.postgres_url(), setup_of(&config));
         let metrics = StoreMetrics::default();
         let begun = Box::pin(start(&ch, &pg, (Vec::new(), &setup), &metrics, None)).await;
         drop(begun.unwrap());
@@ -1632,20 +1594,21 @@ mod tests {
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the
     // run before told of itself: the months of history that the runner of the run before counted are gone from the
-    // stage summary once the run has paused, as no part of this run (no relay, `since = "none"`) counts one.
+    // stage summary once the run has paused, as no part of this run (no relay, `events = "new"`) counts one.
     // Restricted: a prune takes `prune_pause` once the start holds its locks, so the run pauses at a tick of its
     // governor. Failing input (#2164, the review of #658): a `once` that took `self.tally.clone()` showed the state of
     // the run before. Source of truth: the doc of `stages::Run`; the months by hand.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn run_after_a_pause_starts_a_new_tally() {
-        const LIVE_ONLY: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"none\"\n\n[resources]\nmemory = \"8GB\"\n";
+        const LIVE_ONLY: &str =
+            "[collect]\nrelays = [\"wss://relay.damus.io\"]\n[keep]\nevents = \"new\"\n";
         let db = TempDb::new().await;
-        let (config, derived) = checked_of("next-run", LIVE_ONLY);
+        let (config, fit) = crate::settings::tests::fit(LIVE_ONLY, 8);
         let (_, handles) = crate::metrics::registry();
         let tally = stages::Tally::new(
             clock::now_ms(),
             "none",
-            (derived.split.collect, Duration::ZERO),
+            (fit.share.bytes, Duration::ZERO),
             String::new(),
         );
         // What the runner of a run before the pause told.
@@ -1660,7 +1623,7 @@ mod tests {
             .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".into());
         let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
         let pg = db.postgres_url();
-        let kinds = Arc::new(config.kinds.policy().clone());
+        let kinds = Arc::new(config.policy());
         let inputs = Inputs {
             ch: &ch,
             pg: &pg,
@@ -1673,25 +1636,22 @@ mod tests {
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 (
-                    flow::pools(&derived, &handles.core),
-                    ListRoom::of_rest(derived.collect.rest),
+                    flow::pools(&fit, &handles.core),
+                    ListRoom::of_rest(fit.collect.rest),
                 ),
-                flow::limits(&derived, config.disk_free_min),
-                (None, derived.new_connections_per_second),
-                (derived.share, derived.collect),
+                flow::limits(&config),
+                (None, config.machine.new_connections_per_second.0),
+                (fit.share, fit.collect),
             ),
             listed: Listed {
                 urls: Some(BTreeSet::new()),
-                networks: config.networks.clone(),
+                networks: config.collect.networks.clone(),
                 seeds: Arc::default(),
                 traffic: LiveTraffic::default(),
                 auth: false,
             },
-            setup: setup_of(&config, &derived),
-            publish: Arc::new(Publish {
-                monitor: None,
-                ranks: None,
-            }),
+            setup: setup_of(&config),
+            publish: Arc::default(),
             tally: tally.clone(),
             handles: &handles,
             resolver: Arc::new(Resolver::new().unwrap()),
@@ -1731,52 +1691,40 @@ mod tests {
         assert_eq!(after.since_ms, before.since_ms, "the start of the process");
     }
 
-    // Property: the `config_log` row of a start names the level of each kind rule, and
-    // its hash is that of the `[collect]` table with every key at its value or default: the same for two files that
-    // differ only in order, comments and keys written at their default, another when one value changes. Hostile: one
-    // rule as a bare key in one file and a quoted key in the other. `since` is the first second that the window asks:
-    // a duration back from the day of the start, 0 for `all`, the largest number for `none`. Source of truth: the JSON
-    // text and the sha256 of docs/spec/data.md#small-record, written here by hand from the defaults of
-    // docs/spec/config.md#collect.
+    // Property: the `config_log` row of a start has the level of each line of `kinds`, the longest text and the first
+    // second that history reads. Its hash is the same for two files that say the same, and another when one value
+    // changes; a secret path of a relay is not in it, so nobody finds the path by trying.
     #[test]
     fn config_log_row_is_normalized() {
-        let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\n\
-                     since = \"3 days\"\ncontent_max = \"16KiB\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
-                     regular = \"lean\"\n\n[resources]\nmemory = \"8GB\"\n";
-        let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\ncontent_max = \"16384B\"\n\
-                    default = \"full\"\nnetworks = [\"clearnet\"]\nmax_event_size = \"512KiB\"\n\
-                    relays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]  # two\n\n[collect.kinds]\n\
-                    regular = \"lean\"\nencrypted = \"lean\"\n7 = \"full\"\n\"30000-30099\" = \"meta\"\n";
-        let text = "{\"content_max\":16384,\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
-                    \"regular\":\"lean\"},\"max_event_size\":524288,\"networks\":[\"clearnet\"],\
-                    \"relays\":[\"wss://relay.damus.io\",\"wss://nos.lol\"],\"since\":\"3 days\"}";
-        let row = logged_of("short", short);
-        assert_eq!(row.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
+        let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\n[keep]\nevents = \"2026-11-18\"\n\
+                     text_max = \"16KiB\"\nkinds = { \"30000-30099\" = \"not kept\", \"7\" = \"whole\", regular = \"without text\" }\n";
+        let long = "# the same file\n[machine]\nmemory = \"8GB\"\n[keep]\nevents = \"2026-11-18\"\ntext_max = \"16384B\"\n\
+                    kinds = { regular = \"without text\", encrypted = \"without text\", 7 = \"whole\", others = \"whole\", \
+                    \"30000-30099\" = \"not kept\" }\n[collect]\nnetworks = [\"clearnet\"]\n\
+                    relays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]  # two\n";
+        let row = logged_of(short);
         assert_eq!(row.networks, [bigbrotr_core::url::Network::Clearnet]);
         assert_eq!(
             row.levels.to_string(),
-            "{\"30000-30099\":\"meta\",\"7\":\"full\",\"content_max\":16384,\"default\":\"full\",\"encrypted\":\"lean\",\
+            "{\"30000-30099\":\"skip\",\"7\":\"full\",\"content_max\":16384,\"default\":\"full\",\"encrypted\":\"lean\",\
              \"regular\":\"lean\"}"
         );
-        assert_eq!(logged_of("long", long), row);
-        let all = logged_of("all", &short.replace("3 days", "4 days"));
-        assert_eq!(all.levels, row.levels);
-        assert_ne!(all.config_hash, row.config_hash);
-        // A path made of a public key is in the text as `/…`, so no list of keys finds it back from the hash.
-        for key in ["a1", "b2"] {
+        assert_eq!(logged_of(long), row);
+        let other = logged_of(&short.replace("16KiB", "17KiB"));
+        assert_ne!(other.config_hash, row.config_hash);
+        let secret = |key: &str| {
             let path = format!("wss://nos.lol/{}", key.repeat(32));
-            let secret = logged_of("secret", &short.replace("wss://nos.lol", &path));
-            let text = text.replace("wss://nos.lol", "wss://nos.lol/…");
-            assert_eq!(secret.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
-        }
+            logged_of(&short.replace("wss://nos.lol", &path)).config_hash
+        };
+        assert_eq!(secret("a1"), secret("b2"));
+        assert_ne!(secret("a1"), row.config_hash);
 
-        // 2027-01-18, three days before the day of `checked_of`.
-        assert_eq!(row.since, 1_800_230_400);
-        let since =
-            |name: &str, value: &str| logged_of(name, &short.replace("3 days", value)).since;
-        assert_eq!(since("from-all", "all"), 0);
-        assert_eq!(since("from-day", "1970-01-02"), 86_400);
-        assert_eq!(since("from-none", "none"), u64::MAX);
+        // From 1 November on: a month is kept whole.
+        assert_eq!(row.since, 1_793_491_200);
+        let since = |value: &str| logged_of(&short.replace("2026-11-18", value)).since;
+        assert_eq!(since("all"), 0);
+        assert_eq!(since("2026-06-15"), 1_780_272_000);
+        assert_eq!(since("new"), u64::MAX);
     }
 
     // Property: a paused role that freed the collect lock reads the announcement and `prune_pause` first one tick of

@@ -42,7 +42,7 @@ pub struct Job<'s> {
     pub store: &'s Store,
     /// The PostgreSQL URL of `store`: a job lock lives on a session of its own (`Session`).
     pub postgres_url: &'s str,
-    /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
+    /// `[machine] disk_free` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
     /// One that ends there ends with `Error::HistoryGuard`.

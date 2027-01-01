@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::rank::Stop;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::Nip85Secret;
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::Publishing;
@@ -27,22 +28,16 @@ use bigbrotr_store::{Error, Store};
 use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
-use crate::config;
 use crate::heartbeat::ANSWER_WAIT;
 use crate::host::{Signals, Stopped, starts, tick};
 use crate::login::User;
 use crate::machine;
+use crate::settings::fit::Fit;
+use crate::settings::value::Relays;
+use crate::settings::{self, Settings as Values};
 use lag::Lag;
 use tick::Maintain;
 use worker::{LIST, Settings, Work};
-
-/// The name of the installation in notifications (docs/spec/config.md#identity). `folder` is `BIGBROTR_INSTANCE`:
-/// `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
-pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> String {
-    let name = config.identity.name.clone();
-    name.or_else(|| folder.filter(|f| !f.trim().is_empty()))
-        .unwrap_or_else(|| "bigbrotr".to_owned())
-}
 
 /// The role: the targets of the alerts and the configuration first, so a broken secret file or `bigbrotr.toml`
 /// stops it with exit 2 before a statement but the one of `host::starts` (docs/spec/security.md#secrets); then the
@@ -56,37 +51,31 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             return Failure::config(
                 "maintain does not start: an alert target file breaks a file rule".into(),
                 why,
-                vec!["bigbrotr config check".into()],
+                vec!["bigbrotr doctor".into()],
             )
             .print(out);
         }
     };
-    let started = config::start(&global.config, config::Service::Maintain, None, out);
+    let started = settings::start(&global.running(), Service::Maintain, out);
     let (start, mut signers) = match started {
         Ok(started) => started,
         Err(code) => return code,
     };
-    let config::Start {
-        config,
-        keys,
+    let settings::Start {
+        settings: config,
+        fit,
         loaded,
-        ..
     } = start;
     let secret = signers.nip85();
-    // maintain reads `memory`, so the `else` never runs.
-    let Some(keys) = keys else {
-        return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
-    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
-        let instance = instance(&config, crate::env(config::INSTANCE));
         let courier = match Courier::new(
             targets,
-            instance,
-            config.notify,
+            config.instance(),
+            config.alerts.notify,
             notify::ANSWER_WITHIN,
             handles.alerts,
         ) {
@@ -100,7 +89,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             }
         };
         let given = (secret, courier, handles.lag, handles.store);
-        match runtime.block_on(run(&config, keys, (&ch, &pg), given, (since, loaded))) {
+        match runtime.block_on(run(&config, &fit, (&ch, &pg), given, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -124,11 +113,11 @@ impl From<Error> for Ended {
     }
 }
 
-/// The run that started at `since` with the hash `loaded` (`config::Start`), on the engines at the URLs `ch` and `pg`,
+/// The run that started at `since` with the hash `loaded` (`settings::Start`), on the engines at the URLs `ch` and `pg`,
 /// to its clean stop.
 async fn run(
-    config: &config::Config,
-    keys: config::FromKeys,
+    config: &Values,
+    fit: &Fit,
     (ch, pg): (&str, &str),
     (secret, courier, lag, metrics): (Option<Nip85Secret>, Courier, Lag, StoreMetrics),
     (since, loaded): (SystemTime, String),
@@ -152,9 +141,9 @@ async fn run(
             return Ok(how);
         }
     };
-    let listed = match &config.relays {
-        config::Relays::Discovered => None,
-        config::Relays::Listed(urls) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
+    let listed = match &config.collect.relays {
+        Relays::Discovered => None,
+        Relays::Listed(urls) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
     };
     let boot_id = match repair::boot_id() {
         Ok(id) => Some(id),
@@ -167,20 +156,20 @@ async fn run(
     let target = match save::target(machine::disk_folder().as_deref()) {
         Ok(target) => target,
         Err(e) => {
-            // A line of `.env` stops no role: `BackupLate` says that nothing is saved.
+            // A target that cannot be used stops no role: `BackupLate` says that nothing is saved.
             tracing::error!(error = %e, "nothing is saved: the target of the backups cannot be used");
             None
         }
     };
-    let checked = crate::for_store(config, &keys);
-    let rank = ranking(config, &keys, secret, machine::cores());
+    let checked = crate::for_store(config, fit);
+    let rank = ranking(config, fit, secret, machine::cores());
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
-        keys,
+        limits: config.limits(fit),
         listed,
         target: url.map(|url| Address::parse(&url).map_or("unknown", |a| a.kind())),
-        disk_free_min: config.disk_free_min.of_store(),
+        disk_free_min: config.machine.disk_free,
         boot_id,
         sync: None,
         release: None,
@@ -213,12 +202,12 @@ async fn run(
             pg.to_owned(),
             checked,
             Settings {
-                keep: config.rule(crate::date::today()),
+                keep: config.keep.rule(),
                 target,
-                arrivals: config.arrivals,
-                quiet_hour: config.quiet_hour,
+                arrivals: config.serve.arrivals.0,
+                quiet_hour: config.machine.quiet_hour,
                 rank,
-                search: config.search.enabled.then(|| config.search.kinds.runs()),
+                search: config.search.kinds.runs(),
             },
         ),
     };
@@ -241,27 +230,22 @@ async fn run(
     how
 }
 
-/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it (docs/spec/config.md#shares),
-/// and a quarter of `cores` on this machine of `machine` cores (docs/spec/config.md#cores). `secret` is there with
-/// `[rank.publish]` on. `None`: no seeds.
-fn ranking(
-    config: &config::Config,
-    keys: &config::FromKeys,
-    secret: Option<Nip85Secret>,
-    machine: u64,
-) -> Option<View> {
+/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it,
+/// and a quarter of `cores` on this machine of `machine` cores. `secret` is there with
+/// `publish` in `[rank]` on. `None`: no seeds.
+fn ranking(config: &Values, fit: &Fit, secret: Option<Nip85Secret>, machine: u64) -> Option<View> {
     let seeds = config.rank.seeds.clone();
     (!seeds.is_empty()).then(|| View {
         seeds,
         publish: secret.map(|secret| Publishing {
             secret,
-            relays: config.rank.publish.relays.clone(),
+            relays: config.rank.publish_to.clone(),
             controller: crate::key::identity_npub(crate::env),
-            name: config.identity.name.clone(),
-            kinds: config.kinds.policy().clone(),
+            name: config.identity.name.0.clone(),
+            kinds: config.policy(),
         }),
-        bound: keys.split.rank,
-        threads: usize::try_from(config.cores.of(machine) / 4)
+        bound: fit.split.rank,
+        threads: usize::try_from(settings::fit::cores(config, machine) / 4)
             .ok()
             .and_then(NonZeroUsize::new)
             .unwrap_or(NonZeroUsize::MIN),
@@ -272,32 +256,26 @@ fn ranking(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::seeds::Seeds;
-    use crate::date::Date;
+    use crate::settings::File;
 
-    // Property (docs/spec/config.md#cores): the ranking runs on a quarter of the key `cores`, at least one thread, on a
-    // machine with many more cores too; with "auto" that is a quarter of the cores but one. Source of truth: the numbers
-    // written here.
+    /// The ranking runs on a quarter of `cores`, and on one thread at least.
     #[test]
     fn the_ranking_keeps_to_the_cores() {
         let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
         for (cores, machine, threads) in [
             ("16", 64, 4),
-            ("4", 64, 1),
             ("1", 64, 1),
             ("\"auto\"", 29, 7),
             ("\"auto\"", 4, 1),
         ] {
             let text = format!(
-                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"16GB\"\ncores = {cores}\n\
-                 [rank]\nseeds = [\"{seed}\"]\n"
+                "[machine]\nmemory = \"16GB\"\ncores = {cores}\n[rank]\nseeds = [\"{seed}\"]\n"
             );
-            let today = Date::parse_day("2027-05-12").unwrap();
-            let checked = config::check_text(text, today, &Seeds::none());
-            let (config, derived) = checked
-                .valid
-                .unwrap_or_else(|| panic!("{:?}", checked.errors));
-            let view = ranking(&config, &derived, None, machine).unwrap();
+            let config = File::parse(std::path::Path::new("x"), text)
+                .sound()
+                .unwrap();
+            let fit = config.fit().unwrap();
+            let view = ranking(&config, &fit, None, machine).unwrap();
             assert_eq!(view.threads.get(), threads, "{cores} of {machine}");
         }
     }

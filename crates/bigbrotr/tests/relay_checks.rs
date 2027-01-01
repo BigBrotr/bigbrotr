@@ -73,7 +73,7 @@ async fn each_connection_says_how_the_relay_stands() {
         net.set_nip11(relay, Some(json!({"name": name})));
     }
     let env = env(&db, &urls);
-    // The relay `urls[1]` is on a machine of the user. `[resources]` is the last part of the file.
+    // The relay `urls[1]` is on a machine of the user.
     let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
     let text = std::fs::read_to_string(&file.1).unwrap();
     std::fs::write(&file.1, text + "own_hosts = [\"r1.replay.test\"]\n").unwrap();

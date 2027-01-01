@@ -1,7 +1,7 @@
 //! Whether the services run the files of the installation (docs/spec/config.md#reload, "What `applied` means"). A role
 //! computes the hash of what it loaded at its start and writes it into its status row at each tick; an engine has the
 //! hash of its settings in its container, and maintain reads it. The app gives the hash of each service from the
-//! install folder. `status`, `doctor` and `config check` compare the two here.
+//! install folder. `status`, `doctor` and `settings` compare the two here.
 
 use bigbrotr_core::service::Service;
 use bigbrotr_core::unix_ms;
@@ -18,22 +18,22 @@ use crate::{Error, Store, ch_error, pg_error};
 pub const LOADED: &str = "config_loaded";
 /// The key of the hashes of the two engines, by name, in the `fields` of maintain.
 pub const ENGINES: &str = "engines_loaded";
-/// The macro of ClickHouse and the setting of PostgreSQL that hold the hash that `config env` gave the container.
+/// The macro of ClickHouse and the setting of PostgreSQL that hold the hash that `apply` gave the container.
 pub const MACRO: &str = "bigbrotr";
 pub const SETTING: &str = "bigbrotr.applied";
 /// A role whose row is older than 3 ticks is `stale` (docs/spec/flow.md#status).
 pub const STALE_MS: i64 = 30_000;
 
-/// The file of `-c` in its install folder, and what `config env` makes of the folder now.
+/// The file of `-c` in its install folder, and what `apply` makes of the folder now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
     /// The path of `-c`.
     pub path: String,
     /// The hash of its bytes, which only names it; `None` when it cannot be read.
     pub hash: Option<String>,
-    /// The first error that `config check` finds in it.
+    /// The first error that `settings` finds in it.
     pub error: Option<String>,
-    /// `None`: the file or the folder has an error, which `config check` names.
+    /// `None`: the file or the folder has an error, which `settings` names.
     pub installed: Option<Installed>,
 }
 
@@ -48,7 +48,7 @@ pub struct Installed {
     /// The hash of what each engine starts with.
     pub clickhouse: String,
     pub postgres: String,
-    /// No input of `config env` changed after its last run.
+    /// No input of `apply` changed after its last run.
     pub current: bool,
 }
 

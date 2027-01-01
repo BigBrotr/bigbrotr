@@ -24,10 +24,10 @@ use super::flow::{Acting, Actors, Shares, read_actors};
 use super::live_cap::{self, Choice};
 use super::relays::{self, Candidate, Given, Placement, Reason, Standing};
 use super::rows::Board;
-use crate::config::live_cap::{LiveTraffic, Priced};
-use crate::config::{self, Demand};
 use crate::date::unix_ms;
 use crate::probe;
+use crate::settings::fit::{Collect, Demand};
+use crate::settings::live_cap::{LiveTraffic, Priced};
 
 /// The addresses of a relay that found no live place are looked up again after this long (start value).
 const LOOK_AGAIN: Duration = Duration::from_secs(3_600);
@@ -44,7 +44,7 @@ pub(super) type Lookup =
     Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = Vec<IpAddr>> + Send>> + Send + Sync>;
 
 /// The connections for the relays of now (`share::Share::follow`).
-pub(super) type Follow = Box<dyn Fn(Demand) -> config::Collect + Send + Sync>;
+pub(super) type Follow = Box<dyn Fn(Demand) -> Collect + Send + Sync>;
 
 /// Which relays collect reads, by the file.
 #[derive(Clone)]

@@ -44,10 +44,11 @@ use super::memory::{self, Guard};
 use super::rows::{Seen, Writing};
 use super::share::Share;
 use super::stages::{self, Reading, Tally};
-use crate::config::{self, Derived};
 use crate::date::unix_ms;
 use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
+use crate::settings::Settings;
+use crate::settings::fit::{Fit, MESSAGE_POOL};
 use crate::status::stages::NoOther;
 
 /// The spans over which `Shares` counts: 24 h in hours for the seen-on-no-other share, and 7 days in parts of 6 h for
@@ -63,20 +64,20 @@ const WEEK: Span = Span {
 
 /// The pools of collect; history waits until the governor has looked once. The gauges of `metrics` show them on `/metrics`:
 /// one call per process, as a second pool on the same handle would write into the same series.
-pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
+pub(super) fn pools(d: &Fit, metrics: &PermitMetrics) -> Pool {
     Pool::with_metrics(
         d.collect.live_bytes,
         d.collect.history_cap,
-        config::MESSAGE_POOL,
+        MESSAGE_POOL,
         metrics,
     )
 }
 
 /// The governor's limits from the configuration: `disk_free_min` and `transfer_per_month` (0: no limit).
-pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governor::Limits {
+pub(super) fn limits(config: &Settings) -> governor::Limits {
     governor::Limits {
-        disk_free_min: disk_free_min.of_store(),
-        transfer_per_month: d.transfer_per_month.unwrap_or(0),
+        disk_free_min: config.machine.disk_free,
+        transfer_per_month: config.machine.transfer_per_month.0.unwrap_or(0),
     }
 }
 
@@ -608,7 +609,7 @@ pub(super) struct Flow {
     pub(super) memory: Guard,
 }
 
-/// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
+/// The name of the role on the connection of its schema lock: `migrate` names the holders.
 pub(super) const ROLE: &str = "collect";
 /// The longest time without the schema lock after its connection ended: a restart of PostgreSQL, also one whose stop
 /// Compose ends by a kill (measured, docs/spec/collect.md#postgres-restart). Below the 30 s of `stop_grace_period`.

@@ -598,7 +598,7 @@ async fn half_built_by_another_file_is_refused() {
             assert!(
                 e.exit_code() == 2
                     && msg.contains("migrations/clickhouse/0001_record.sql")
-                    && msg.contains("BIGBROTR_DATA"),
+                    && msg.contains("delete the data folder"),
                 "mark {with_mark}, {mode:?}: {msg}"
             );
         }
@@ -1568,7 +1568,7 @@ async fn a_migration_wants_a_backup_of_the_last_day() {
 }
 
 // Property: a ledger row whose SHA-256 differs from the file makes migrate exit 2 with a message that names the
-// migration and the data folder BIGBROTR_DATA, before it writes anything, also with a file pending. Source of truth:
+// migration and the data folder, before it writes anything, also with a file pending. Source of truth:
 // the file names of migrations/ and docs/spec/deploy.md#upgrade.
 #[tokio::test]
 async fn fingerprint_names_data_folder() {
@@ -1592,7 +1592,7 @@ async fn fingerprint_names_data_folder() {
     let msg = e.to_string();
     assert!(
         msg.contains(&format!("migrations/postgres/{:04}_record.sql", record.0))
-            && msg.contains("BIGBROTR_DATA"),
+            && msg.contains("delete the data folder"),
         "{msg}"
     );
     assert_eq!(ch_versions(&db).await, ledger);

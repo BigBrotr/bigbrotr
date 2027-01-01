@@ -11,7 +11,7 @@ use crate::partition::OF_STANDING;
 use crate::pg::rows::governor::Guard as Disk;
 use crate::{Error, Store, ch_error};
 
-/// The key `disk_free_min` of `[resources]`: `"auto"`, a size, or a percent of the volume
+/// The key `disk_free` of `[machine]`: `"auto"`, a size, or a percent of the volume
 /// (docs/spec/config.md#resources). The configuration accepts a percent from 10 to 50.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskFreeMin {
@@ -438,7 +438,7 @@ pub(crate) async fn take_refusal_off(store: &Store) -> Result<(), Error> {
         }
         tracing::warn!(
             free = volume.free,
-            "the disk is under disk_free_min: the engine refusal is off until there is room again"
+            "the disk is under disk_free: the engine refusal is off until there is room again"
         );
     }
     Ok(())

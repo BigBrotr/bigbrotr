@@ -21,7 +21,7 @@ pub(super) struct Account(Arc<Counts>);
 
 #[derive(Debug)]
 struct Counts {
-    /// `config::Collect::lists`.
+    /// `fit::Collect::lists`.
     room: AtomicU64,
     /// The sum of the living charges.
     used: AtomicU64,

@@ -13,7 +13,6 @@ set -eu
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" jq curl tcpdump nsenter sudo awk gh git sha256sum
-# shellcheck disable=SC2119 # no argument: the artefact of the commit under test
 candidate
 backup_folder 10
 sink=acc-alerts-sink
@@ -21,7 +20,7 @@ cleanup() { docker rm -f "$sink" > /dev/null 2>&1 || true; down_all; }
 trap cleanup EXIT
 
 install alerts; a=$DIR
-sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$BACKUP|" "$a/.env"
+set_to "$a" backup.to "\"file://$BACKUP\""
 rm -f "$a/secrets/notify_url" "$a/secrets/heartbeat_url"
 up "$a"
 net=acc-alerts_default
@@ -80,8 +79,7 @@ echo "$ACC_NAME: neither target set: no connection out of the host in 10 minutes
 
 # 2. Both set: one request (a GET) each 5 min while the verdict is not fail.
 (umask 077 && echo "http://sink:8080/notify" > "$a/secrets/notify_url" && echo "http://sink:8080/heartbeat" > "$a/secrets/heartbeat_url")
-bb "$a" config env > /dev/null || acc_fail "config env with the alert targets failed"
-{ (cd "$a" && docker compose up -d --wait maintain > /dev/null 2>&1); } || acc_fail "docker compose up -d maintain failed"
+up "$a" maintain
 wait_verdict '!fail' 300 || acc_fail "the verdict stays fail after collect started again"
 t0=$(date +%s)
 while [ "$(date +%s)" -lt $((t0 + 1200)) ]; do

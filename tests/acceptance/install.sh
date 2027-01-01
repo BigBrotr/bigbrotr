@@ -1,10 +1,9 @@
 #!/bin/sh
 # Does a person with a clean host get an archive that works? About 1 h 30 min. In this order:
-# 1. `init --json` gives the bytes per event of the header of config/seeds.txt; `migrate` fills two empty engines with
-#    its one file each, and `doctor` ends with 0 while only the engines run;
+# 1. `migrate` fills two empty engines with its one file each, and `doctor` ends with 0 while only the engines run;
 # 2. on a clean Docker host (a container with an empty image cache), a user that is not root and is in the group
 #    `docker` runs `init --yes` and `docker compose up`, and collects for 1 h, while the live oracle listens to the
-#    first four relays of the seeds. Then `config check` and `doctor` end with 0, `event` prints an event that the oracle got,
+#    first four relays of the seeds. Then `settings` and `doctor` end with 0, `event` prints an event that the oracle got,
 #    with its presence and that relay as `served`, and `sql` returns it as the user `reader`;
 # 3. each image of compose.yaml that the hosted job `arm64` does not start has a form for arm64 and starts.
 # Tools: docker, docker compose, jq, python3, gh, git, sha256sum, timeout.
@@ -24,24 +23,9 @@ cleanup() {
 }
 cleanup; trap cleanup EXIT
 
-# 1. The estimate, and the schema on empty engines.
-a="$ACC_WORK/install"; rm -rf "$a"; mkdir -p "$a/estimate"
-cp "$CANDIDATE/compose.yaml" "$a/estimate/"
-docker run --rm --user "$(id -u):$(id -g)" -v "$a/estimate:/run/bigbrotr" -w /run/bigbrotr "$IMAGE" init --yes --json > "$a/init.json" 2> "$a/init.err" \
-  || acc_fail "init --yes --json exited $?"
-jq -e '.format == "bigbrotr.init/1" and .ok == true' "$a/init.json" > /dev/null || acc_fail "init --yes --json printed no bigbrotr.init/1"
-for g in encrypted app social other total; do
-  # "# bytes: <group> <share> <bytes per event> <of large contents>" (docs/spec/census.md#seeds)
-  line=$(printf '%s\n' "$seeds" | sed -n "s/^# bytes: $g \([0-9.]*\) \([0-9.]*\)\( [0-9]*\)\{0,1\}\$/\1 \2/p")
-  [ -n "$line" ] || acc_fail "the header of config/seeds.txt has no line '# bytes: $g'"
-  share=$(jq -r --arg g "$g" 'if $g == "total" then 1 else .estimate.event_share[$g] // "null" end' "$a/init.json")
-  [ "$share" != null ] || acc_fail "init/1 has no estimate.event_share.$g"
-  # A group over 1% of the events by either number is compared, so a wrong share hides none.
-  if awk -v s="$share" -v h="${line% *}" 'BEGIN { exit !(s > 0.01 || h > 0.01) }'; then
-    check "$(jq -r --arg g "$g" '.estimate.bytes_per_event[$g] // "null"' "$a/init.json")" == "${line#* }" "estimate.bytes_per_event.$g of init/1 against the seeds"
-  fi
-done
-
+# 1. The schema on empty engines.
+a="$ACC_WORK/install"; rm -rf "$a"; mkdir -p "$a"
+install install-empty
 install install-empty
 up "$DIR" clickhouse postgres
 check "$(ch "$DIR" "SELECT count() FROM system.tables WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA') AND NOT is_temporary")" == 0 \
@@ -62,7 +46,7 @@ code=0; bb "$DIR" doctor --json > "$DIR/doctor.json" 2> "$DIR/doctor.err" || cod
 { [ "$code" = 0 ] && jq -e '.format | startswith("bigbrotr.doctor/")' "$DIR/doctor.json" > /dev/null; } \
   || { tail -n 20 "$DIR/doctor.err" >&2; acc_fail "doctor exited $code with only the engines up: $(jq -c .findings "$DIR/doctor.json")"; }
 down_all
-echo "$ACC_NAME: the estimate, the schema on empty engines and doctor pass"
+echo "$ACC_NAME: the schema on empty engines and doctor pass"
 
 # 2. A clean host.
 docker run -d --privileged --name "$h" -e DOCKER_TLS_CERTDIR= -v "$h:/var/lib/docker" --entrypoint sh docker:28-dind \
@@ -74,23 +58,19 @@ docker exec -u op "$h" sh -c 'id -u; id -Gn' | tr '\n' ' ' | grep -qE '^[1-9][0-
   || acc_fail "op on the clean host is root or not in the group docker, or its Docker does not answer"
 [ -z "$(docker exec -u op "$h" docker image ls -q)" ] || acc_fail "the image cache of the clean host is not empty"
 docker exec "$h" sh -c "mkdir -p /srv/bb && chown op /srv/bb"
-docker cp "$CANDIDATE/compose.yaml" "$h:/srv/bb/compose.yaml" && docker exec "$h" chown op /srv/bb/compose.yaml
 on sh -c "docker run --rm --user \"\$(id -u):\$(id -g)\" -v \"\$PWD:/run/bigbrotr\" -w /run/bigbrotr '$IMAGE' init --yes" > "$a/init.out" 2>&1 \
   || { tail -n 20 "$a/init.out" >&2; acc_fail "init --yes on the clean host failed"; }
 [ "$(on docker image ls -q | sort -u)" = "$(on docker image inspect -f '{{.Id}}' "$IMAGE" | cut -c8-19)" ] \
   || acc_fail "before docker compose up the clean host holds other images than the one of init: $(on docker image ls --format '{{.Repository}}:{{.Tag}}' | paste -sd' ' -)"
-{ on ./bigbrotr config check > /dev/null && on docker compose up -d --wait > /dev/null 2>&1; } \
-  || acc_fail "the stack on the clean host did not start (config check, docker compose up -d --wait)"
-data=$(on sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)
-[ -n "$data" ] || acc_fail ".env on the clean host names no BIGBROTR_DATA"
+on docker compose up -d --wait > /dev/null 2>&1 || acc_fail "docker compose up -d --wait on the clean host failed"
 for d in clickhouse postgres; do
-  [ "$(on stat -c %u "$data/$d")" = 1000 ] || acc_fail "the data folder $data/$d does not belong to op"
+  [ "$(on stat -c %u "data/$d")" = 1000 ] || acc_fail "the data folder data/$d does not belong to op"
 done
 printf '%s\n' "$seeds" | sed -n 's/^\(wss\{0,1\}:\/\/[^ #]*\).*/\1/p' | head -n 4 > "$a/oracle-relays.txt"
 python3 "$ORACLE/oracle.py" listen --relays "$a/oracle-relays.txt" --count 4 --seconds 3300 --out "$a/oracle" > "$a/oracle.out" 2>&1 &
 sleep 3600
 wait
-on ./bigbrotr config check > /dev/null || acc_fail "config check exited $? after 1 h of collect"
+on ./bigbrotr settings > /dev/null || acc_fail "settings exited $? after 1 h of collect"
 on ./bigbrotr doctor > "$a/doctor.out" || acc_fail "doctor exited $? after 1 h of collect"
 
 # The event to look up: the first one that both sockets of the oracle got within 2 s, from minute 10 on, valid, not
@@ -164,13 +144,13 @@ echo "$ACC_NAME: a person who is not root has an archive that works after 1 h"
 # 3. The images beside BigBrotr and the engines, on arm64.
 [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
   || acc_fail "no arm64 emulation on this host (docker run --privileged --rm tonistiigi/binfmt --install arm64)"
-images=$(sed -n 's/^ *image: *\([^ #]*\).*/\1/p' "$CANDIDATE/compose.yaml" | sort -u)
-[ -n "$images" ] || acc_fail "the compose.yaml of the build names no image"
+images=$(sed -n 's/^ *image: *\([^ #]*\).*/\1/p' crates/bigbrotr/src/install/compose.yaml | grep -v @image@ | sort -u)
+[ -n "$images" ] || acc_fail "the template of compose.yaml names no image"
 for img in $images; do
   docker pull -q --platform linux/arm64 "$img" > /dev/null 2>&1 || acc_fail "$img has no form for arm64"
   [ "$(docker image inspect --platform linux/arm64 --format '{{.Os}}/{{.Architecture}}' "$img" 2> /dev/null)" = linux/arm64 ] \
     || acc_fail "the pull of $img gave no linux/arm64"
-  case $img in "$IMAGE"|clickhouse/*|postgres:*) continue ;; esac   # the hosted job starts these on arm64
+  case $img in clickhouse/*|postgres:*) continue ;; esac   # the hosted job starts these on arm64
   n="$arm-$(echo "$img" | cksum | cut -d' ' -f1)"
   docker run -d --platform linux/arm64 --name "$n" "$img" > /dev/null || acc_fail "$img does not start on arm64"
   sleep 15

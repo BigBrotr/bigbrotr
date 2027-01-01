@@ -156,7 +156,7 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
-    /// `BIGBROTR_BACKUP_URL` names no target.
+    /// The settings name no target.
     NoBackupTarget,
     /// Nothing was saved: a target or its keys that cannot be read, or settings that are not there. `fix` is the way on.
     BackupRefused { reason: String, fix: String },
@@ -279,7 +279,7 @@ impl fmt::Display for Error {
             Error::Changed { engine, file } => write!(
                 f,
                 "migrations/{engine}/{file}: another build made this database, and no build before the release 1.0.0 keeps \
-                 data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
+                 data: stop the installation, delete the data folder (./data by default) and start again"
             ),
             Error::Newer {
                 engine,
@@ -325,7 +325,7 @@ impl fmt::Display for Error {
             }
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::NoBackupTarget => f.write_str(
-                "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
+                "no backup target is set: to in [backup] of bigbrotr.toml is empty",
             ),
             Error::BackupRefused { reason, .. } | Error::RestoreRefused { reason, .. } => {
                 write!(f, "{reason}; nothing was written")

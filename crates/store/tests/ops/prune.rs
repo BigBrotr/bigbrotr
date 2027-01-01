@@ -394,14 +394,10 @@ async fn refuses_while_since_asks() {
         panic!("not a refusal")
     };
     assert!(
-        reason.contains("since = \"all\" asks history for months before 2025-01"),
+        reason.contains("events = \"all\" in [keep] asks history for months before 2025-01"),
         "{reason}"
     );
-    // The example of docs/spec/cli.md#prune, word for word.
-    assert_eq!(
-        fix,
-        "since = \"2025-01-01\"\nthen: bigbrotr config env && docker compose up -d"
-    );
+    assert_eq!(fix, "events = \"2025-01-01\"\nthen: bigbrotr apply");
 
     let cmd = OpsCmd::Prune(Args {
         before: Some(month(M)),
@@ -4208,12 +4204,9 @@ async fn refusals_exit_2() {
     .unwrap_err() else {
         panic!("not a refusal")
     };
-    assert!(reason.contains("still stores kind 4 as full"), "{reason}");
-    // The steps of docs/spec/config.md#reload for `[collect.kinds]`.
-    assert_eq!(
-        fix,
-        "\"4\" = \"lean\"\nthen: bigbrotr config env && docker compose up -d"
-    );
+    assert!(reason.contains("still stores kind 4 whole"), "{reason}");
+    // The steps of a change of `kinds` in `[keep]`.
+    assert_eq!(fix, "\"4\" = \"without text\"\nthen: bigbrotr apply");
     let e = command(db.store(), &["--kinds", "4", "--confirm=4"])
         .await
         .unwrap_err();

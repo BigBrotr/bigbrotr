@@ -1,15 +1,15 @@
-# The one image of every role and the CLI (docs/spec/deploy.md#services, #platforms): a static musl binary on an
-# empty base, and the same binary alone for the release tarball (docs/spec/deploy.md#static-binary).
+# The one image of every service and of the command line: a static musl binary on an empty base, and the same binary alone
+# for the release tarball.
 #   docker build -t bigbrotr .                                          the image
 #   docker build --target binary --output type=local,dest=out .         out/bigbrotr, the bytes of the image's binary
-# Its version names the build (docs/spec/collect.md#user-agent), by an argument of each of the two commands:
+# Its version names the build, by an argument of each of the two commands:
 #   --build-arg BIGBROTR_BUILD_COMMIT=$(git rev-parse HEAD)             0.1.0+<7 digits of the commit>
 #   none                                                                0.1.0+0000000, the null id of git
 #   --build-arg BIGBROTR_RELEASE=yes                                    0.1.0; only the release workflow
-# The build stage: the toolchain of rust-toolchain.toml (deploy::image_toolchain_is_pinned holds the two equal),
+# The build stage: the toolchain of rust-toolchain.toml (a test of `install` holds the two equal),
 # pinned by digest, with musl-dev and gcc in it (the C parts of ring and secp256k1-sys), so no package is fetched;
-# the versions of Cargo.lock (--locked). No test feature: the release dial guard (docs/spec/collect.md#dial-guard).
-# It builds for the machine that it runs on, x86_64 or aarch64 (docs/spec/deploy.md#platforms): the base has both, and
+# the versions of Cargo.lock (--locked). No test feature: the release dial guard.
+# It builds for the machine that it runs on, x86_64 or aarch64: the base has both, and
 # musl is the default of its toolchain on each. An image of the other machine is built on that machine, not here.
 # The trust roots of wss are compiled in (webpki-roots), so the image needs no certificate store, and no shell or
 # libc: the binary is all it holds.
@@ -29,7 +29,7 @@ COPY config config
 # The default of the commit marks a build that names none, so no image passes for a release by mistake.
 ARG BIGBROTR_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG BIGBROTR_RELEASE=no
-# Cargo features, for the test build of a push run of dev alone (docs/spec/code.md#artefacts): empty in a release.
+# Cargo features, for the test build of a push run of dev alone: empty in a release.
 ARG FEATURES=
 # The cargo profile: "train" in the run of a merge train alone (Cargo.toml).
 ARG PROFILE=release
@@ -45,7 +45,6 @@ COPY --from=build /bigbrotr /bigbrotr
 FROM scratch
 COPY --from=build /bigbrotr /usr/local/bin/bigbrotr
 ENV PATH=/usr/local/bin
-# Not root: no user database in the image, so a number (docs/spec/security.md#containers). The release Compose
-# runs every role as the operator's uid in its place (docs/spec/deploy.md#hardening).
+# Not root: no user database in the image, so a number. compose.yaml names the user of the installation in its place.
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/bigbrotr"]

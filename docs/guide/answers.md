@@ -6,7 +6,7 @@ What to ask an installation that has just started. Each command reads and change
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr open
+./bigbrotr login-link
 ```
 
 It prints the link that opens the pages on this host, and the `ssh` line for a browser on another machine. The link holds a

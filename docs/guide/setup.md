@@ -15,7 +15,7 @@ and tell you when something is wrong; the ranking is a thing to look at.
 The services run as the user 65532, and cannot read a file or a folder of root. So, on this page and on the others:
 
 - In a line with `sudo install`, write `65532` in the place of `$(id -u)` and of `$(id -g)`.
-- After you write a file into `secrets/`, type `chown 65532:65532 secrets/*`.
+- After you write a file into `secrets/` or `bigbrotr.toml`, type `chown 65532:65532 bigbrotr.toml secrets/*`.
 
 A `docker run` line stays as it is.
 
@@ -25,32 +25,30 @@ A backup holds what no relay gives back: when each event was first seen and wher
 goes to a folder on **another disk**, or to an object store.
 
 **A folder on another disk.** The disk has a Linux file system (ext4, xfs) and is mounted, here at `/mnt/usb`; `df -h` shows
-it. Make the folder once, write it into `.env`, and apply it:
+it. Make the folder once, name it in `bigbrotr.toml` under `[backup]`, and apply it:
 
 <!-- test: run:install -->
 ```sh
 sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/usb/bigbrotr-backups
-sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file:///mnt/usb/bigbrotr-backups|' .env
-./bigbrotr config env
-docker compose up -d
+sed -i 's|^# to = ""|to = "file:///mnt/usb/bigbrotr-backups"|' bigbrotr.toml
+./bigbrotr apply
 ./bigbrotr backup now
 ```
 
-`config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the
-block has done that. The last command makes the first backup, which is as large as the data; without it the next night does.
+The last command makes the first backup, which is as large as the data; without it the next night does.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
-**An object store** (S3 of Amazon, Backblaze, Hetzner, SeaweedFS and others). The line of `.env` names the bucket, and the
+**An object store** (S3 of Amazon, Backblaze, Hetzner, SeaweedFS and others). The setting names the bucket, and the
 endpoint when it is not Amazon:
 
-```text
-BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&region=eu-central-1
+```toml
+to = "s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&region=eu-central-1"
 ```
 
 Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`:
 `umask 077`, then `cat > secrets/backup_credentials`, paste the line, press Enter, then Ctrl-D. A secret file that others
-can read is refused. Go on with `config env` as above. Give this key access to the backup bucket only.
+can read is refused. Go on with `./bigbrotr apply`. Give this key access to the backup bucket only.
 
 More than one installation can share a target: each has a folder of its own there.
 
@@ -86,7 +84,7 @@ installation, the alert with its value, the first command to type, and the page 
 shows the whole document.
 
 The form for ntfy was tried on 2026-12-23 with a server of ntfy 2.39. The others are those of the documentation of each
-service: `notify test` below shows at once whether yours works.
+service: `./bigbrotr notify` below shows at once whether yours works.
 
 ## Know that the host is down { #heartbeat }
 
@@ -105,16 +103,15 @@ cat > secrets/heartbeat_url
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr config env && docker compose up -d
-./bigbrotr notify test
+./bigbrotr apply
+./bigbrotr notify
 ```
 
-It sends one test message and one call now, and prints the answer of each address. A wrong URL shows here, not on the day
+`notify` sends one test message and one call now, and prints the answer of each address. A wrong URL shows here, not on the day
 of the first alert. No command prints a URL again.
 
-To correct a URL, write its file again. BigBrotr reads it only at its start, and `notify test` reads the new file at once,
-so a good test is not enough: after it, `docker compose up -d --force-recreate maintain`. The same holds for new
-`secrets/backup_credentials`.
+To correct a URL, write its file again, then type the same two lines. The same holds for a new `secrets/backup_credentials`, with
+`./bigbrotr apply` alone.
 
 ## A ranking of the authors { #rank }
 
@@ -126,7 +123,7 @@ write the keys:
 seeds = ["npub1…"]
 ```
 
-The ranking takes an eighth of `memory`, beside what the services need: raise `memory` by 1 GB too.
+The ranking takes an eighth of the memory of BigBrotr; `./bigbrotr settings` shows it.
 
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
 UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
@@ -145,36 +142,28 @@ this ranking. The first 20 keys in SQL:
 and nobody has to change them. After a leak of the folder, make new ones, and also a new key for the backup target and
 new URLs for the messages, at their services.
 
-**All but the first user of PostgreSQL.** Delete the files, and `init --secrets` writes new ones. The tokens that you
-made for others end with them:
+**All but the first user of PostgreSQL.** Delete the files, and `apply` makes new ones. The tokens that you made for others end
+with them:
 
 <!-- test: run:install -->
 ```sh
 rm secrets/ch_* secrets/pg_reader secrets/serve_*
-./bigbrotr init --secrets
-./bigbrotr config env
-docker compose down
-docker compose up -d
+./bigbrotr apply
 ```
 
-A role reads its secrets at its start, and the start gives the user `reader` of PostgreSQL its new password, so the
-block stops everything. To end only the open sessions of the pages: delete `secrets/serve_cookie_key`, then
-`./bigbrotr config env`, which writes a new one, and `docker compose restart serve`.
+It starts again what reads them. To end only the open sessions of the pages, delete `secrets/serve_cookie_key` alone.
 
-**The first user of PostgreSQL**, `bigbrotr`. Its password also lives in the database, so a new file alone changes
-nothing, and no role can log in until the database has the new one:
+**The first user of PostgreSQL**, `bigbrotr`. Its password also lives in the database, so `apply` makes no new one by itself.
+Write it, give it to the database, then start again what reads it:
 
 <!-- test: run:install -->
 ```sh
-rm secrets/pg_bigbrotr
-./bigbrotr init --secrets
-docker compose up -d --wait --force-recreate postgres
+(umask 077 && openssl rand -hex 32 > secrets/pg_bigbrotr)
 docker compose exec -T postgres psql -U bigbrotr -d bigbrotr -v ON_ERROR_STOP=1 <<'EOF'
 \set pw `cat /run/secrets/pg_bigbrotr`
 ALTER ROLE bigbrotr PASSWORD :'pw';
 EOF
-docker compose down
-docker compose up -d
+./bigbrotr apply
 ```
 
 `./bigbrotr status` then has every role `running` again.

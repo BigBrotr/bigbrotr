@@ -1,47 +1,10 @@
-//! `[serve]` of `bigbrotr.toml` as typed values (docs/spec/config.md#serve): who may read, from which origins, through
-//! which proxies, on which surfaces. The configuration of the binary gives them; this crate reads no TOML.
+//! The values of `[serve]` in `bigbrotr.toml`: who may read, from which pages, through which proxies, by which doors. The
+//! binary reads the file; this crate has the types.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use bigbrotr_core::url::RelayUrl;
-
-/// The keys of `[serve]`, each with its value or its default.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Settings {
-    pub access: Access,
-    /// The origins whose pages may send a token or a cookie, each once.
-    pub allowed_origins: Vec<Origin>,
-    /// The proxies whose forwarded headers count, besides the `edge` subnet (docs/spec/security.md#public-mode).
-    pub trusted_proxies: Vec<Block>,
-    /// Never empty; in the order of `Surface::ALL`, each once.
-    pub surfaces: Vec<Surface>,
-    /// Where clients reach the archive relay.
-    pub url: Option<RelayUrl>,
-}
-
-impl Settings {
-    /// Where clients read the archive relay of this installation; `None` when serve does not open it, or no line says so.
-    pub fn relay(&self) -> Option<&RelayUrl> {
-        let is_open = self.surfaces.contains(&Surface::Relay);
-        self.url.as_ref().filter(|_| is_open)
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Settings {
-        Settings {
-            access: Access::Private,
-            allowed_origins: Vec::new(),
-            trusted_proxies: Vec::new(),
-            surfaces: Surface::ALL.to_vec(),
-            url: None,
-        }
-    }
-}
-
-// docs/spec/config.md#access-modes.
 /// Who may read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -179,6 +142,12 @@ pub enum NotABlock {
 }
 
 impl Block {
+    /// The network between serve and the proxy of the installation, when `[machine] edge_subnet` names no other.
+    pub const EDGE: Block = Block {
+        address: IpAddr::V4(Ipv4Addr::new(172, 31, 255, 0)),
+        prefix: 28,
+    };
+
     /// The bits of an address of the family of this block.
     fn bits(address: IpAddr) -> (u128, u8) {
         match address {

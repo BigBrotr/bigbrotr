@@ -3,7 +3,7 @@
 //! one validation of the census (`bigbrotr_census::validate::attempt`: the shared budget, then steps 1 to 3), and
 //! its result is written as the census writes it (`Coordination::relay_added`). The census makes every later attempt.
 //!
-//! Pace: a list of more than one URL opens its connections one every census gap of `[resources]
+//! Pace: a list of more than one URL opens its connections one every census gap of `[machine]
 //! new_connections_per_second` (`Net::new` paces the one table of the process, docs/spec/census.md#pace, rule 6), so
 //! a list of thousands of URLs never opens them at once beside collect and the census; one URL waits for no turn. The
 //! URLs of one host go one after the other, `CLI_GAP` apart, at most `PARALLEL` hosts at once, as in a pass of the
@@ -37,12 +37,12 @@ use tokio::task::JoinSet;
 
 use super::normalize::rejection;
 use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
-use crate::config::Relays;
 use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
 use crate::login::User;
 use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
+use crate::settings::value::Relays;
 
 /// `bigbrotr.relay.add/1`: the result of each URL, the counts, and the lines to add to a `[collect] relays` list.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -135,10 +135,10 @@ pub(crate) struct Listed {
     pub(crate) add: Vec<String>,
 }
 
-/// The command: exit 0, or 3 when at least one URL was rejected; 2 with a file of `-c` that `config check` refuses or
-/// a file of URLs that cannot be read, before any write or dial (docs/spec/cli.md#exit-codes).
+/// The command: exit 0, or 3 when at least one URL was rejected; 2 with an error in the settings or a
+/// file of URLs that cannot be read, before any write or dial.
 pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
-    let (config, derived) = match super::file(global, out, "relay add") {
+    let (config, _) = match super::file(global, out, "relay add") {
         Ok(file) => file,
         Err(code) => return code,
     };
@@ -177,15 +177,15 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         let kept = coordination.path(clock::now_ms()).await;
         let pace = kept
             .map_err(|e| Failure::store(&e))?
-            .pace(derived.new_connections_per_second);
+            .pace(config.machine.new_connections_per_second.0);
         let net = net(
             config.guard(engines, tor),
             resolver,
             clock,
             coordination,
-            (inputs.len(), census_gap(pace), derived.collects),
+            (inputs.len(), census_gap(pace), config.collects()),
         )
-        .with_own_hosts(config.own_hosts.clone());
+        .with_own_hosts(config.machine.own_hosts.clone());
         let writes = connect(pg).await?;
         run(&inputs, Arc::new(net), Arc::new(writes), Arc::new(Wall))
             .await
@@ -195,7 +195,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
         Ok(items) => items,
         Err(failure) => return failure.print(out),
     };
-    let doc = document(items, &config.relays, &global.config);
+    let doc = document(items, &config.collect.relays, &global.own());
     match out.document(&doc, |style| text(&doc, style)) {
         0 if !doc.ok => 3,
         code => code,

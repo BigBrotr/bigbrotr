@@ -6,19 +6,19 @@ what they ask for, and it can [publish that](census.md#publish) for clients that
 
 ## Start
 
-An empty folder, and one word more than in [Install](install.md): `--store nothing`.
+An empty folder, and one setting more than in [Install](install.md):
 
 <!-- test: run:monitor -->
 ```sh
 mkdir bigbrotr && cd bigbrotr && \
 docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --store nothing
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --set 'keep.kinds={ encrypted = "not kept", others = "not kept" }'
 docker compose up -d
 ```
 
 The role `collect` does not run, so it has no container. The role `census` checks every relay that it knows, and finds new ones as
-in every installation: [How relays are found and checked](census.md). To check a few relays only, name them:
-`init --yes --store nothing --relay wss://relay.example.com --relay wss://relay.example.org`.
+in every installation: [How relays are found and checked](census.md). To check a few relays only, name
+each with `--relay`, as `--relay wss://relay.example.com`.
 
 ## Look
 
@@ -37,16 +37,5 @@ no zero.
 
 ## Store events later
 
-Change two lines of `bigbrotr.toml`, the level of the kinds and that of the encrypted ones. They are there already, with
-`"skip"`:
-
-```toml
-[collect]
-default = "full"
-
-[collect.kinds]
-encrypted = "lean"
-```
-
-`./bigbrotr config check` says what it costs in memory, disk and traffic before anything happens. Then
-`./bigbrotr config env && docker compose up -d` starts the collector. The relays and their checks stay.
+Put a `#` in front of the line `kinds` under `[keep]` in `bigbrotr.toml`, so that it has its default again. `./bigbrotr settings`
+says what it takes in memory, disk and traffic before anything happens. Then `./bigbrotr apply` starts the collector.starts the collector. The relays and their checks stay.

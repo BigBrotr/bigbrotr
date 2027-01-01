@@ -75,7 +75,7 @@ pub struct MigrateDoc {
     pub views: FileState,
     // docs/spec/data.md#access-file.
     /// The users, rights and limits with which ClickHouse started. `pending`, only with `--dry-run`: they are of another
-    /// build, and it starts again with those of this one before `migrate` runs. `null`: a ClickHouse that no `config env` configured.
+    /// build, and it starts again with those of this one before `migrate` runs. `null`: a ClickHouse that no `apply` configured.
     pub access: Option<FileState>,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,

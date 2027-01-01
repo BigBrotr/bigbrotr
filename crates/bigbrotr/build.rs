@@ -1,5 +1,5 @@
 //! Copies the seed list of the build, `config/seeds.txt`, into the binary's sources: the list ships inside the one
-//! static binary, so `config check` and `init` read it in any folder (docs/spec/census.md#seeds). A build without the
+//! static binary, so `settings` and `init` read it in any folder (docs/spec/census.md#seeds). A build without the
 //! file ships an empty list; a file that cannot be read ends the build.
 
 use std::path::PathBuf;

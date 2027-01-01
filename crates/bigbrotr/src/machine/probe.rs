@@ -1,5 +1,5 @@
-//! The probe of the host (docs/spec/deploy.md#host-probe): the synced writes a second of the disk of the data folder
-//! and the signature checks a second of a core. `init` runs it before its questions, `doctor --probe` after its checks.
+//! The probe of the host: the synced writes a second of the disk of the data folder
+//! and the signature checks a second of a core. `doctor --probe` runs it after its checks.
 //! The same numbers are judged in one place, `Measured::judge`, against the need of the configured relays.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -18,10 +18,11 @@ use bigbrotr_store::ops::doctor::{
 };
 
 use super::{Memory, Mount, whole_disk};
-use crate::config::{Config, Cpus, Derived, size};
-use crate::deploy::env::{nearest, seen};
 use crate::host::{Signals, Stopped};
+use crate::install::host::{nearest, seen};
 use crate::render::form::{gb1, ratio, thousands};
+use crate::settings::fit::{self, Cpus, Fit};
+use crate::settings::{Settings, size};
 
 /// The one file of a probe, in the data folder. A probe that was killed leaves it to the next one.
 const FILE: &str = ".bigbrotr-probe";
@@ -55,7 +56,7 @@ pub(crate) const RUNS: &str = "measuring the disk and the processor, 2 to 10 sec
 
 /// What a probe measured, before the relays are known.
 pub(crate) struct Measured {
-    /// The data folder, as `.env` names it.
+    /// The data folder, as the settings name it.
     folder: String,
     disk: Result<Disk, Unmeasured>,
     /// Of one core.
@@ -68,10 +69,9 @@ pub(crate) struct Need {
     signatures_per_s: u64,
     /// The part of the processor that collect may use, in hundredths of a core.
     collect: u64,
-    /// `memory` of the file, the computed need, and the need with the text index.
+    /// What the installation has, and what the relays need.
     memory: u64,
-    computed: u64,
-    with_index: u64,
+    needed: u64,
 }
 
 /// The writes and the time after which a probe ends.
@@ -107,10 +107,8 @@ pub(crate) struct Short {
     key: &'static str,
     /// What is there and what is needed, then what it means; whole sentences.
     says: String,
-    /// The ways forward of an installation.
+    /// The ways forward.
     fix: Vec<String>,
-    /// The way forward of `init`, before anything is written; a whole sentence.
-    before: String,
 }
 
 impl Short {
@@ -122,22 +120,16 @@ impl Short {
             fix: self.fix,
         }
     }
-
-    /// The warning of `init`.
-    pub(crate) fn sentence(&self) -> String {
-        format!("{} {}", self.says, self.before)
-    }
 }
 
 impl Need {
     /// On a machine of `cores` cores.
-    pub(crate) fn of(config: &Config, derived: &Derived, cores: u64) -> Need {
+    pub(crate) fn of(settings: &Settings, fit: &Fit, cores: u64) -> Need {
         Need {
-            signatures_per_s: derived.new_events_per_s(),
-            collect: Cpus::of(config.cores.of(cores)).collect,
-            memory: derived.memory,
-            computed: derived.need,
-            with_index: derived.memory_need(),
+            signatures_per_s: fit.new_events_per_s(settings.collects()),
+            collect: Cpus::of(fit::cores(settings, cores)).collect,
+            memory: fit.memory,
+            needed: fit.need(),
         }
     }
 
@@ -181,10 +173,6 @@ impl Measured {
                     key: "probe.disk",
                     says: says + ".",
                     fix: vec![why.fix(folder)],
-                    before: match why {
-                        Unmeasured::NotHere => format!("After the start: {}.", why.fix(folder)),
-                        _ => "After the start: ./bigbrotr doctor --probe.".to_owned(),
-                    },
                 });
                 None
             }
@@ -198,7 +186,7 @@ impl Measured {
         let memory = self.memory.map(|m| MemoryRoom {
             total_bytes: m.total,
             available_bytes: m.available,
-            needed_bytes: need.map(|n| n.with_index),
+            needed_bytes: need.map(|n| n.needed),
         });
         if memory.is_none() {
             not_measured.push("the memory: /proc/meminfo cannot be read".to_owned());
@@ -213,14 +201,7 @@ impl Measured {
         (probe, short)
     }
 
-    /// The disk is as slow as an HDD, and no other program is the cause.
-    pub(crate) fn is_on_a_slow_disk(&self) -> bool {
-        self.disk
-            .as_ref()
-            .is_ok_and(|disk| disk.speed().state == DiskState::TooSlow)
-    }
-
-    /// The memory of this machine against the relays of its file. `init` compares its answers itself, one by one.
+    /// The memory of this machine against what its relays need.
     pub(crate) fn memory_short(&self, need: &Need) -> Option<Short> {
         let total = self.memory?.total;
         let (says, fix) = if need.memory > total {
@@ -232,25 +213,15 @@ impl Measured {
                 ),
                 "a smaller memory in bigbrotr.toml, or a machine with more",
             )
-        } else if need.computed > need.memory {
+        } else if need.needed > need.memory {
             (
                 format!(
-                    "the configured relays need {} GB and memory = \"{}\": the relays beyond the live sockets get one \
-                     revisit a day.",
-                    gb1(need.computed),
-                    size::text(need.memory)
+                    "these relays need {} GB, and the installation has {} GB: some of them are asked once a day, not \
+                     live.",
+                    gb1(need.needed),
+                    gb1(need.memory)
                 ),
-                "bigbrotr config check: names the longest list that this memory carries",
-            )
-        } else if need.with_index > need.memory {
-            (
-                format!(
-                    "the configured relays need {} GB with the text index and memory = \"{}\": the text index can \
-                     stop by itself; collection goes on.",
-                    gb1(need.with_index),
-                    size::text(need.memory)
-                ),
-                "a larger memory in bigbrotr.toml, or enabled = false in its [search]",
+                "a larger memory in [machine] of bigbrotr.toml, then: bigbrotr apply",
             )
         } else {
             return None;
@@ -259,7 +230,6 @@ impl Measured {
             key: "probe.memory",
             says,
             fix: vec![fix.to_owned()],
-            before: String::new(),
         })
     }
 }
@@ -272,7 +242,7 @@ fn slow_disk(folder: &str, disk: &DiskSpeed) -> Option<Short> {
         n => format!("{n} synced writes"),
     };
     let needed = disk.needed_per_s;
-    let (says, fix, before) = match disk.state {
+    let (says, fix) = match disk.state {
         DiskState::Ok => return None,
         DiskState::Busy => {
             let others = match disk.others_per_s.filter(|n| *n >= NEEDED) {
@@ -293,7 +263,6 @@ fn slow_disk(folder: &str, disk: &DiskSpeed) -> Option<Short> {
                 "bigbrotr doctor --probe: measure again when the other programs are quiet, the engines of BigBrotr \
                  among them"
                     .to_owned(),
-                "To measure again: ./bigbrotr doctor --probe.",
             )
         }
         DiskState::TooSlow => (
@@ -305,14 +274,12 @@ fn slow_disk(folder: &str, disk: &DiskSpeed) -> Option<Short> {
                 "move the data folder to an SSD: {}",
                 crate::site::here("disk#move")
             ),
-            "On an SSD elsewhere: --data <dir>.",
         ),
     };
     Some(Short {
         key: "probe.disk",
         says,
         fix: vec![fix],
-        before: before.to_owned(),
     })
 }
 
@@ -331,8 +298,7 @@ fn slow_processor(per_core: u64, need: &Need) -> Option<Short> {
             ratio(need.collect, 100),
             thousands(need.signatures_per_s)
         ),
-        fix: vec!["more cores, or a lower bandwidth in [resources] of bigbrotr.toml".to_owned()],
-        before: "More cores, or a lower bandwidth in [resources].".to_owned(),
+        fix: vec!["more cores, or a lower bandwidth in [machine] of bigbrotr.toml".to_owned()],
     })
 }
 
@@ -358,7 +324,7 @@ impl Unmeasured {
                 format!("docker compose run --rm -v {mount} cli doctor --probe")
             }
             Unmeasured::NotHere | Unmeasured::DeadLink => {
-                "name the folder itself in BIGBROTR_DATA of .env, then: bigbrotr config env".to_owned()
+                "name the folder itself: data = \"/…\" in [machine] of bigbrotr.toml, then: bigbrotr apply".to_owned()
             }
             Unmeasured::Taken => {
                 "bigbrotr doctor --probe: again when the other probe has ended, in 10 s at most".to_owned()

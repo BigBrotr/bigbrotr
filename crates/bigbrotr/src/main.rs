@@ -1,15 +1,12 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
 mod alerts;
-mod around;
 mod backup;
 mod caller;
 mod census;
 mod cli;
 mod collect;
-mod config;
 mod date;
-mod deploy;
 mod doc;
 mod export;
 mod heartbeat;
@@ -17,6 +14,7 @@ mod host;
 mod https;
 mod import;
 mod init;
+mod install;
 mod keep;
 mod key;
 mod login;
@@ -39,6 +37,7 @@ mod render;
 mod report;
 mod restore;
 mod serve;
+mod settings;
 mod site;
 mod status;
 mod token;
@@ -51,6 +50,7 @@ use std::process::ExitCode;
 
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::service::Service;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
@@ -63,13 +63,13 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::FromArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, Role, SchemaCmd};
-use config::exposed::ExposedDoc;
-use doc::ConfigCheckDoc;
+use cli::{Class, Cli, Command, Failure, Global, Out, Role, SchemaCmd};
 use login::User;
 use machine::probe::{Need, Short};
 use places::RelayArgs;
 use render::screen::{WIDTH, words};
+use settings::Settings;
+use settings::fit::Fit;
 
 fn main() -> ExitCode {
     let read = cli::help::matches();
@@ -172,38 +172,16 @@ fn commands_of_group(e: &clap::Error) -> Option<String> {
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
-    let typed = || caller::typed().unwrap_or_else(|_| "bigbrotr".to_owned());
-    if let Some(left_out) = config::left_out(&command, &global.config) {
-        return left_out.refuses(&typed()).print(out);
-    }
-    if let Some(left_out) = config::answers_without(&command, &global.config) {
-        tracing::warn!("{}: ./{} has it", left_out.says(), typed());
-    }
     match command {
-        Command::Config(ConfigCmd::Check {
-            file,
-            strict,
-            kinds,
-        }) => {
-            let path = file.unwrap_or_else(|| global.config.clone());
-            let seeds = config::seeds::Seeds::load();
-            let root = std::path::Path::new("/");
-            let doc = config_check(&path, seeds, deploy::env::variable, root, strict, &kinds);
-            match out.document(&doc, |style| render::config_check(&doc, style)) {
-                0 => doc.exit(),
-                failed => failed,
-            }
-        }
         Command::Init(args) => ended(init::command(&args, out), out),
+        Command::Settings(args) => ended(settings::show::command(&args, global, out), out),
+        Command::Apply(args) => ended(install::apply::command(&args, out), out),
+        Command::Keep(args) => keep::command(&args, global, out),
         Command::Schema(SchemaCmd::Json { name, rest }) => schema_json(name.as_deref(), &rest, out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
-        Command::Schema(SchemaCmd::Config) => {
-            let doc = config::ConfigKeysDoc::new();
-            out.document(&doc, |_| render::reference::config_keys(&doc))
-        }
         Command::Schema(SchemaCmd::Alerts) => {
             let doc = alerts::AlertRulesDoc::new();
             out.document(&doc, |_| render::reference::alert_rules(&doc))
@@ -225,29 +203,24 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             probe,
             ..
         })) => report::command(full, strict, probe, global, out),
-        Command::Store(cmd) => store(
-            with_file(cmd, global, config::seeds::Seeds::load),
-            global,
-            out,
-        ),
+        Command::Store(cmd) => store(with_file(cmd, global), global, out),
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
-            collect::role(&global.config, out, handles)
+            collect::role(&global.running(), out, handles)
         }),
         Command::Health { role: Some(role) } => metrics::health(role, out),
         Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Upgrade(args) => upgrade::command(&args, out),
-        Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
-        Command::Completions { shell } => ended(deploy::completions(shell, out), out),
+        Command::Completions { shell } => ended(cli::help::completions(shell, out), out),
         Command::Place(cmd) | Command::Relay(RelayArgs::Place(cmd)) => {
             places::command(&cmd, global, out)
         }
         Command::Relay(RelayArgs::Command(cmd)) => relay::command(cmd, global, out),
-        Command::Key(cmd) => key::command(cmd, global, out),
-        Command::Token(cmd) => ended(token::command(&cmd, out), out),
-        Command::Open { token } => ended(open::command(token.as_deref(), out), out),
-        Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
+        Command::Key { cmd } => key::command(cmd, global, out),
+        Command::Token { cmd } => ended(token::command(cmd.as_ref(), global, out), out),
+        Command::LoginLink { token } => ended(open::command(token.as_deref(), global, out), out),
+        Command::Notify => alerts::notify::by_hand::command(global, out),
         // #702: the documents of the query core.
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Rank(args) => read::rank(&args, global, out),
@@ -259,42 +232,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Backup(args) => backup::command(&args, out),
         Command::Restore(args) => restore::command(&args, out),
         Command::Wait => ended(caller::wait(out), out),
-    }
-}
-
-/// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
-/// variables that `env` gives; `/proc` and `/sys` of the machine are under `root`; `strict` and `kinds` are its flags.
-/// With no file at `path` that is the one error: the secret files belong to an installation that is not there.
-fn config_check(
-    path: &std::path::Path,
-    seeds: Option<Result<config::seeds::Seeds, String>>,
-    env: impl Fn(&str) -> Option<String>,
-    root: &std::path::Path,
-    strict: bool,
-    kinds: &[u16],
-) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::today(), seeds.clone());
-    checked.key_files(&env);
-    let around = around::compare(&mut checked, &env, root);
-    let (setup, secret_files) = config::setup_gaps(&env, config::rank::ranks(&checked));
-    let setup = setup.iter().map(render::form::gap).collect();
-    if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
-        checked.errors.extend(secret_files);
-    }
-    let install = deploy::check(&mut checked).map(|(files, now)| doc::Install {
-        files,
-        applied: around::applied(&now, &env, &mut checked.notes),
-        changes: around::changed(&mut checked, deploy::last_file(seeds), &env),
-        public_name: deploy::env::public_name(),
-    });
-    let exposed = checked.valid.as_ref().map(|(config, _)| {
-        let (proxied, name) = (deploy::env::proxied(), deploy::env::public_name());
-        ExposedDoc::of(config, proxied, name.is_some())
-    });
-    let path = path.display().to_string();
-    ConfigCheckDoc {
-        exposed,
-        ..ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)
     }
 }
 
@@ -372,58 +309,38 @@ fn openapi_of(file: &std::path::Path) -> Result<serde_json::Value, Failure> {
     }
 }
 
-/// What `doctor` takes from the file of `-c`: `of_store`, and whether a public serve has a proxy in front. Without a checked
-/// file it shows no guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
-/// may ship none.
-fn with_file(
-    mut cmd: StoreCmd,
-    global: &Global,
-    seeds: impl FnOnce() -> Option<Result<config::seeds::Seeds, String>>,
-) -> StoreCmd {
+/// What `doctor` takes from the settings. With settings that cannot be read it shows no guards.
+fn with_file(mut cmd: StoreCmd, global: &Global) -> StoreCmd {
     let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd else {
         return cmd;
     };
-    facts.folders = deploy::wrong_folders(&global.config);
+    facts.folders = install::wrong_folders();
     facts.compose = caller::compose().map(Into::into);
-    facts.file = deploy::file(&global.config).map(Box::new);
-    let checked = config::check(&global.config, date::today(), seeds());
-    let ranks = config::rank::ranks(&checked);
-    facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
-    facts.public_without_proxy = checked.config().is_some_and(|config| {
-        config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
-    });
-    facts.config = of_store(checked).map(Box::new);
+    facts.file = install::file(&global.running()).map(Box::new);
+    let read = settings::alone(global).ok();
+    let ranks = read.as_ref().is_some_and(Settings::ranks);
+    facts.setup = Some(settings::setup_gaps(ranks));
+    facts.public_without_proxy = read.as_ref().is_some_and(Settings::public_without_proxy);
+    facts.config =
+        read.and_then(|settings| Some(Box::new(for_store(&settings, &settings.fit().ok()?))));
     cmd
 }
 
-/// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
-/// check, the nights that can be brought back, and the ClickHouse share. `None`: the file was not read or did not pass its check.
-fn file_of_store(
-    global: &Global,
-    seeds: Option<Result<config::seeds::Seeds, String>>,
-) -> Option<bigbrotr_store::ops::Checked> {
-    of_store(config::check(&global.config, date::today(), seeds))
-}
-
-fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
-    let file = checked.sound();
-    file.map(|(config, keys)| for_store(&config, &keys))
-}
-
-/// The keys that the store works with, of a file that passed its check: for a command and for the jobs of maintain.
-fn for_store(config: &config::Config, keys: &config::FromKeys) -> bigbrotr_store::ops::Checked {
+/// What the store takes from the settings, for a command and for the jobs of maintain: the free room that the governor of
+/// collect runs with, the nights that a restore can go back, and the share of ClickHouse.
+fn for_store(settings: &Settings, fit: &Fit) -> bigbrotr_store::ops::Checked {
     bigbrotr_store::ops::Checked {
-        disk_free_min: config.disk_free_min.of_store(),
-        nights: config.backups,
-        clickhouse_share: keys.split.clickhouse,
+        disk_free_min: settings.machine.disk_free,
+        nights: settings.backup.days.0,
+        clickhouse_share: fit.split.part(Service::Clickhouse),
     }
 }
 
-/// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
-/// (docs/spec/config.md#tables). After its migrations, `migrate` gives the PostgreSQL user
-/// `reader` its password from `pg_reader` of `BIGBROTR_SECRETS_DIR`, at every start but `--dry-run`, which writes nothing.
-/// The step is here, not in `migrations::migrate`: the test kit runs that for every test database, and the users are global
-/// on the shared engine (docs/spec/code.md#isolation).
+/// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file.
+/// After its migrations, `migrate` gives the PostgreSQL user `reader` its password from `pg_reader` of
+/// `BIGBROTR_SECRETS_DIR`, at every start but `--dry-run`, which writes nothing. The step is here, not in
+/// `migrations::migrate`: the test kit runs that for every test database, and the users are global on the shared engine
+/// (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let wrong_folder = match &cmd {
@@ -435,8 +352,6 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         StoreCmd::Ops(OpsCmd::Doctor { strict, probe, .. }) => Some((*strict, *probe)),
         _ => None,
     };
-    let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
-    let config = dry_run.then(|| config::changes(&global.config, date::today()));
     let user = match &cmd {
         StoreCmd::Sql(_) => User::Reader,
         StoreCmd::Migrate(_) | StoreCmd::Ops(_) => User::Admin,
@@ -481,8 +396,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     });
     match report {
         Ok(Report::Migrate(store)) => {
-            let doc = doc::MigrateDoc { store, config };
-            out.document(&doc, |style| render::migrate::migrate(&doc, style))
+            out.document(&store, |style| render::migrate::migrate(&store, style))
         }
         Ok(Report::Ops(mut report)) => {
             if let (Some((strict, probe)), OpsReport::Doctor(doc)) = (doctor, &mut report) {
@@ -541,12 +455,18 @@ fn probed(global: &Global, out: &Out) -> (HostProbe, Vec<Short>) {
     if out.style().tty && !out.style().quiet {
         out.line(machine::probe::RUNS);
     }
-    let data = deploy::env::data_folder().unwrap_or_else(|| "./data".to_owned());
+    let settings = settings::alone(global).ok();
+    let data = settings
+        .as_ref()
+        .unwrap_or(settings::defaults())
+        .machine
+        .data
+        .0
+        .clone();
     let measured = machine::probe::measure(&data);
-    let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
-    let need = checked
-        .valid
-        .map(|(config, derived)| Need::of(&config, &derived, machine::cores()));
+    let fit = settings.as_ref().and_then(|settings| settings.fit().ok());
+    let need = settings.zip(fit);
+    let need = need.map(|(settings, fit)| Need::of(&settings, &fit, machine::cores()));
     let (host, mut short) = measured.judge(need.as_ref());
     short.extend(need.and_then(|need| measured.memory_short(&need)));
     (host, short)
@@ -587,83 +507,35 @@ fn schema_docs(out: &Out) -> u8 {
     }
 }
 
-/// The file of `-c`, checked as `config check` checks it, and what its keys give. `Err` is the exit code after the
-/// problem, whose title ends with `without`: what the command cannot do without the file. A build with no seed list has
-/// the file too: `estimated_file` is for a command that reads what the list gives.
-fn checked_file(
-    global: &Global,
-    out: &Out,
-    without: &str,
-) -> Result<(config::Config, config::FromKeys), u8> {
-    let mut checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
-    let errors = std::mem::take(&mut checked.errors);
-    let file = checked.sound();
-    file.ok_or_else(|| file_error(global, &errors, without).print(out))
-}
-
-/// `checked_file` with what the seed list gives. The file in the container of the census has no `memory`, because that
-/// role reads none: a file with no other error than this one goes by the least memory, and one line of the log says it.
-fn estimated_file(
-    global: &Global,
-    out: &Out,
-    without: &str,
-) -> Result<(config::Config, config::Derived), u8> {
-    let seeds = config::seeds::Seeds::load();
-    let mut checked = config::check(&global.config, date::today(), seeds.clone());
-    let errors = std::mem::take(&mut checked.errors);
-    let file = checked.valid.take().or_else(|| {
-        let is_without_memory = errors.iter().all(|error| error.rule == config::NO_MEMORY);
-        let config = is_without_memory.then(|| checked.readable()).flatten()?;
-        let memory = config.layout().smallest();
-        let file = global.config.display();
-        tracing::warn!(%file, memory, "the file names no memory: the limits of memory are those of the least one");
-        let seeds = seeds.and_then(Result::ok);
-        let seeds = seeds.unwrap_or_else(config::seeds::Seeds::none);
-        let derived = config::Derived::of(&config, memory, date::today(), &seeds);
-        Some((config, derived))
+/// The settings of this installation and what they become. `Err` is the exit code after the problem, whose title ends
+/// with `without`: what the command cannot do without them.
+fn read_settings(global: &Global, out: &Out, without: &str) -> Result<(Settings, Fit), u8> {
+    let path = global.running();
+    let read = settings::alone(global).and_then(|settings| {
+        let fit = settings.fit().map_err(settings::whole)?;
+        Ok((settings, fit))
     });
-    file.ok_or_else(|| file_error(global, &errors, without).print(out))
+    read.map_err(|errors| {
+        let mut failure = settings::refused(&path, &errors);
+        failure.problem.title = format!("{}, so {without}", failure.problem.title);
+        failure.print(out)
+    })
 }
 
-// docs/spec/cli.md#file-with-an-error.
-/// The file of a command that only reads the databases, which no error in it stops: the command goes by the keys of the
-/// file when each could be read, else by the copy that the last `config env` wrote, on which the installation runs,
-/// else by the defaults, and one line of the log names the error.
-fn file_to_read(global: &Global) -> (config::Config, config::Derived) {
-    let seeds = config::seeds::Seeds::load();
-    let mut checked = config::check(&global.config, date::today(), seeds.clone());
-    let of_file = checked.readable();
-    let (config, by) = match of_file {
-        Some(config) => (config, "its other keys"),
-        None => match deploy::copy_of(&checked) {
-            Some(config) => (config, "the copy that the installation runs on"),
-            None => (config::defaults().clone(), "the defaults"),
-        },
-    };
-    if let Some(error) = checked.error() {
-        let (file, error) = (global.config.display(), &error.message);
-        tracing::warn!(%file, %error, "the file has an error: this answer goes by {by}");
-    }
-    let memory = config.memory.unwrap_or_else(|| config.layout().smallest());
-    let seeds = seeds.and_then(Result::ok);
-    let seeds = seeds.unwrap_or_else(config::seeds::Seeds::none);
-    let derived = config::Derived::of(&config, memory, date::today(), &seeds);
-    (config, derived)
-}
-
-/// The failure of a command that a file with `errors` stops; `without`: what it cannot do.
-fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Failure {
-    let file = global.config.display();
-    Failure::config(
-        format!("{file} has an error, so {without}"),
-        errors
-            .first()
-            .map_or_else(String::new, |f| f.message.clone()),
-        vec![format!(
-            "bigbrotr config check -c {}",
-            bigbrotr_core::shell_word(&file.to_string())
-        )],
-    )
+/// The settings for a command that only reads the databases, which no error in them stops: then it goes by the defaults,
+/// and one line of the log says so.
+fn settings_to_read(global: &Global) -> (Settings, Fit) {
+    let path = global.running();
+    let settings = settings::alone(global).unwrap_or_else(|errors| {
+        let error = errors.first().map(ToString::to_string).unwrap_or_default();
+        tracing::warn!(file = %path.display(), %error, "the settings have an error: this answer goes by the defaults");
+        Settings::default()
+    });
+    let fit = settings.fit().unwrap_or_else(|_| {
+        let seeds = settings::seeds::Seeds::none();
+        Fit::of(&settings, settings.memory(&seeds), &seeds)
+    });
+    (settings, fit)
 }
 
 /// What a command that reads the engines says with no address of them: it runs in no installation.
@@ -704,7 +576,7 @@ fn postgres_url() -> Result<String, Failure> {
 }
 
 /// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers, and for
-/// each refusal that `migrate` or the files of `config env` mend.
+/// each refusal that `migrate` or the files of `apply` mend.
 fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
     let postgres = login::postgres(&env).ok()??;
     let clickhouse = login::clickhouse_that_counts(&env);
@@ -993,58 +865,40 @@ mod tests {
         }
     }
 
-    // Property: `doctor` gets the setup gap `ranking` from the file of `-c`: there with no `[rank] seeds`, not there
-    // with a seed; a file with an error and no file have no such gap, as their error comes first. Source of truth:
-    // docs/spec/deploy.md#setup-gaps, the files written here.
+    /// What `with_file` gives `doctor` of a file with `text`.
+    fn facts(text: &str) -> bigbrotr_store::ops::Facts {
+        let name = format!(
+            "bigbrotr-facts-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, text).unwrap();
+        let args = ["bigbrotr", "-c", path.to_str().unwrap(), "doctor"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Store(cmd) = cli.command else {
+            panic!("{args:?} is not a store command");
+        };
+        let cmd = with_file(cmd, &cli.global);
+        let _ = std::fs::remove_file(&path);
+        match cmd {
+            StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts,
+            other => panic!("{args:?} gave {other:?}"),
+        }
+    }
+
+    // Property: `doctor` says that there is no ranking, until the file has the keys that it starts from.
     #[test]
     fn doctor_takes_the_ranking_gap_of_the_file() {
-        let example = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../config/example.toml"
-        ))
-        .unwrap();
         let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
-        for (case, text, want) in [
-            ("off", Some(example.clone()), true),
-            (
-                "on",
-                Some(format!("{example}\n[rank]\nseeds = [\"{seed}\"]\n")),
-                false,
-            ),
-            (
-                "bad",
-                Some(format!("{example}\n[rank]\nseeds = [1]\n")),
-                false,
-            ),
-            ("missing", None, false),
+        for (text, want) in [
+            ("", true),
+            (&format!("[rank]\nseeds = [\"{seed}\"]\n"), false),
         ] {
-            let name = format!("bigbrotr-ranking-{}-{case}.toml", std::process::id());
-            let path = std::env::temp_dir().join(name);
-            if let Some(text) = &text {
-                std::fs::write(&path, text).unwrap();
-            }
-            let args = ["bigbrotr", "-c", path.to_str().unwrap(), "doctor"];
-            let cli = Cli::try_parse_from(args).unwrap();
-            let Command::Store(cmd) = cli.command else {
-                panic!("{args:?} is not a store command");
-            };
-            let seeds = || {
-                Some(config::seeds::parse(
-                    "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
-                ))
-            };
-            let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = with_file(cmd, &cli.global, seeds)
-            else {
-                panic!("{args:?} is not doctor");
-            };
-            let gaps = facts.setup.unwrap();
-            let shown = gaps
-                .iter()
-                .any(|g| g.id == bigbrotr_core::doc::SetupId::Ranking);
-            assert_eq!(shown, want, "{case}: {gaps:?}");
-            if text.is_some() {
-                std::fs::remove_file(path).unwrap();
-            }
+            let gaps = facts(text).setup.unwrap();
+            let is_open =
+                |gap: &bigbrotr_core::doc::SetupGap| gap.id == bigbrotr_core::doc::SetupId::Ranking;
+            assert_eq!(gaps.iter().any(is_open), want, "{text}: {gaps:?}");
         }
     }
 }

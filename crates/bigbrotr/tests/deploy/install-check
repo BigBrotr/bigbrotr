@@ -1,24 +1,13 @@
 #!/usr/bin/env bash
-# install-check IMAGE FILES BINARY: a build works on this machine, whatever its processor (docs/spec/deploy.md#platforms).
-# BINARY is a static program of this machine with the bytes of the one in IMAGE; `init --yes` from IMAGE, the image of a
-# tag, writes the compose.yaml of the folder FILES; the installation starts with its engines and every role runs;
-# `doctor` passes; and serve answers 200 on /healthz. The release tests check the same and more, but a test binary
-# for each machine costs a build of the workspace on it.
+# install-check IMAGE: a person installs this build, on this machine and on its processor. `init --yes` makes the folder,
+# Compose starts it, and both engines and every role work on the files that it wrote, none of them as root. Then `apply`
+# with another port starts serve again and nothing else, and no file or log has a secret that it must not have.
+# It dials no relay of the internet, and leaves nothing. TMPDIR: where the folder is made, the data in it.
 set -euo pipefail
-[ $# -eq 3 ] || { echo "usage: install-check IMAGE FILES BINARY" >&2; exit 2; }
-image=$1 files=$(cd "$2" && pwd) binary=$(realpath "$3")
+[ $# -eq 1 ] || { echo "usage: install-check IMAGE" >&2; exit 2; }
+image=$1
 fail() { echo "install-check: $*" >&2; exit 1; }
-
-case $(uname -m) in x86_64) processor=x86-64 ;; aarch64) processor=aarch64 ;; *) fail "no build for $(uname -m)" ;; esac
-kind=$(file -b "$binary")
-[[ $kind == *"$processor"* && ($kind == *"static-pie linked"* || $kind == *"statically linked"*) ]] || fail "$binary is $kind"
-held=$(docker create "$image")
-same=yes
-docker cp -q "$held:/usr/local/bin/bigbrotr" - | tar -xO | cmp - "$binary" || same=no
-docker rm "$held" > /dev/null
-[ "$same" = yes ] || fail "$image holds another binary"
-line=$("$binary" --version)
-[[ $line == "bigbrotr "*" · $(uname -m)-linux-musl" ]] || fail "the version line is: $line"
+[ "$(id -u)" -ne 0 ] || fail "root owns what it makes: run it as another user"
 
 # `init` names the Compose project after the folder.
 project=t_$(date +%s)_$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
@@ -28,39 +17,79 @@ cleanup() {
   rc=$?
   cd "$dir"
   [ "$rc" = 0 ] || docker compose logs --no-color --tail 30 >&2 || true
-  docker compose --profile cli down --volumes --remove-orphans > /dev/null 2>&1 || true
+  [ ! -e compose.yaml ] || docker compose --profile cli down --volumes --remove-orphans > /dev/null 2>&1 || true
   cd / && rm -rf "$at"
 }
 trap cleanup EXIT
 cd "$dir"
-# One line, a host that no resolver knows: the roles reach no relay of the internet.
+# One known relay, a host that no resolver knows.
 printf '%s\n' '# date: 2026-12-14' '# network_rate: 3000000' '# relays_per_event: 9.69' \
   'wss://seed1.example.net  # 0.178 1' > "$at/seeds.txt"
 seeds=/usr/share/bigbrotr/seeds.txt
-# The operator's own file, there before `init`, which names it in .env: a free port, and the seed list of this check.
+port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+http=$(port) other=$(port)
+# What a person adds, in the file that is theirs.
 {
   echo 'services:'
-  echo '  clickhouse: {ports: !override ["127.0.0.1::8123"]}'
   for role in migrate collect census maintain cli; do
     echo "  $role: {volumes: [\"$at/seeds.txt:$seeds:ro\"], environment: {BIGBROTR_SEEDS: $seeds}}"
   done
 } > compose.override.yaml
+# The image of a release names the one of its services; a build that has no such file is given its own name.
 docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  -v "$at/seeds.txt:$seeds:ro" -e BIGBROTR_SEEDS="$seeds" "$image" \
-  init --yes --force --memory 7GB --since 7d --relay wss://relay.example.com > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
-cmp compose.yaml "$files/compose.yaml" || fail "init wrote another compose.yaml"
+  -v "$at/seeds.txt:$seeds:ro" -e BIGBROTR_SEEDS="$seeds" -e BIGBROTR_IMAGE="$image" "$image" \
+  init --yes --relay wss://relay.example.com --keep new --set machine.memory=7GB --set "serve.port=$http" \
+  --set "machine.sql_port=$(port)" --set "machine.edge_subnet=172.31.$((RANDOM % 200)).0/28" \
+  > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
+cat "$at/init.log"
+before=$(date +%s)
 docker compose up -d --wait --quiet-pull
-for role in collect census maintain; do
-  state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$(docker compose ps --all --quiet "$role")")
-  [ "$state" = "running 0" ] || fail "$role is $state"
+echo "install-check: it runs after $(($(date +%s) - before)) s"
+
+container() { docker compose ps --all --quiet "$1"; }
+running() { docker inspect --format '{{.State.StartedAt}} {{.RestartCount}} {{.State.Status}}' "$(container "$1")"; }
+services="clickhouse postgres collect census maintain serve"
+for service in $services reader; do
+  case $(running "$service") in *' 0 running') ;; *) fail "$service is $(running "$service")" ;; esac
+  user=$(docker inspect --format '{{.Config.User}}' "$(container "$service")")
+  [ "$user" = "$(id -u):$(id -g)" ] || fail "$service runs as $user"
 done
 ./bigbrotr doctor || fail "doctor exits with $?"
-docker compose run -d --name "$project-serve" cli serve > /dev/null
-answer=""
-for _ in $(seq 60); do
-  answer=$(docker compose exec -T clickhouse wget -S -qO /dev/null "http://$project-serve:9466/healthz" 2>&1 | awk '/HTTP\// { print $2; exit }') || true
-  [ "$answer" != 200 ] || break
-  sleep 1
+answer() { curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1/v1" || true; }   # 401: a token is needed
+[ "$(answer "$http")" = 401 ] || fail "serve answers $(answer "$http") to a stranger, want 401"
+link=$(./bigbrotr login-link | grep -o 'http://[^ ]*' | head -n 1)
+curl -fsSL -c "$at/cookies" -o /dev/null "${link/127.0.0.1:[0-9]*\//127.0.0.1:$http/}" || fail "the login link does not log in"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -b "$at/cookies" "http://127.0.0.1:$http/")" = 200 ] || fail "no page after the login"
+
+# Another port: serve alone is made again.
+was=$(for service in $services; do echo "$service $(running "$service")"; done)
+sed -i "s/^port = $http\$/port = $other/" bigbrotr.toml
+./bigbrotr apply || fail "apply exits with $?"
+is=$(for service in $services; do echo "$service $(running "$service")"; done)
+changed=$(comm -13 <(sort <<< "$was") <(sort <<< "$is") | sed 's/ .*//' | paste -sd ' ')
+[ "$changed" = serve ] || fail "another port started these again: $changed"
+for _ in $(seq 120); do [ "$(answer "$other")" != 401 ] || break; sleep 0.5; done
+[ "$(answer "$other")" = 401 ] || fail "serve does not answer on its new port"
+
+# A wrong value: nothing is written, and everything runs on.
+sed -i "s/^port = $other\$/port = \"high\"/" bigbrotr.toml
+made=$(sha256sum compose.yaml deploy/settings/*)
+if ./bigbrotr apply 2> "$at/refused"; then fail "apply took a port that is no number"; fi
+cat "$at/refused"
+[ "$(sha256sum compose.yaml deploy/settings/*)" = "$made" ] || fail "a refused apply wrote a file"
+[ "$(answer "$other")" = 401 ] || fail "serve does not run after a refused apply"
+sed -i "s/^port = \"high\"\$/port = $other/" bigbrotr.toml
+
+# A secret stands in its own file alone: in no other file of the folder, those of the engines too, in no log and in
+# nothing that Docker shows of a container.
+docker compose logs --no-color > "$at/logs"
+docker compose config > "$at/config"
+docker compose ps --all --quiet | xargs docker inspect > "$at/containers"
+rm "$at/cookies"
+for file in secrets/*; do
+  secret=$(tr ' ' '\n' < "$file" | awk '{ if (length($0) > length(m)) m = $0 } END { print m }')
+  [ "${#secret}" -ge 40 ] || fail "$file is short"
+  found=$(grep -rlF --exclude-dir=secrets -- "$secret" "$at" 2> "$at/unread" || true)
+  [ -z "$found" ] || fail "the secret of $file is also in: $found"
 done
-[ "$answer" = 200 ] || { docker logs "$project-serve" >&2; fail "/healthz of serve answers: ${answer:-nothing}"; }
-echo "install-check: $line: init, the engines, every role, doctor and serve are well"
+echo "install-check: $image works"

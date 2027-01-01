@@ -17,7 +17,7 @@ use crate::http::{App, Client, Problem, params};
 
 pub(super) const PATH: &str = "/login";
 
-/// `GET /login`: the form, or with `token=` (the link of `bigbrotr open`) the session.
+/// `GET /login`: the form, or with `token=` (the link of `bigbrotr login-link`) the session.
 pub(super) async fn form(
     State(app): State<Arc<App>>,
     Extension(client): Extension<Client>,

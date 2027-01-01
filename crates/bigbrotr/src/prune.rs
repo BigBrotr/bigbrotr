@@ -1,6 +1,5 @@
-//! `bigbrotr prune` from the binary (docs/spec/cli.md#prune): the facts of the file of `-c` that the refusals of
-//! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today,
-//! and the level at which `[collect.kinds]` stores each kind of `--kinds`. On a terminal without
+//! `bigbrotr prune` from the binary: what the refusals of the store read of the settings goes to it with the form: from
+//! when `[keep] events` keeps today, and how `kinds` stores each kind of `--kinds`. On a terminal without
 //! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the import number, the
 //! kinds, the word `marked`, the npub or the id), and the end prints only the result; in a script `--confirm=<name>` is
 //! the answer.
@@ -12,17 +11,18 @@ use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::prune::{Action, Args, History};
 
 use crate::cli::{self, Failure, Global, Out};
-use crate::config::{Config, Window};
 use crate::login::User;
 use crate::render;
+use crate::settings::Settings;
+use crate::settings::events::Window;
 
 pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
-    match crate::checked_file(
+    match crate::read_settings(
         global,
         out,
         "prune cannot tell what collect would store again",
     ) {
-        Ok((config, derived)) => file_facts(&mut args, &config, derived.asks),
+        Ok((config, _)) => facts(&mut args, &config),
         Err(code) => return code,
     }
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
@@ -68,23 +68,21 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The facts of the file that the store reads for its refusals, set on `args` for every form: what history `asks`
-/// for, and the level of each kind of `--kinds` by the precedence of
-/// docs/spec/config.md#kinds.
-fn file_facts(args: &mut Args, config: &Config, asks: Window) {
-    args.since = Some(history(asks));
+/// What the store reads of the settings for its refusals, set on `args` for every form.
+fn facts(args: &mut Args, config: &Settings) {
+    args.since = Some(history(config.keep.window(crate::date::today())));
     args.stores = args.kinds.as_ref().map(|list| {
         list.kinds()
             .iter()
-            .map(|k| config.kinds.level(*k))
+            .map(|k| config.keep.kinds.level(*k))
             .collect()
     });
 }
 
-/// `Config::asks` as the store reads it: a day as its first second. A day before 1970 asks for every
+/// `window` as the store reads it: a day as its first second. A day before 1970 asks for every
 /// month that a prune can drop, as second 0 does.
-fn history(asks: Window) -> History {
-    match asks {
+fn history(window: Window) -> History {
+    match window {
         Window::All => History::All,
         Window::LiveOnly => History::LiveOnly,
         Window::From(day) => History::From(u64::try_from(day.days() * 86_400).unwrap_or(0)),

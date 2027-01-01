@@ -20,7 +20,7 @@ use super::{
 };
 use crate::alerts::ROLE_DOWN;
 use crate::cli::Style;
-use crate::config::size;
+use crate::settings::size;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
     DEDUPE_WAITING, LIVE_LAG_S, Late, PARTS_CALM, PARTS_MOST, Sizes, Stages, above,
@@ -197,7 +197,7 @@ fn why_late(c: &CollectStatus, write_s: Option<f64>) -> (String, Next) {
             APPLY,
         ),
         Late::Memory => (
-            "If it lasts: a higher memory under [resources] or collect under [resources.memory_parts] in \
+            "If it lasts: a higher memory, or a larger collect in memory_parts, in [machine] of \
              bigbrotr.toml, once the file is applied.",
             APPLY,
         ),

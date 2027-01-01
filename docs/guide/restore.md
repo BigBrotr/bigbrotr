@@ -9,7 +9,7 @@ it, the relays give again, with a new time as the first sighting.
 ## On a new host { #new-host }
 
 You need the backup target and [your copies of the keys](backup.md#what-a-backup-holds). They are in no backup, and a setting
-that needs one which is not there stops `config env`. Mount the disk of the backup, or have the key of the object store at
+that needs one which is not there stops `apply`. Mount the disk of the backup, or have the key of the object store at
 hand. Take the image of the version that made the backup, or a newer one. Then make the folder, with each key in its place.
 `init --restore` asks nothing, because the backup has the answers:
 
@@ -40,12 +40,12 @@ of the one to take, and says how much it loads and how much room the disk has. I
 For an earlier night, add `--to 2027-05-10`. When more than one installation is at the target, it lists them, and `--of` names
 the one to take.
 
-Now the settings are in place. When this host has less memory than the old one, change `memory` in `bigbrotr.toml`, then
-`./bigbrotr config env`. Start everything:
+Now the settings are in place. When this host has less memory than the old one, change `memory` in `bigbrotr.toml`. Then
+start everything:
 
 <!-- test: run:restore -->
 ```sh
-docker compose up -d
+./bigbrotr apply
 ./bigbrotr backup
 ```
 
@@ -59,7 +59,7 @@ folder of the old one stays until you delete it.
 ### What no backup has
 
 The files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). The tokens that you made for others
-are gone too: [make new ones](public.md#token). Your old lines of `.env` are beside the small tables at the target.
+are gone too: [make new ones](public.md#token).
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.
@@ -75,7 +75,7 @@ back.
 computer, and again after each change of a key or of the backup target. Do the steps of [On a new host](#new-host) up to the
 question of `./bigbrotr restore`, and leave the old installation running:
 
-- `./bigbrotr key show` prints the `npub` of the key that you kept: it is the one of your installation.
+- `./bigbrotr key` prints the `npub` of the key that you kept: it is the one of your installation.
 - `./bigbrotr restore` opens the target with the credentials that you kept, and says whether the disk has the room.
 
 Then Ctrl-C and `docker compose down`. It takes some minutes, brings no data back and changes nothing at the target.
@@ -105,9 +105,8 @@ saved itself, the old one can refuse what it finds.
 <!-- test: run:install -->
 ```sh
 docker compose down
-sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|' .env
-./bigbrotr config env
-docker compose up -d --wait clickhouse postgres
+sed -i 's|^# data = "./data"|data = "./data-rollback"|' bigbrotr.toml
+./bigbrotr apply --no-start
 ./bigbrotr restore
 ```
 
@@ -121,5 +120,5 @@ docker compose up -d
 
 The `bigbrotr.toml` of the backup is beside yours, as `bigbrotr.toml.restored`: use it when yours has changed since.
 
-This needs space for a second copy of the data. Without it, name a folder on another disk in `BIGBROTR_DATA`. Delete the
-old data folder only after `backup` names no restore and `doctor` finds no problem.
+This needs space for a second copy of the data. Without it, name a folder on another disk as `data` under `[machine]`. Delete
+the old data folder only after `backup` names no restore and `doctor` finds no problem.

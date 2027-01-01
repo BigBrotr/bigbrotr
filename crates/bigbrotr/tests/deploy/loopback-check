@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# loopback-check IMAGE [test-dial]: the dial guard of a build, on the engines of compose.yaml (docs/spec/collect.md#dial-guard).
+# loopback-check IMAGE [test-dial]: the dial guard of a build, on the engines of compose.yaml.
 # The guard of a release refuses a host name that resolves to loopback with blocked-address, at dial time, and writes no
 # session; URL rule R10 refuses a literal loopback URL before. With `test-dial`, a build with that feature dials the
 # name: the same run logs a failed dial and no blocked-address, so the check does tell the two builds apart.
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../../../.."
 fail() { echo "loopback-check: $*" >&2; exit 1; }
 docker compose up -d --wait --no-recreate clickhouse postgres
 ch() { docker compose exec -T --interactive=false clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "$1"; }
-# This engine has no file of `config env`. A role that logs in as its admin user needs one thing of that file: the profile
+# This engine has no file of `apply`. A role that logs in as its admin user needs one thing of that file: the profile
 # that the statements of a job name. The limits in it are nothing to this check.
 ch "CREATE SETTINGS PROFILE IF NOT EXISTS bb_jobs"
 tmp=$(mktemp -d) && chmod 755 "$tmp"

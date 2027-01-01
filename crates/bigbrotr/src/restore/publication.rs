@@ -3,30 +3,29 @@
 
 use toml::de::{DeTable, DeValue};
 
-/// Each table whose key `enabled` starts a publication, and the name of it for a person.
-const PUBLICATIONS: [([&str; 2], &str); 2] = [
-    (["census", "publish"], "NIP-66"),
-    (["rank", "publish"], "NIP-85"),
+/// Each setting that starts a publication, and the name of it for a person.
+const PUBLICATIONS: [(&[&str], &str); 2] = [
+    (&["census", "publish", "enabled"], "NIP-66"),
+    (&["rank", "publish"], "NIP-85"),
 ];
 
-/// The configuration `text` of the backup `id` with `enabled = false` for each publication that it has on, below a line
-/// that says so, and the tables of these publications with their names. Every other byte stays. A text that is no TOML
-/// stays whole: no role starts with it.
+/// The configuration `text` of the backup `id` with `false` for each publication that it has on, below a line that says
+/// so, and these settings with the names of the publications. Every other byte stays. A text that is no TOML stays
+/// whole: no role starts with it.
 pub(super) fn off(text: &str, id: &str) -> (String, Vec<(String, &'static str)>) {
     let Ok(root) = DeTable::parse(text) else {
         return (text.to_owned(), Vec::new());
     };
     let mut on = Vec::new();
-    for ([outer, inner], name) in PUBLICATIONS {
-        let table = root
-            .get_ref()
-            .get(outer)
-            .and_then(|v| v.get_ref().as_table());
-        let table = table.and_then(|t| t.get(inner)?.get_ref().as_table());
-        if let Some(enabled) = table.and_then(|t| t.get("enabled"))
-            && let DeValue::Boolean(true) = enabled.get_ref()
+    for (path, name) in PUBLICATIONS {
+        let [tables @ .., key] = path else { continue };
+        let table = tables.iter().try_fold(root.get_ref(), |table, name| {
+            table.get(*name)?.get_ref().as_table()
+        });
+        if let Some(value) = table.and_then(|t| t.get(*key))
+            && let DeValue::Boolean(true) = value.get_ref()
         {
-            on.push((enabled.span(), format!("[{outer}.{inner}]"), name));
+            on.push((value.span(), path.join("."), name));
         }
     }
     let mut out = text.to_owned();
@@ -41,7 +40,7 @@ pub(super) fn off(text: &str, id: &str) -> (String, Vec<(String, &'static str)>)
         );
     }
     on.reverse();
-    let on = on.into_iter().map(|(_, table, name)| (table, name));
+    let on = on.into_iter().map(|(_, setting, name)| (setting, name));
     (out, on.collect())
 }
 
@@ -52,33 +51,30 @@ mod tests {
     const ID: &str = "20270516T091101Z";
     const SAID: &str = "# turned off by restore 20270516T091101Z: set to true to publish again\n";
 
-    // Property (the pure part of `restore::rank_publication_off`): a file with a publication on comes back with
-    // `enabled = false`, the line that says so above it, and every other byte as it was, however TOML writes the table;
-    // a file with it off, with no table, with the word in a comment or a text, or that is no TOML is unchanged. Source of
-    // truth: the text written by hand here.
+    // Property: a file with a publication on comes back with `false` for it, the line that says so above it, and every
+    // other byte as it was, however TOML writes the table; a file with it off, with no table, with the word in a comment
+    // or a text, or that is no TOML is unchanged. Source of truth: the text written by hand here.
     #[test]
     fn publications_are_off() {
-        let nip66 = ("[census.publish]".to_owned(), "NIP-66");
-        let nip85 = ("[rank.publish]".to_owned(), "NIP-85");
+        let nip66 = ("census.publish.enabled".to_owned(), "NIP-66");
+        let nip85 = ("rank.publish".to_owned(), "NIP-85");
         for (before, after, on) in [
             (
-                "[rank]\nseeds = [\"npub1a\"]\n[rank.publish]\nenabled = true  # signs\nrelays = [\"wss://a\"]\n",
+                "[rank]\nseeds = [\"npub1a\"]\npublish = true  # signs\npublish_to = [\"wss://a\"]\n",
                 format!(
-                    "[rank]\nseeds = [\"npub1a\"]\n[rank.publish]\n{SAID}enabled = false  # signs\nrelays = [\"wss://a\"]\n"
+                    "[rank]\nseeds = [\"npub1a\"]\n{SAID}publish = false  # signs\npublish_to = [\"wss://a\"]\n"
                 ),
                 vec![nip85.clone()],
             ),
             (
-                "[census.publish]\nenabled=true\n[rank.publish]\nenabled = true",
-                format!(
-                    "[census.publish]\n{SAID}enabled=false\n[rank.publish]\n{SAID}enabled = false"
-                ),
+                "[census.publish]\nenabled=true\n[rank]\npublish = true",
+                format!("[census.publish]\n{SAID}enabled=false\n[rank]\n{SAID}publish = false"),
                 vec![nip66.clone(), nip85.clone()],
             ),
             (
-                "[rank]\npublish = { relays = [], enabled = true }\n[census]\npublish.enabled = true\n",
+                "rank = { publish_to = [], publish = true }\n[census]\npublish.enabled = true\n",
                 format!(
-                    "[rank]\n{SAID}publish = {{ relays = [], enabled = false }}\n[census]\n{SAID}publish.enabled = false\n"
+                    "{SAID}rank = {{ publish_to = [], publish = false }}\n[census]\n{SAID}publish.enabled = false\n"
                 ),
                 vec![nip85, nip66],
             ),
@@ -87,12 +83,12 @@ mod tests {
         }
         for same in [
             "",
-            "[rank.publish]\nenabled = false\n",
-            "[rank.publish]\n# enabled = true\n",
-            "[rank]\npublish = \"enabled = true\"\n",
+            "[rank]\npublish = false\n",
+            "[rank]\n# publish = true\n",
+            "[rank]\nseeds = [\"publish = true\"]\n",
             "[census]\nwrite_probe = true\n",
             "rank = 1\n",
-            "[rank.publish\nenabled = true\n",
+            "[rank\npublish = true\n",
         ] {
             assert_eq!(off(same, ID), (same.to_owned(), Vec::new()), "{same}");
         }

@@ -44,20 +44,21 @@ use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayCmd, RelayListArgs, RelayShowArgs,
     Style, relay_reference,
 };
-use crate::config;
 use crate::read::{from_core, with_core};
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
+use crate::settings::Settings;
+use crate::settings::fit::Fit;
 use crate::status::{self, CollectNow, RelayNow};
 
-/// What the file of `-c` says of collect: whether it runs, and on which relays.
-pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
+/// What the settings say of collect: whether it runs, and on which relays.
+pub(crate) fn collect(config: &Settings) -> lookup::Collect {
     lookup::Collect {
         runs: config.collects(),
         relays: config.measured(),
-        networks: config.networks.clone(),
-        own_hosts: config.own_hosts.clone(),
+        networks: config.collect.networks.clone(),
+        own_hosts: config.machine.own_hosts.clone(),
     }
 }
 
@@ -77,13 +78,9 @@ pub(crate) fn command(cmd: RelayCmd, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The file of `-c`, checked as `config check` checks it; `Err` is the exit code after the problem.
-fn file(
-    global: &Global,
-    out: &Out,
-    command: &str,
-) -> Result<(config::Config, config::FromKeys), u8> {
-    crate::checked_file(global, out, &format!("{command} does not run"))
+/// The settings; `Err` is the exit code after the problem.
+fn file(global: &Global, out: &Out, command: &str) -> Result<(Settings, Fit), u8> {
+    crate::read_settings(global, out, &format!("{command} does not run"))
 }
 
 /// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), or those of `bigbrotr.candidates/1`.
@@ -95,7 +92,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         Ok(is_csv) => is_csv,
         Err(failure) => return failure.print(out),
     };
-    let (config, _) = crate::file_to_read(global);
+    let (config, _) = crate::settings_to_read(global);
     let filter = filter(args);
     if let Some(by) = args.count_by {
         return counts(&filter, by, &config, out);
@@ -122,7 +119,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
 }
 
 /// `relay list --count-by`: `bigbrotr.relay_counts/1` of the relays of the filter.
-fn counts(filter: &RelayFilter, by: RelaysBy, config: &config::Config, out: &Out) -> u8 {
+fn counts(filter: &RelayFilter, by: RelaysBy, config: &Settings, out: &Out) -> u8 {
     let by = match by {
         RelaysBy::State => d::RelaysBy::State,
         RelaysBy::Health => d::RelaysBy::Health,
@@ -139,7 +136,7 @@ fn counts(filter: &RelayFilter, by: RelaysBy, config: &config::Config, out: &Out
 /// `relay list --candidates`: the queue of the URLs that wait for validation. Which relays collect reads says nothing of
 /// it, so the file is not needed.
 fn candidates(page: &Page, out: &Out) -> u8 {
-    with_core(&config::Config::default(), out, async |core| {
+    with_core(&Settings::default(), out, async |core| {
         out.pages(
             page,
             |_| "no URL waits for validation".to_owned(),
@@ -272,12 +269,12 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     };
     // The file says which relays collect reads: only the relay document has it.
     let (config, of_file) = if args.readings || args.checks || args.nip11 {
-        (config::Config::default(), None)
+        (Settings::default(), None)
     } else {
-        let (config, _) = crate::file_to_read(global);
+        let (config, _) = crate::settings_to_read(global);
         let of_file = OfFile {
-            auth: config.auth,
-            own_hosts: config.own_hosts.clone(),
+            auth: config.collect.log_in,
+            own_hosts: config.machine.own_hosts.clone(),
             postgres_url: match crate::postgres_url() {
                 Ok(url) => url,
                 Err(failure) => return failure.print(out),
@@ -488,14 +485,14 @@ pub(crate) enum NextAsk {
 
 impl NextAsk {
     /// Of the relay `url` that is now `state`, by the `config` of this installation and the roles that run.
-    fn of(url: &RelayUrl, state: RelayState, config: &config::Config, askers: Askers) -> NextAsk {
+    fn of(url: &RelayUrl, state: RelayState, config: &Settings, askers: Askers) -> NextAsk {
         let is_listed = match config.measured() {
             lookup::Relays::Discovered => true,
             lookup::Relays::List(list) => list.contains(url),
         };
         if !is_listed {
             NextAsk::NotListed
-        } else if !config.networks.contains(&url.network()) {
+        } else if !config.collect.networks.contains(&url.network()) {
             NextAsk::NetworkOff
         } else if state == RelayState::Active && config.collects() && askers.collect {
             NextAsk::Collect
@@ -583,7 +580,7 @@ const UNKNOWN: &str = "unknown";
 /// prints.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
     // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
-    from_core(&config::Config::default(), out, async |core| {
+    from_core(&Settings::default(), out, async |core| {
         let relay = match core.relay(url, Budget::OPERATOR).await {
             Ok(relay) => Some(relay),
             // a URL that waits for its first check is no relay yet, and a person can block it
@@ -685,7 +682,7 @@ pub(crate) fn unblock(input: &str, global: &Global, out: &Out) -> u8 {
         Unblocked::NotBlocked { relay, state } => (relay, state, false),
         Unblocked::NoRelay => return Failure::no_relay(&url).print(out),
     };
-    let (config, _) = crate::file_to_read(global);
+    let (config, _) = crate::settings_to_read(global);
     let doc = UnblockDoc {
         format: UnblockFormat::V1,
         ok: true,

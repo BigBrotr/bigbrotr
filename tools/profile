@@ -55,8 +55,8 @@ the last drop or fix.
 Memory, against 90% of RAM. n worker builds at once count as n x BUILD_MEAN_KB + 3 x BUILD_SD_KB x sqrt(n): the mean
 and the standard deviation of the memory of one cold build over its time, as the agents build (measured). Builds at
 once are at different moments of their time, so their sum is counted, not n times the peak of one. Staging is the
-`memory` of the [resources] table of the staging bigbrotr.toml (BB_STAGING, default
-/data/staging/current/bigbrotr.toml; docs/spec/deploy.md#staging), else STAGING_KB of tools/longrun. A running
+`memory` of the [machine] table of the staging bigbrotr.toml (BB_STAGING, default
+/data/staging/current/bigbrotr.toml), else STAGING_KB of tools/longrun. A running
 tools/longrun job is the KB of its .git/longrun/hold line: the memory it declares, which hard limits bound. The
 workers that fit = the largest n whose builds fit in 90% of RAM - engines - staging - one gate - the running job.
 gate_slots = min(host_slots, floor((90% of RAM - engines - staging - the running job - C worker builds) / gate)):
@@ -445,11 +445,11 @@ def bounds(root):
     return gate, largest, int(staging.group(1)) if staging else 0, int(engines)
 
 def staging_kb(root, path=None):
-    """KB of the staging installation: memory of [resources] in its bigbrotr.toml (GB as 1024^2 KB, the larger reading),
+    """KB of the staging installation: memory of [machine] in its bigbrotr.toml (GB as 1024^2 KB, the larger reading),
     else STAGING_KB of tools/longrun (bounds), else 0."""
     path = path or STAGING_FILE
     text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-    m = re.search(r"^\[resources\][^\[]*?^memory\s*=\s*\"(\d+(?:\.\d+)?)\s*([GM])B\"", text, re.M | re.S)
+    m = re.search(r"^\[machine\][^\[]*?^memory\s*=\s*\"(\d+(?:\.\d+)?)\s*([GM])B\"", text, re.M | re.S)
     if m:
         return int(float(m.group(1)) * (1024 ** 2 if m.group(2) == "G" else 1024))
     b = bounds(root)
@@ -686,10 +686,10 @@ def self_test():
         open(os.path.join(root, "compose.yaml"), "w").write("services:\n  c:\n    mem_limit: 8k\n  p:\n    mem_limit: 2048\n")
         print("--- staging per release: the memory of the staging bigbrotr.toml lowers the gate slots; the long run waits")
         toml = os.path.join(root, "bigbrotr.toml")
-        open(toml, "w").write('[collect]\nmemory = "99GB"\n\n[resources]\n# the whole installation\nmemory = "11GB"\n')
-        assert staging_kb(root, toml) == 11 * 1024 ** 2, "memory of [resources], not of another table"
+        open(toml, "w").write('[collect]\nmemory = "99GB"\n\n[machine]\n# the whole installation\nmemory = "11GB"\n')
+        assert staging_kb(root, toml) == 11 * 1024 ** 2, "memory of [machine], not of another table"
         assert staging_kb(root, os.path.join(root, "none.toml")) == 6, "no file: STAGING_KB of tools/longrun"
-        open(toml, "w").write('[resources]\nmemory = "40"\n')
+        open(toml, "w").write('[machine]\nmemory = "40"\n')
         assert staging_kb(root, toml) == 6, "a value with no unit is not read: STAGING_KB"
         assert gate_slots(root, 3, ram=200, staging=6) == 3 and gate_slots(root, 3, ram=200, staging=60) == 3, "room 164, 110: 3"
         assert gate_slots(root, 3, ram=200, staging=120) == 2 and gate_slots(root, 3, ram=100, staging=75) == 0, "room 50: 2; room 5: 0"

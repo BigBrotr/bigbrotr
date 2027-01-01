@@ -136,10 +136,10 @@ impl Installation {
             return Ok(Monitored::Relays(urls));
         }
         let why = if skipped {
-            "stores no event of kind 30166: [collect.kinds] has the kind at skip".to_owned()
+            "stores no event of kind 30166: kinds in [keep] has it as not kept".to_owned()
         } else if events > 0 {
             format!(
-                "has {events} events of kind 30166 without their tags: [collect.kinds] has the kind at meta"
+                "has {events} events of kind 30166 without their tags"
             )
         } else {
             "holds no event of kind 30166 of that time".to_owned()

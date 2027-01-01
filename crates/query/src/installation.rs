@@ -1,5 +1,5 @@
 //! What a serve says of its installation without ClickHouse (docs/spec/api.md#res-status): the status from the rows of
-//! PostgreSQL, over a connection of its own, and the configuration as the last `bigbrotr config env` read it.
+//! PostgreSQL, over a connection of its own, and the configuration as the last `bigbrotr apply` read it.
 
 use std::sync::{Arc, PoisonError, RwLock};
 

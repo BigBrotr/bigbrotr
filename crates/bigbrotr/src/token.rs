@@ -1,4 +1,4 @@
-//! `bigbrotr token new|list|remove` (docs/spec/cli.md#short-commands): the tokens of serve, on the tokens file. The file
+//! `bigbrotr token`, `token new` and `token remove`: the tokens of serve, on the tokens file. The file
 //! is written in place: Compose mounts the one file, and after a rename serve would read the old one.
 
 use std::fmt::Write as _;
@@ -13,16 +13,15 @@ use bigbrotr_store::migrations::secret::MOST_BYTES;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Action, Confirm, Failure, Out, Style, TokenCmd};
-use crate::deploy::env;
+use crate::cli::{Action, Confirm, Failure, Global, Out, Style, TokenCmd};
 use crate::open;
 use crate::render::form::{Columns, DOT, table};
 
-/// The most characters of a new name (docs/spec/cli.md#short-commands).
+/// The most characters of a new name.
 const NAME_MAX: usize = 32;
 
 /// `bigbrotr.token.new/1`: the token that was made. It holds its secret, which no other command prints but the login
-/// link of `open`.
+/// link of `login-link`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct NewDoc {
     format: NewFormat,
@@ -39,7 +38,7 @@ pub(crate) struct NewDoc {
     header: String,
     /// The link that logs a browser in on the host of the installation.
     link: String,
-    /// The link on the public name; `null` with the profile `proxy` off.
+    /// The link on the public name; `null` with no https.
     public_link: Option<String>,
 }
 
@@ -75,27 +74,23 @@ struct TokenItem {
     scope: String,
 }
 
-pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
+pub(crate) fn command(cmd: Option<&TokenCmd>, global: &Global, out: &Out) -> Result<u8, Failure> {
     let path = open::file(|name| std::env::var(name).ok());
     match cmd {
-        TokenCmd::New {
+        Some(TokenCmd::New {
             name,
             ops,
             rows_per_minute,
-        } => {
+        }) => {
             let scope = if *ops { Scope::Ops } else { Scope::Read };
-            let port = match crate::runtime(out) {
-                Ok(runtime) => runtime.block_on(open::port()).now,
-                Err(code) => return Ok(code),
-            };
-            let doc = new(&path, name, scope, rows_per_minute, &port)?;
+            let doc = new(&path, name, scope, rows_per_minute, &open::Door::of(global))?;
             Ok(out.document(&doc, |style| new_text(&doc, style)))
         }
-        TokenCmd::List => {
+        None => {
             let doc = list(&open::read(&path)?);
             Ok(out.document(&doc, |style| list_text(&doc, style)))
         }
-        TokenCmd::Remove { name, confirm } => {
+        Some(TokenCmd::Remove { name, confirm }) => {
             // Everything that a retry cannot change is said before the question.
             removable(&open::read(&path)?, name)?;
             let action = Action {
@@ -117,7 +112,13 @@ pub(crate) fn command(cmd: &TokenCmd, out: &Out) -> Result<u8, Failure> {
     }
 }
 
-fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result<NewDoc, Failure> {
+fn new(
+    path: &Path,
+    name: &str,
+    scope: Scope,
+    quota: &str,
+    door: &open::Door,
+) -> Result<NewDoc, Failure> {
     let word = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(word) {
         // The text itself is not repeated: it can be a secret on the wrong place.
@@ -150,7 +151,7 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result
                 format!("a token {name} exists"),
                 "each name stands once in the tokens file; nothing was changed".into(),
                 vec![
-                    format!("bigbrotr open --token {name}"),
+                    format!("bigbrotr login-link --token {name}"),
                     format!("bigbrotr token remove {name}"),
                 ],
             ));
@@ -163,7 +164,6 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result
         };
         Ok(format!("{text}{end}{line}"))
     })?;
-    let link = |origin: String| format!("{origin}/login?token={}", token.secret());
     Ok(NewDoc {
         format: NewFormat::V1,
         ok: true,
@@ -172,8 +172,8 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str, port: &str) -> Result
         scope: token.scope.as_str().to_owned(),
         rows_per_minute: token.rows_per_minute,
         header: format!("Authorization: Bearer {}", token.secret()),
-        link: link(format!("http://127.0.0.1:{port}")),
-        public_link: env::public_name().map(|domain| link(format!("https://{domain}"))),
+        link: door.link(&token),
+        public_link: door.public_link(&token),
     })
 }
 
@@ -195,7 +195,7 @@ fn removable(known: &[Token], name: &str) -> Result<(), Failure> {
             Sought::Token,
             "the tokens file has no token of that name".into(),
             "nothing was changed".into(),
-            vec!["bigbrotr token list".into()],
+            vec!["bigbrotr token".into()],
         ));
     };
     let ops = known.iter().filter(|t| t.scope == Scope::Ops).count();
@@ -245,7 +245,7 @@ fn change(
         return Err(Failure::usage(
             "the tokens file is full".into(),
             format!("serve reads a secret file of at most {MOST_BYTES} bytes; nothing was changed"),
-            vec!["bigbrotr token list, then bigbrotr token remove <name>".into()],
+            vec!["bigbrotr token, then bigbrotr token remove <name>".into()],
         ));
     }
     let tokens = tokens::parse(&new).map_err(|bad| {
@@ -306,7 +306,7 @@ fn new_text(doc: &NewDoc, style: &Style) -> String {
     s + known(style)
 }
 
-/// Until then serve knows the old list: it looks at the file by itself (docs/spec/api.md#access).
+/// Until then serve knows the old list: it looks at the file by itself.
 fn known(style: &Style) -> &'static str {
     if style.quiet {
         ""

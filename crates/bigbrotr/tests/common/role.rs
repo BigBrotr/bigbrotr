@@ -54,7 +54,7 @@ impl Collect {
         Self::start_with(db, urls, &[], Stdio::null())
     }
 
-    /// Starts collect live only (`since = "none"`) with the global options `args` and its stdout to `stdout`. With
+    /// Starts collect live only (`events = "new"`) with the global options `args` and its stdout to `stdout`. With
     /// history on, a process starts history sessions at its first credit (docs/spec/flow.md#history-start), and its
     /// lines and rows would depend on the speed of the host.
     pub(crate) fn start_with(
@@ -198,7 +198,7 @@ pub(crate) fn env(db: &TempDb, urls: &[String]) -> Vec<(&'static str, String)> {
     env_of(db, urls, false)
 }
 
-/// `env`; `live`: its file has `since = "none"`.
+/// `env`; `live`: its file has `events = "new"`.
 fn env_of(db: &TempDb, urls: &[String], live: bool) -> Vec<(&'static str, String)> {
     vec![
         ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".into()),
@@ -242,7 +242,7 @@ pub(crate) fn hosts(urls: &[String]) -> String {
 }
 
 /// A file with the relays and a memory whose collect share holds 20 relays, in the target folder of the tests. `live`:
-/// it also has `since = "none"` (docs/spec/config.md#time-window), in a file of its own.
+/// it also has `events = "new"`, in a file of its own.
 fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("collect");
     std::fs::create_dir_all(&dir).unwrap();
@@ -250,7 +250,7 @@ fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     let (name, since) = if live {
         (
             format!("{}-live-only.toml", db.name()),
-            "since = \"none\"\n",
+            "[keep]\nevents = \"new\"\n",
         )
     } else {
         (format!("{}.toml", db.name()), "")
@@ -259,7 +259,7 @@ fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     std::fs::write(
         &path,
         format!(
-            "[collect]\nrelays = [{}]\n{since}\n[resources]\nmemory = \"8GB\"\n",
+            "[collect]\nrelays = [{}]\n{since}\n[machine]\nmemory = \"8GB\"\n",
             list.join(", ")
         ),
     )

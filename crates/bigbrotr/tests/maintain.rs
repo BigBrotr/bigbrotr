@@ -1,8 +1,8 @@
-//! `bigbrotr maintain` as a process on the engines of compose.yaml: its endpoints and `bigbrotr health maintain`
-//! (docs/spec/deploy.md#monitoring).
+//! `bigbrotr maintain` as a process on the engines of compose.yaml: its endpoints and `bigbrotr health maintain`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::num::NonZeroU16;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, KindPolicy, Level, Method, verify};
 use bigbrotr_replay::fixtures::{received, synthetic_at};
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{Manual, TempDb, fresh_name};
 use bigbrotr_store::upkeep::keep;
 use bigbrotr_store::writer::{Block, Checkpoint, PresenceChange};
 use serde_json::Value;
@@ -137,6 +137,151 @@ async fn endpoints() {
     assert_eq!(health("maintain", at), no_role_at("maintain", at));
 }
 
+/// A command in the folder of an installation whose engines are those of `db`.
+fn in_folder(folder: &Path, db: &TempDb, args: &[&str]) -> (Option<i32>, String) {
+    let postgres = env(db, &[]);
+    let postgres = postgres.iter().find(|(k, _)| *k == "BIGBROTR_POSTGRES_URL");
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(args)
+        .current_dir(folder)
+        .env_remove("BIGBROTR_CONFIG")
+        .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(db))
+        .env("BIGBROTR_POSTGRES_URL", &postgres.unwrap().1)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].map(|said| String::from_utf8(said).unwrap());
+    (out.status.code(), said.concat())
+}
+
+// Property: an installation made with every answer left as it is removes no event, however old: its rule is "all", it waits
+// for no yes, and a maintain that has done the work of its nights leaves each event and each copy. Source of truth: the
+// four events of this test, the oldest of eleven years ago.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn as_installed_it_removes_nothing() {
+    let db = TempDb::new().await;
+    Box::pin(events_of(&db, &[10, 400, 2_000, 4_000])).await;
+    let pg = db.postgres();
+    let closed = "UPDATE collect_stop SET clean = true";
+    pg.batch_execute(closed).await.unwrap();
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    std::fs::create_dir(&folder).unwrap();
+    for args in [&["init", "--yes", "--no-start"][..], &["apply"]] {
+        let (code, said) = in_folder(&folder, &db, args);
+        assert_eq!(code, Some(0), "{args:?}: {said}");
+        assert!(!said.contains("bigbrotr keep"), "{said}");
+    }
+
+    let mut env = env(&db, &[]);
+    let others = [
+        "BIGBROTR_CLICKHOUSE_URL",
+        "BIGBROTR_CONFIG",
+        "BB_TEST_HOSTS",
+    ];
+    env.retain(|(k, _)| !others.contains(k));
+    env.push(("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)));
+    let file = folder.join("bigbrotr.toml");
+    env.push(("BIGBROTR_CONFIG", file.to_str().unwrap().to_owned()));
+    let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
+    let maintain = Collect::role("maintain", &env, &[], Stdio::null());
+    wait_until("the count of all", &maintain, || async {
+        let sql = "SELECT toUInt64(sum(events)) FROM kind_hour WHERE number IN (SELECT number FROM counted_now)";
+        count(sql).await == 4
+    })
+    .await;
+    let (ended, log) = maintain.term().await;
+    assert_eq!(ended.code(), Some(0), "{log}");
+    for table in ["events", "copy_changes"] {
+        let sql = format!("SELECT count() FROM {table}");
+        assert_eq!(count(&sql).await, 4, "{table}: {log}");
+    }
+    let (_, said) = in_folder(&folder, &db, &["keep", "--json"]);
+    let doc: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        (&doc["in_force"]["events"], &doc["waits"]),
+        (&"all".into(), &Value::Null)
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+// Property: a smaller `[keep]` takes nothing by `apply`, which says so and names the command of the yes; that command
+// counts what would go; a code that is not the one of this change does nothing; the right one puts the rule in force, and
+// says yes to no later change. Source of truth: the five events of this test, two of them older than three months, and the
+// row `keep_rule`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_says_yes_to_one_change() {
+    let db = TempDb::new().await;
+    Box::pin(events_of(&db, &[10, 40, 70, 170, 200])).await;
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    std::fs::create_dir(&folder).unwrap();
+    let good = |args: &[&str]| {
+        let (code, said) = in_folder(&folder, &db, args);
+        assert_eq!(code, Some(0), "{args:?}: {said}");
+        said
+    };
+    let doc = || serde_json::from_str::<Value>(&good(&["keep", "--json"])).unwrap();
+    let set = |from: &str, to: &str| {
+        let path = folder.join("bigbrotr.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let [from, to] = [from, to].map(|keep| format!("events = \"{keep}\""));
+        assert!(text.contains(&from), "{text}");
+        std::fs::write(path, text.replace(&from, &to)).unwrap();
+    };
+    let left = async || -> (u64, i64) {
+        let events = "SELECT count() FROM events";
+        let events = db.clickhouse().query(events).fetch_one().await.unwrap();
+        let floor = "SELECT floor FROM keep_rule";
+        let floor = db.postgres().query_one(floor, &[]).await.unwrap().get(0);
+        (events, floor)
+    };
+
+    good(&[
+        "init",
+        "--yes",
+        "--no-start",
+        "--keep",
+        "all",
+        "--relay",
+        "wss://relay.example.org",
+    ]);
+    assert_eq!(doc()["waits"], Value::Null);
+    set("all", "3mo");
+    let said = good(&["apply"]);
+    for words in ["older events", "Nothing was removed", "bigbrotr keep"] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    let asked = doc();
+    assert_eq!(asked["in_force"]["events"], "all");
+    assert_eq!(asked["file"]["events"], "3mo");
+    let months = asked["waits"]["months"].as_array().unwrap();
+    let events: u64 = months.iter().map(|m| m["events"].as_u64().unwrap()).sum();
+    assert_eq!(events, 2, "{asked}");
+    let code = asked["waits"]["code"].as_str().unwrap();
+
+    let (exit, said) = in_folder(&folder, &db, &["keep", "--confirm=00000000"]);
+    assert_eq!(exit, Some(2), "{said}");
+    assert!(said.contains("for another change"), "{said}");
+    assert_eq!(left().await, (5, 0));
+
+    good(&["keep", &format!("--confirm={code}")]);
+    let is = doc();
+    assert_eq!(
+        (&is["in_force"]["events"], &is["waits"]),
+        (&"3mo".into(), &Value::Null)
+    );
+    assert!(left().await.1 > 0);
+
+    set("3mo", "5mo");
+    good(&["apply"]);
+    assert_eq!(doc()["in_force"]["events"], "5mo");
+    set("5mo", "3mo");
+    good(&["apply"]);
+    let (exit, said) = in_folder(&folder, &db, &["keep", &format!("--confirm={code}")]);
+    assert_eq!(exit, Some(2), "{said}");
+    assert_eq!(doc()["in_force"]["events"], "5mo");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// Writes one event of `days` days ago for each of `ages`, with its copy, by an import of three days ago.
 async fn events_of(db: &TempDb, ages: &[u64]) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
@@ -171,7 +316,7 @@ async fn events_of(db: &TempDb, ages: &[u64]) {
     writer.finish().await.unwrap();
 }
 
-// Property: a shorter `keep` in the file takes nothing from the record, also after a kill, until a person says yes to it
+// Property: a shorter `events` of `[keep]` in the file takes nothing from the record, also after a kill, until a person says yes to it
 // by its code; then the maintain that runs takes what is older, by day, and the numbers of it stay. One below the floor
 // stops maintain before anything. Source of truth: the five events of this test, two of them older than three
 // months and the month in which these begin, which stays whole.
@@ -188,8 +333,8 @@ async fn what_the_file_takes_waits_for_a_yes() {
     let path = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
     let text = std::fs::read_to_string(path).unwrap();
     let write = |keep: &str| {
-        let keep = format!("[collect]\nkeep = \"{keep}\"\n");
-        std::fs::write(path, text.replacen("[collect]\n", &keep, 1)).unwrap();
+        let keep = format!("[keep]\nevents = \"{keep}\"\n");
+        std::fs::write(path, format!("{text}{keep}")).unwrap();
     };
     let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
     let events = "SELECT count() FROM events";
@@ -209,7 +354,7 @@ async fn what_the_file_takes_waits_for_a_yes() {
     let out = bigbrotr(&["maintain"], &env);
     let said = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(2), "{said}");
-    let floor = "the 3 newest months are never removed";
+    let floor = "the newest 3 months always stay";
     assert!(said.contains(floor), "{said}");
 
     write("3 months");
@@ -313,8 +458,8 @@ async fn prune_waits_for_its_release() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
     let file = format!("{}/release_{name}.toml", env!("CARGO_TARGET_TMPDIR"));
-    let of_file = "[collect]\nrelays = [\"wss://relay.example.com\"]\nsince = \"none\"\n[resources]\nmemory = \"6GB\"\n\
-                   disk_free_min = \"1GB\"\n";
+    let of_file = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[keep]\nevents = \"new\"\n[machine]\nmemory = \"6GB\"\n\
+                   disk_free = \"1GB\"\n";
     std::fs::write(&file, of_file).unwrap();
     let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
     env.retain(|(k, _)| {
@@ -375,7 +520,7 @@ async fn prune_waits_for_its_release() {
         .unwrap();
     let dump = format!("{}/release_{name}.jsonl", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&dump, synthetic_at(1, 1_704_100_000)[0].to_json()).unwrap();
-    let import = command(&["import", &dump, "--name", "x"]);
+    let import = command(&["import", &dump]);
     wait_until("the wait of the import", &import, async || {
         import.count("the import waits for a prune") > 0
     })

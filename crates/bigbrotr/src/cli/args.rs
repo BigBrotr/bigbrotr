@@ -13,78 +13,6 @@ use crate::upgrade::Version;
 
 use super::read::AsFile;
 
-/// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
-// The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
-#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct InitArgs {
-    /// Which relays: discovered, or the best N of the seed list as seeds:N
-    #[arg(long, value_name = "WHICH", conflicts_with = "relay")]
-    pub(crate) relays: Option<String>,
-    /// Only this relay; repeat it for more than one
-    #[arg(long, value_name = "URL")]
-    pub(crate) relay: Vec<String>,
-    /// What to store of each event
-    #[arg(long, value_enum, value_name = "LEVEL")]
-    pub(crate) store: Option<StoreLevel>,
-    /// How far back history goes: all, 180d, 2025-01, 2025-01-01 or none
-    #[arg(long, value_name = "SINCE")]
-    pub(crate) since: Option<String>,
-    /// The memory of the whole installation, as 9GB; default: the computed need
-    #[arg(long, value_name = "SIZE")]
-    pub(crate) memory: Option<String>,
-    /// Only these kinds: numbers and ranges, as 0,3,30000-30099
-    #[arg(long, value_name = "LIST")]
-    pub(crate) kinds: Option<String>,
-    /// The level of the encrypted kinds; full keeps the ciphertext
-    #[arg(long, value_enum, value_name = "LEVEL")]
-    pub(crate) encrypted: Option<KeepLevel>,
-    /// The most content of an event of a kind that people do not read, as 16KiB; default: none, every content
-    #[arg(long, value_name = "SIZE")]
-    pub(crate) content_max: Option<String>,
-    /// The kinds of the text search: text, all, a list as 1,30023, or off for no search
-    #[arg(long, value_name = "KINDS")]
-    pub(crate) search: Option<String>,
-    /// The data folder; default: ./data
-    #[arg(long, value_name = "DIR")]
-    pub(crate) data: Option<String>,
-    /// The backup target: file:///<folder> or s3://<bucket>/<prefix>
-    #[arg(long, value_name = "URL")]
-    pub(crate) backup: Option<String>,
-    /// Make the folder for a restore of the backups at this target; it asks nothing
-    #[arg(long, value_name = "URL", conflicts_with_all = [
-        "relays", "relay", "store", "since", "kinds", "encrypted", "search", "backup",
-    ])]
-    pub(crate) restore: Option<String>,
-    /// Ask nothing: every question without its flag takes its default
-    #[arg(long)]
-    pub(crate) yes: bool,
-    /// Write the files on a machine below the smallest supported memory, for another host
-    #[arg(long)]
-    pub(crate) force: bool,
-    /// Write only the secret files that are missing
-    #[arg(long, exclusive = true)]
-    pub(crate) secrets: bool,
-}
-
-/// `--store`: the answers of question 2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum StoreLevel {
-    Full,
-    Lean,
-    Meta,
-    /// Measure relays only
-    Nothing,
-}
-
-/// Any level (docs/spec/config.md#levels).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum KeepLevel {
-    Full,
-    Lean,
-    Meta,
-    Skip,
-}
-
 /// `relay list` (docs/spec/cli.md#relay): the filters and the order of `GET /v1/relays` (docs/spec/api.md).
 #[derive(clap::Args, Debug)]
 pub(crate) struct RelayListArgs {
@@ -344,11 +272,9 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity|probe|nip85` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key new identity|probe|nip85` · `key import identity <file>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
-    /// The keys of this installation: npubs and files, never a secret
-    Show,
     /// Make a new key; the old file stays beside it
     New {
         /// The key
@@ -368,7 +294,7 @@ pub(crate) enum KeyCmd {
     },
 }
 
-/// `token new <name>` · `token list` · `token remove <name>` (docs/spec/cli.md#short-commands).
+/// What changes the tokens; `token` alone shows them.
 #[derive(Subcommand, Debug)]
 pub(crate) enum TokenCmd {
     /// Make a token and print its secret, once
@@ -382,8 +308,6 @@ pub(crate) enum TokenCmd {
         #[arg(long, value_name = "N", default_value = bigbrotr_serve::tokens::UNLIMITED)]
         rows_per_minute: String,
     },
-    /// The name, the quota and the scope of each token, never a secret
-    List,
     /// End a token and every session made with it
     Remove {
         /// The name of the token
@@ -401,7 +325,7 @@ pub(crate) enum NewKey {
     Identity,
     /// The key of the test writes of [census] write_probe
     Probe,
-    /// The secret of the keys that sign the ranking, for [rank.publish]
+    /// The secret of the keys that sign the ranking, for publish = true in [rank]
     Nip85,
 }
 
@@ -474,7 +398,7 @@ pub(crate) enum BackupCmd {
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct RestoreArgs {
-    /// The target, s3://<bucket>/<prefix>; default: BIGBROTR_BACKUP_URL
+    /// The target, s3://<bucket>/<prefix>; default: that of the settings
     #[arg(value_name = "TARGET")]
     pub(crate) target: Option<String>,
     /// The installation, when the target has more than one

@@ -10,6 +10,7 @@ use bigbrotr_store::migrations::list;
 use clap::{Arg, ArgMatches, Command, CommandFactory, Id};
 
 use super::Cli;
+use super::{Failure, Out, Shell};
 use crate::render::form::DOT;
 use crate::render::screen::{WIDTH, pad, width, words};
 use crate::site::docs;
@@ -23,16 +24,17 @@ with the relays where each event was found.";
 const GROUPS: [(&str, &[&str]); 8] = [
     (
         "Start",
-        &["init", "installation", "status", "doctor", "config check"],
+        &["init", "installation", "status", "login-link", "doctor"],
     ),
     (
-        "Configure",
+        "Settings",
         &[
-            "config env",
+            "settings",
+            "apply",
+            "keep",
             "key",
             "token",
             "notify",
-            "open",
             "completions",
         ],
     ),
@@ -93,20 +95,39 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "init",
         &[
-            ("init", "the whole network, all history"),
+            ("init", "two questions"),
+            ("init --yes", "every default"),
             (
-                "init --relays seeds:20 --since 7d",
-                "a trial: 20 relays, one week",
+                "init --relays 20 --keep new",
+                "a trial: 20 relays, from now on",
             ),
             (
-                "init --relay wss://my.relay --encrypted full",
-                "a full copy of your own relay",
+                "init --relay wss://relay.example.com",
+                "only your own relay",
             ),
-            (
-                "init --kinds 0,3,10002,10050",
-                "profiles, follow and relay lists",
-            ),
-            ("init --store nothing", "measure relays, store no event"),
+            ("init --yes --set serve.port=7071", "any setting"),
+        ],
+    ),
+    (
+        "settings",
+        &[
+            ("settings", "what it is set to, and what that takes"),
+            ("settings keep", "what the settings of a table do"),
+            ("settings --all", "every setting"),
+        ],
+    ),
+    (
+        "apply",
+        &[
+            ("apply", "use a change of bigbrotr.toml"),
+            ("apply --no-start", "write the files only"),
+        ],
+    ),
+    (
+        "keep",
+        &[
+            ("keep", "what would go, and the question"),
+            ("keep --confirm=1a2b3c4d", "yes, in a script"),
         ],
     ),
     (
@@ -132,16 +153,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("health", &[("health collect", "")]),
     ("wait", &[("wait", "")]),
-    (
-        "config check",
-        &[
-            ("config check", "the file that the roles run"),
-            ("config check new.toml --strict", "a file before its use"),
-            ("config check --kinds 4,30023", "why a kind has its level"),
-        ],
-    ),
-    ("config env", &[("config env", "")]),
-    ("key show", &[("key show", "")]),
+    ("key", &[("key", "")]),
     (
         "key new",
         &[
@@ -150,14 +162,18 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("key import", &[("key import identity old-key.txt", "")]),
-    ("notify test", &[("notify test", "")]),
+    ("notify", &[("notify", "")]),
     (
-        "open",
+        "login-link",
         &[
-            ("open", ""),
-            ("open --token phone", "another token of the tokens file"),
+            ("login-link", ""),
+            (
+                "login-link --token phone",
+                "another token of the tokens file",
+            ),
         ],
     ),
+    ("token", &[("token", "")]),
     (
         "token new",
         &[
@@ -169,7 +185,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("token new site --rows-per-minute 200M", ""),
         ],
     ),
-    ("token list", &[("token list", "")]),
     ("token remove", &[("token remove phone", "")]),
     ("completions", &[("completions bash", "")]),
     (
@@ -445,7 +460,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("schema metrics", &[("schema metrics", "")]),
-    ("schema config", &[("schema config", "")]),
     ("schema alerts", &[("schema alerts", "")]),
     ("schema docs", &[("schema docs", "")]),
     ("schema openapi", &[("schema openapi", "")]),
@@ -464,6 +478,22 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 pub(crate) fn matches() -> Result<ArgMatches, clap::Error> {
     let plain = Cli::command().try_get_matches();
     plain.or_else(|_| command().try_get_matches())
+}
+
+/// `bigbrotr completions <shell>`: the completion script on stdout, from the command tree of this binary.
+pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
+    use clap_complete::Shell as Of;
+    let shell = match shell {
+        Shell::Bash => Of::Bash,
+        Shell::Zsh => Of::Zsh,
+        Shell::Fish => Of::Fish,
+    };
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut command(), "bigbrotr", &mut script);
+    let script = String::from_utf8(script).map_err(|e| {
+        Failure::internal("the completion script is not text".into(), e.to_string())
+    })?;
+    Ok(out.raw(&script))
 }
 
 /// The command tree with the help and the usage line of each command.

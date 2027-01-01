@@ -15,9 +15,8 @@ use serde::Serialize;
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use super::screen::{WIDTH, cut, places, width, words};
 use crate::cli::Style;
-use crate::config::GB;
 use crate::date::Date;
-use crate::doc::EstimateDoc;
+use crate::settings::size::GB;
 
 /// `—`: a value that is not measured (docs/spec/cli.md#output, "Not measured").
 pub(crate) const DASH: &str = "—";
@@ -34,19 +33,6 @@ const DAY_MS: i64 = 86_400_000;
 pub(crate) fn millions(n: u64) -> String {
     let tenths = (n + 50_000) / 100_000;
     format!("{}.{} M", tenths / 10, tenths % 10)
-}
-
-/// An estimate of a count: two digits, with `k`, `M` or `billion`: `3.0 M`, `26 M`, `530 k`.
-pub(crate) fn about(n: u64) -> String {
-    two_digits(
-        n,
-        &[
-            (1_000_000_000, " billion"),
-            (1_000_000, " M"),
-            (1_000, " k"),
-        ],
-        "",
-    )
 }
 
 /// An estimate of a size: two digits: `2.2 TB`, `530 GB`.
@@ -96,7 +82,7 @@ fn thousands_of(n: usize) -> String {
     thousands(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
+/// Bytes as GB with two decimals, the form of the shares table.
 pub(crate) fn gb(bytes: impl Into<u128>) -> String {
     let hundredths = (bytes.into() * 100 + u128::from(GB / 2)) / u128::from(GB);
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
@@ -137,49 +123,6 @@ pub(crate) fn range(low: String, high: String) -> String {
         _ if low == high => high,
         Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
         _ => format!("{low} to {high}"),
-    }
-}
-
-/// The disk of the text index: `disk` now or for history, and the growth in a month, which nothing gives for an archive.
-pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String {
-    let about = if at_most { "at most" } else { "about" };
-    match month.map(disk_size) {
-        Some(month) if disk > 0 => {
-            format!(
-                "text index {about} {} once, then {about} {month} a month",
-                disk_size(disk)
-            )
-        }
-        Some(month) => format!("text index {about} {month} a month"),
-        None => format!("text index {about} {}", disk_size(disk)),
-    }
-}
-
-/// `a backup target needs about 216 GB, then about 25 GB a month`; `None` where nothing is stored or known.
-pub(crate) fn backup_need(e: &EstimateDoc) -> Option<String> {
-    let word = if e.at_most || e.events_at_most {
-        "at most"
-    } else {
-        "about"
-    };
-    let (once, month) = (e.backup_target_bytes?, e.month_bytes?);
-    e.collects.then(|| {
-        format!(
-            "a backup target needs {word} {}, then {word} {} a month",
-            disk_size(once),
-            disk_size(month)
-        )
-    })
-}
-
-/// `in about 5 years`: whole months below two years, whole years from there on, a century at most.
-pub(crate) fn runway(months: u64) -> String {
-    match months {
-        0 => "in less than a month".to_owned(),
-        1 => "in about 1 month".to_owned(),
-        2..24 => format!("in about {months} months"),
-        24..1200 => format!("in about {} years", months / 12),
-        _ => "in more than 100 years".to_owned(),
     }
 }
 

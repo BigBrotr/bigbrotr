@@ -15,8 +15,7 @@ use bigbrotr_core::Level;
 use bigbrotr_core::doc::{AccessMode, Software, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
-    CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
-    TrafficPlan,
+    CollectPlan, DiskPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
 };
 use bigbrotr_query::meta::About;
 use bigbrotr_query::status;
@@ -208,8 +207,10 @@ fn loaded() -> Loaded {
     let threshold = Threshold::Bytes(10_000_000_000);
     Loaded {
         values: vec![KeyValue {
-            key: "collect.since".to_owned(),
+            key: "keep.events".to_owned(),
             value: "all".into(),
+            default: "all".into(),
+            help: "The events.".to_owned(),
         }],
         memory: MemorySplit {
             memory_bytes: 11_000_000_000,
@@ -231,43 +232,16 @@ fn loaded() -> Loaded {
             relays: 20,
             need_bytes: 10_000_000_000,
             seeds_date: Some("2026-12-01".to_owned()),
-            sockets: 40,
             live: 20,
             history_pool: 20,
-            socket_room: 800,
-            history_floor: 20,
-            socket_bytes: 589_824,
-            message_pool_bytes: 67_108_864,
             live_month_bytes: 1_000_000_000,
-            dedupe_map_bytes: 380_000_000,
-            working_memory_bytes: 500_000_000,
-            pool_floor_bytes: 200_000_000,
-            live_pool_bytes: 16_000_000,
-            history_cap_bytes: 100_000_000,
-            cold_total_bytes: 100_000_000,
-            cold_per_relay_bytes: 12_500_000,
-            max_event_size_bytes: 262_144,
-            message_limit_bytes: 263_168,
+            live_relays: None,
         }),
         disk: DiskPlan {
             refuse: threshold,
             collection_stop: threshold,
             history_stop: threshold,
             alert: threshold,
-        },
-        traffic: TrafficPlan {
-            bandwidth_bytes_per_s: None,
-            transfer_per_month_bytes: None,
-            live_relays: None,
-        },
-        filters: FilterPlan {
-            live_kinds: None,
-            live_known: true,
-            history_kinds: None,
-            live_only: Vec::new(),
-            live: "the kinds that a NIP names and those of the record; all kinds on a relay that takes no list"
-                .to_owned(),
-            history: "all kinds".to_owned(),
         },
         history_from: "all".to_owned(),
     }

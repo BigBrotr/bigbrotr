@@ -47,7 +47,7 @@ async fn status_hours(State(app): State<Arc<App>>, mut p: Params) -> Answer<Stat
     Ok(Document(app.installation.hours(last).await?))
 }
 
-/// The configuration as the last `bigbrotr config env` read it, with no secret, and the values derived from it
+/// The configuration as the last `bigbrotr apply` read it, with no secret, and the values derived from it
 #[utoipa::path(get, path = "/v1/config")]
 async fn config(State(app): State<Arc<App>>, p: Params) -> Answer<ConfigDoc> {
     p.done()?;

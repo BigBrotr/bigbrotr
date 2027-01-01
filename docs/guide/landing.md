@@ -146,7 +146,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   -e TZ="$(date +%z)" \
   -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 \
-  init --yes --relays seeds:20 --since 7d
+  init --yes --relays 20 --keep new
 
 # start it
 docker compose up -d

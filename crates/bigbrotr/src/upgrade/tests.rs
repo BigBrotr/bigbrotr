@@ -109,7 +109,7 @@ fn files(named: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 fn sums(compose: &str) -> String {
-    let sum = crate::deploy::env::sha256(compose.as_bytes());
+    let sum = crate::install::sha256(compose.as_bytes());
     format!(
         "{}  bigbrotr-linux-amd64\n{sum}  compose.yaml\n",
         "0".repeat(64)
@@ -397,7 +397,7 @@ async fn release_takes_the_place() {
          images\twarning: no digest: bigbrotr\n\
          backup\tthat of 2027-05-18 at s3 ok\n\
          compose\tkept compose.yaml.1.4.0\twrote compose.yaml (1.5.0)\n\
-         next\tbigbrotr config env\t(now runs 1.5.0: deploy/, the .env block, missing secrets, the key check)\n\
+         next\tbigbrotr apply --no-start\t(now of 1.5.0: the files of the services, and a secret that is missing)\n\
          next\tbigbrotr migrate --dry-run\t(optional: what the migrations do)\n\
          next\tdocker compose up -d\n\
          next\tbigbrotr doctor\n\

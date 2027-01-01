@@ -1,4 +1,4 @@
-//! `bigbrotr notify test` (docs/spec/cli.md#short-commands): one post and one heartbeat request by hand, so a wrong URL
+//! `bigbrotr notify`: one post and one heartbeat request by hand, so a wrong URL
 //! shows on the day it is set and not at the first real alert. It asks no engine and writes no `alert_state`.
 
 use std::path::{Path, PathBuf};
@@ -14,10 +14,9 @@ use super::{
     web,
 };
 use crate::cli::{Failure, Global, Out, Style};
-use crate::config::{self, seeds::Seeds};
-use crate::date;
 use crate::https::HttpsClient;
 use crate::key::shown;
+use crate::settings;
 
 /// `bigbrotr.notify.test/1`: what each alert target answered, never with a byte of its URL.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -57,7 +56,7 @@ enum TriedState {
     Off,
 }
 
-/// `bigbrotr notify test`: exit 0 when each target that is on answered 2xx, 1 when one did not, 2 when none is on.
+/// `bigbrotr notify`: exit 0 when each target that is on answered 2xx, 1 when one did not, 2 when none is on.
 pub(crate) fn command(global: &Global, out: &Out) -> u8 {
     crate::ended(test(global, out), out)
 }
@@ -84,7 +83,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         Failure::config(
             "no request was sent: an alert target file breaks a file rule".into(),
             why,
-            vec!["bigbrotr config check".into()],
+            vec!["bigbrotr doctor".into()],
         )
     })?;
     if targets.notify.is_none() && targets.heartbeat.is_none() {
@@ -95,13 +94,8 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
             gaps.into_iter().next().map_or_else(Vec::new, |gap| gap.fix),
         ));
     }
-    // A file that maintain refuses still leaves the targets to try, under the name of the install folder.
-    let checked = config::check(&global.config, date::today(), Seeds::load());
-    let config = checked
-        .sound()
-        .map(|(config, _)| config)
-        .unwrap_or_default();
-    let instance = crate::maintain::instance(&config, crate::env(crate::config::INSTANCE));
+    // Settings with an error still leave the targets to try.
+    let instance = settings::alone(global).unwrap_or_default().instance();
     let post = NotifyDoc::test(&instance, clock::now_ms());
     let client = web().map_err(|why| {
         Failure::internal("the TLS of the alert targets does not start".into(), why)

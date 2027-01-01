@@ -1,11 +1,11 @@
-//! What a release is and what its two files say, by their bytes alone: the version, which one an installation can take
-//! (docs/spec/deploy.md#which-release), the checksum and the images.
+//! What a release is and what its two files say, by their bytes alone: the version, which one an installation can take,
+//! the checksum and the images.
 
 use std::fmt;
 use std::str::FromStr;
 
 use super::{COMPOSE, SUMS};
-use crate::deploy::env::sha256;
+use crate::install::sha256;
 
 /// A release: three decimal numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -48,19 +48,19 @@ list of relays that comes with BigBrotr, the best first. The numbers are those o
 | | The best 20 relays of the seed list, 180 days | The whole network, all history (the default) |
 |---|---|---|
 | Machine | 4 cores, 4 GB of RAM, 1 TB of SSD: room for about 5 months | the memory of the next row available to BigBrotr, and 4 TB of SSD: room for about 8 months (2 TB: less than a month) |
-| Memory for BigBrotr | 3 GB | 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
+| Memory for BigBrotr | at least 3 GB | at least 5 GB for the relays of the seed list, 7 GB for 2,000 relays |
 | Disk, the events | about 258 to 367 GB once, then about 47 to 67 GB a month | about 826 GB to 1.17 TB once, then about 152 to 215 GB a month |
-| Disk, the search in their text (`--search off`: none) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
+| Disk, the search in their text (none with `kinds = "none"` under `[search]`) | about 39 GB once, then about 7.1 GB a month | about 123 GB once, then about 23 GB a month |
 | Traffic | about 0.45 TB a month, and at most 10 to 11 TB once for the history, over 20 to 33 days | about 2.1 TB a month, and at most 56 to 60 TB once for the history, over 20 to 33 days |
-| The command | `init --yes --relays seeds:20 --since 180d` | `init --yes` |
+| The command | `init --yes --relays 20 --keep 6mo` | `init --yes` |
 
-The smallest supported disk is an SSD of 250 GB. It has room for about 2 months of the best 20 relays with a shorter
-history, no large content and no search:
-`init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`.
+The smallest supported disk is an SSD of 250 GB. It has room for about 3 months of the best 20 relays from now on,
+with no large content and no search:
+`init --yes --relays 20 --keep new --set keep.text_max=16KiB --set search.kinds=none`.
 
 ## Install
 
-Linux on x86_64 or arm64 with Docker 27 or newer. An empty folder, a command that asks four questions, a command that
+Linux on x86_64 or arm64 with Docker 27 or newer. An empty folder, a command that asks two questions, a command that
 starts it:
 
 ```sh
@@ -69,15 +69,15 @@ mkdir bigbrotr && cd bigbrotr && \
 docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 docker compose up -d
-./bigbrotr status
+./bigbrotr login-link
 ```
 
-From the first release on, `curl -fsSL https://bigbrotr.com/install | sh` does the first two: it checks Docker, makes the
-folder and asks the questions.
+From the first release on, `curl -fsSL https://bigbrotr.com/install | sh` does all of it: it checks Docker, makes the folder, asks
+the questions, starts it and prints the link that opens the pages in a browser.
 
-Right after the start, for up to two minutes, `status` says `starting`: type it again.
-`./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
-best 20 relays and the third with `7d`.
+`./bigbrotr status` says how it is: right after the start, for up to two minutes, `starting`. Every setting stands in
+`bigbrotr.toml` with what it does: change one, then `./bigbrotr apply`. To try it small, put `--yes --relays 20 --keep new` behind
+`init`.
 
 **Remove it:** in the folder, `docker compose down --rmi all`, then delete the folder. The image that ran `init` is the last
 thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.

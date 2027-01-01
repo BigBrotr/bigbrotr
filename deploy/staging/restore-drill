@@ -11,7 +11,7 @@ fail() { echo "deploy/staging/restore-drill: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || fail "runs as root; run it as the user of deploy/staging/install"
 sha=$(readlink "$STAGING/current") || fail "no $STAGING/current: deploy/staging/install makes it"
 from=$STAGING/$sha dir=$STAGING/restore image=${IMAGE:-ghcr.io/bigbrotr/bigbrotr}:dev-$sha
-target=$(sed -n 's/^BIGBROTR_BACKUP_URL=//p' "$from/.env")
+target=$(sed -n 's/^to = "\(.*\)"$/\1/p' "$from/bigbrotr.toml")
 mkdir "$dir" || fail "a drill runs, or one was killed: take its project down, then remove $dir"
 end() {
   rc=$?
@@ -27,24 +27,21 @@ trap 'exit 1' INT TERM
 cd "$dir"
 
 cp "$from/seeds.txt" .
-sed -e 's|^name: .*|name: bigbrotr-staging-restore|' -e 's|ports: !override .*\]|ports: !override []|' \
-  "$from/compose.override.yaml" > compose.override.yaml
-mkdir -p data/clickhouse data/postgres
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -w "$dir" \
-  -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" \
-  init --yes --data "$dir/data" --backup "$target" > init.log 2>&1 || { cat init.log >&2; fail "init failed"; }
-# 0: a free port.
-printf '%s\n' COMPOSE_PROJECT_NAME=bigbrotr-staging-restore BIGBROTR_HTTP_PORT=0 \
-  BIGBROTR_EDGE_SUBNET=172.31.253.0/28 >> .env
+cp "$from/compose.override.yaml" .
+mkdir -m 700 secrets
 cp -p "$from/secrets/identity_key" secrets/
-./bigbrotr config env > /dev/null
+settings() { sed -e 's|^project = .*|project = "bigbrotr-staging-restore"|' -e "s|^data = .*|data = \"$dir/data\"|" \
+  -e 's|^edge_subnet = .*|edge_subnet = "172.31.253.0/28"|' -e 's|^sql_port = .*|sql_port = 28124|' -e 's|^port = .*|port = 27071|' "$1"; }
+settings "$from/bigbrotr.toml" > bigbrotr.toml
+mkdir data
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -v "${target#file://}:${target#file://}" -w "$dir" \
+  -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" apply --no-start > apply.log 2>&1 || { cat apply.log >&2; fail "apply failed"; }
 docker compose up -d --wait clickhouse postgres
 of=$(cd "$from" && ./bigbrotr backup --json | jq -er .installation) || fail "no backup at $target"
 night=$(./bigbrotr restore --of "$of" --json | jq -er .plan.night) || fail "no night of $of at $target"
 ./bigbrotr restore --of "$of" --confirm="$night"
-mv bigbrotr.toml.restored bigbrotr.toml
-./bigbrotr config check
-./bigbrotr config env > /dev/null
+settings bigbrotr.toml.restored > bigbrotr.toml
+./bigbrotr apply
 docker compose up -d --wait
 until ./bigbrotr backup --json | jq -e '.restoring == null' > /dev/null; do sleep 10; done
 ./bigbrotr doctor

@@ -312,7 +312,7 @@
         },
         "generated_current": {
           "title": "Generated current",
-          "description": "No input of `config env` changed after its last run; null with an error in the file or in the folder.",
+          "description": "bigbrotr.toml is as at the last `apply`; null with an error in the file or in the folder.",
           "type": [
             "boolean",
             "null"
@@ -333,7 +333,7 @@
         },
         "valid": {
           "title": "Valid",
-          "description": "`config check` finds no error in it.",
+          "description": "It has no error.",
           "type": "boolean"
         }
       },

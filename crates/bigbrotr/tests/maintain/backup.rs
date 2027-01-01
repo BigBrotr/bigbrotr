@@ -20,12 +20,10 @@ impl Place {
         for name in ["old", "new"] {
             std::fs::create_dir_all(folder.join(name)).unwrap();
         }
-        // As `bigbrotr config env` leaves them.
+        // As `bigbrotr apply` leaves it.
         let copies = folder.join("old").join(save::COPIES);
         std::fs::create_dir_all(&copies).unwrap();
-        for name in save::COPIED {
-            std::fs::write(copies.join(name), "").unwrap();
-        }
+        std::fs::write(copies.join(save::COPIED), "").unwrap();
         let target = object_store(db.name()).await;
         Place { folder, target }
     }

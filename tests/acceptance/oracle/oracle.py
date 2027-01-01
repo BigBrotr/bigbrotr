@@ -67,7 +67,7 @@ it in order on disk; the states of a run one relay at a time.
 import argparse, asyncio, base64, collections, contextlib, hashlib, io, itertools, json, math, os, random, re, shlex, ssl, struct, subprocess
 import sys, tempfile, time, tracemalloc, urllib.parse, urllib.request
 
-MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization (docs/spec/config.md#event-size)
+MAX_EVENT = 512 * 1024         # max_event_size, on the canonical compact serialization
 MAX_MESSAGE = MAX_EVENT + 1024  # the WebSocket message limit: max_event_size + 1 KiB
 STAGING = os.environ.get("STAGING") or \
     ("/data/staging/current" if os.path.exists("/data/staging/current/compose.yaml") else "/data/staging")

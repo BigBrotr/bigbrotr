@@ -12,12 +12,13 @@ use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::discover::Options;
 use bigbrotr_census::installation::Installation;
-use bigbrotr_census::places::Places;
+use bigbrotr_census::places::{self, Places};
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::Verdict;
 use bigbrotr_core::path::census_gap;
+use bigbrotr_core::service::Service;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -34,13 +35,14 @@ use serde_json::{Map, Value};
 use tokio::sync::{oneshot, watch};
 
 use crate::cli::{Failure, Global, Out, Role};
-use crate::config::seeds::Seeds;
-use crate::config::{self, Config, Directory, Relays, Service};
 use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
 use crate::key::KeyFile;
 use crate::login::User;
 use crate::machine;
+use crate::settings::seeds::Seeds;
+use crate::settings::value::{Relays, Vantage};
+use crate::settings::{self, Settings};
 
 /// The `fields` of the row of the census with `transfer`: what its connections `received` in this month, on top of `month`,
 /// which the run before left there (docs/spec/flow.md#transfer).
@@ -61,7 +63,7 @@ fn with_transfer(
 }
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
-/// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
+/// that `settings` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
 /// census gap of the file, which its start line logs, or of what the path carried (docs/spec/collect.md#learned-pace),
@@ -71,32 +73,30 @@ fn with_transfer(
 /// exit 0 and exit 130 leave it `stopped`, and a start ends that word first of all (`host::starts`).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
-    let seeds = Seeds::load();
-    let (config, loaded, mut keys) =
-        match config::start(&global.config, Service::Census, seeds.clone(), out) {
-            Ok((start, keys)) => (start.config, start.loaded, keys),
-            Err(code) => return code,
-        };
+    let (config, loaded, mut keys) = match settings::start(&global.running(), Service::Census, out)
+    {
+        Ok((start, keys)) => (start.settings, start.loaded, keys),
+        Err(code) => return code,
+    };
     if !config.runs_census() {
         tracing::info!(
             "census does not run: [collect] relays names none, and no ranking is sent to a relay"
         );
         return 0;
     }
-    let list = first_relays(seeds.as_ref(), &config.relays);
+    let list = first_relays(&config.collect.relays);
     let probe = keys.take(KeyFile::Probe);
-    let key = config.new_connections_per_second;
+    let key = config.machine.new_connections_per_second.0;
     let gap = census_gap(key);
-    let validate = matches!(config.relays, Relays::Discovered);
+    let validate = matches!(config.collect.relays, Relays::Discovered);
     let places = places(&config);
-    let directories = config.census.directories.iter();
     let discovery = Options {
-        directories: directories.filter_map(Directory::source).collect(),
+        directories: Vec::new(),
         // The two kinds that name relays: with neither stored with its tags, the census reads them itself.
         subscribe: [10_002, 30_166]
             .iter()
-            .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
-        own: config.serve.url.clone(),
+            .all(|k| matches!(config.keep.kinds.level(*k), Level::Meta | Level::Skip)),
+        own: config.serve.url.relay(),
     };
     let tor = match tor_proxy(&config) {
         Ok(tor) => tor,
@@ -181,7 +181,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let guard = config.guard(engines, tor).counts(received);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
-                .with_own_hosts(config.own_hosts.clone())
+                .with_own_hosts(config.machine.own_hosts.clone())
                 .with_learned_pace(key)
                 .with_probe(probe);
             let (clean, stopped) = oneshot::channel();
@@ -206,7 +206,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 &store,
                 held,
                 &net,
-                match &config.relays {
+                match &config.collect.relays {
                     Relays::Discovered => None,
                     Relays::Listed(list) => Some(list.as_slice()),
                 },
@@ -238,35 +238,33 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
 }
 
 /// The address databases of the file and the place that the rounds are measured from.
-pub(crate) fn places(config: &Config) -> Places {
+pub(crate) fn places(config: &Settings) -> Places {
     let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
     Places::new(
-        path(&config.census.geo_database),
-        path(&config.census.asn_database),
-        config.publish.vantage.of_rounds(),
+        path(&config.census.geo_database.0),
+        path(&config.census.asn_database.0),
+        match &config.publish.vantage {
+            Vantage::Auto => places::Vantage::Auto,
+            Vantage::Cell(cell) => places::Vantage::Cell(cell.clone()),
+            Vantage::Unsaid => places::Vantage::Off,
+        },
     )
 }
 
-/// The relays that a new census starts from and proves its own network with: the seed list, whose lines are canonical in
-/// a file that passed `config check`, else the relays that the file names, which it does in a build with no list.
-pub(crate) fn first_relays(
-    seeds: Option<&Result<Seeds, String>>,
-    relays: &Relays,
-) -> Vec<RelayUrl> {
-    match seeds {
-        Some(Ok(list)) => list
-            .lines
-            .iter()
-            .filter_map(|l| canonical(&l.url).ok())
-            .collect(),
-        _ => match relays {
-            Relays::Listed(own) => own.clone(),
-            Relays::Discovered => Vec::new(),
-        },
+/// The relays that a new census starts from and proves its own network with: the known ones, else in a build with no list
+/// those that the settings name.
+pub(crate) fn first_relays(relays: &Relays) -> Vec<RelayUrl> {
+    let known = Seeds::load().unwrap_or_else(|_| Seeds::none());
+    match relays {
+        Relays::Listed(own) if !known.is_known() => own.clone(),
+        _ => {
+            let urls = known.lines.iter().map(|line| canonical(&line.url));
+            urls.filter_map(Result::ok).collect()
+        }
     }
 }
 
-/// The dialer of the role: the dial `guard` of the installation (`Identity::guard`), and the one table of the process,
+/// The dialer of the role: the dial `guard` of the installation (`Settings::guard`), and the one table of the process,
 /// paced at the census gap `gap`.
 pub(crate) fn net<R: Resolve>(
     guard: Guard,
@@ -281,13 +279,13 @@ pub(crate) fn net<R: Resolve>(
 }
 
 /// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
-pub(crate) fn pools(config: &config::Config) -> Pools {
-    let first = first_relays(Seeds::load().as_ref(), &config.relays);
+pub(crate) fn pools(config: &Settings) -> Pools {
+    let first = first_relays(&config.collect.relays);
     Pools::new(&config.census.canary, &first)
 }
 
 /// What the file turns on: the write probe and publication.
-pub(crate) fn outward(config: &config::Config) -> status::Outward {
+pub(crate) fn outward(config: &Settings) -> status::Outward {
     status::Outward {
         probe: config.census.write_probe,
         publish: config.publish.enabled,

@@ -154,8 +154,11 @@ fn looks_at(
         reads_back_to: since
             .and_then(|day| u64::try_from(day.days()).ok())
             .map(|n| n * 86_400),
-        kept_shorter: kept(period.map(|period| &period.levels), value(config, "keep")),
-        auth_at_relays: value(config, "collect.auth") == Some(&Value::Bool(true)),
+        kept_shorter: kept(
+            period.map(|period| &period.levels),
+            value(config, "keep.events"),
+        ),
+        auth_at_relays: value(config, "collect.log_in") == Some(&Value::Bool(true)),
         memory_limit: Some(config.loaded.memory.memory_bytes),
         traffic_limit_a_month: status.traffic.as_ref().map(|traffic| traffic.cap_bytes),
     }
@@ -195,13 +198,12 @@ fn kept(
         })
     };
     let rules = levels.into_iter().flatten().filter_map(rule);
-    let keep = keep.and_then(Value::as_str).filter(|keep| *keep != "off");
-    let keep = keep.map(|keep| {
-        if keep.ends_with('B') {
-            format!("the newest months, in {keep}")
-        } else {
-            format!("the last {keep}")
-        }
+    let keep = keep.and_then(Value::as_str).filter(|keep| *keep != "all");
+    let keep = keep.map(|keep| match keep.strip_suffix("mo") {
+        Some(months) => format!("the last {months} months"),
+        None if keep == "new" => "only what is new since its start".to_owned(),
+        None if keep.ends_with('B') => format!("the newest months, in {keep}"),
+        None => format!("what is written since {keep}"),
     });
     keep.into_iter().chain(rules).collect()
 }

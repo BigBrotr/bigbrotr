@@ -101,6 +101,11 @@ impl<'a> Screen<'a> {
         self.answered();
     }
 
+    /// A sentence after its mark.
+    pub(crate) fn marked(&mut self, mark: Mark, sentence: &str) {
+        self.text(&format!("{} ", mark.show(self.style)), sentence);
+    }
+
     /// A name with no column of its own, then the facts beside it; those that its line does not hold stand under the
     /// text of the other lines.
     pub(crate) fn name(&mut self, name: &str, facts: &[String]) {

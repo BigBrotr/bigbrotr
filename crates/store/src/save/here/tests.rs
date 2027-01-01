@@ -20,25 +20,21 @@ impl Drop for Folder {
     }
 }
 
-// Property: a state has both files of the installation, or there is none: one that is missing, or that is no regular file, is
-// named, with the command that writes it. Source of truth: the files that the test writes.
+// Property: a state has the settings, or there is none: a file that is missing, or that is no regular file, is named, with the
+// command that writes it. Source of truth: the file that the test writes.
 #[test]
-fn a_state_has_every_setting_or_none() {
+fn a_state_has_the_settings_or_is_none() {
     let folder = Folder::new("settings");
     let missing = files_in(&folder.0).unwrap_err().to_string();
-    assert!(missing.contains("bigbrotr.toml"), "{missing}");
-    std::fs::write(folder.0.join("bigbrotr.toml"), "[keep]\n").unwrap();
-    std::fs::create_dir(folder.0.join("env")).unwrap();
+    assert!(missing.contains(COPIED), "{missing}");
+    let file = folder.0.join(COPIED);
+    std::fs::create_dir(&file).unwrap();
     let wrong = files_in(&folder.0).unwrap_err().to_string();
-    assert!(
-        wrong.contains("env") && wrong.contains("not a regular file"),
-        "{wrong}"
-    );
-    std::fs::remove_dir(folder.0.join("env")).unwrap();
-    std::fs::write(folder.0.join("env"), "A=1\n").unwrap();
-    let both = [("bigbrotr.toml", "[keep]\n"), ("env", "A=1\n")];
-    let both = both.map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()));
-    assert_eq!(files_in(&folder.0).unwrap(), both);
+    assert!(wrong.contains("not a regular file"), "{wrong}");
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "[keep]\n").unwrap();
+    let all = [(COPIED.to_owned(), b"[keep]\n".to_vec())];
+    assert_eq!(files_in(&folder.0).unwrap(), all);
 }
 
 // Property: keys that another user can read are refused, and no error repeats a byte of them. Source of truth: the text that

@@ -26,7 +26,6 @@ use bigbrotr_store::pg::rows::governor::{History, Live};
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role};
 
-use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
@@ -34,7 +33,6 @@ use crate::status::stages::{LIVE_LAG_S, Late, PARTS_CALM};
 use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
-use bigbrotr_query::status::relay_of;
 use bigbrotr_query::status::roles::{
     CAUSES, CLICKHOUSE_BUSY, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN,
     POSTGRES_RESTARTS, role_name,
@@ -42,6 +40,7 @@ use bigbrotr_query::status::roles::{
 pub(crate) use bigbrotr_query::status::roles::{
     COLLECT, LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
 };
+use bigbrotr_query::status::{Limits, relay_of};
 pub(crate) use eval::{Change, Evaluation, Previous, evaluate};
 pub(crate) use reference::{AlertRule, AlertRulesDoc};
 
@@ -197,7 +196,7 @@ impl Busy {
 pub(crate) struct Inputs {
     /// The rows were read. With `false` the free space alone is known.
     pub(crate) rows: bool,
-    /// The file runs a collect. With `false` the rules on its values do not exist (docs/spec/config.md#questions).
+    /// The file runs a collect. With `false` the rules on its values do not exist.
     pub(crate) collects: bool,
     /// The `governor` row is not stale.
     pub(crate) fresh: bool,
@@ -470,7 +469,7 @@ pub(crate) const RULES: &[Rule] = &[
         says: "PostgreSQL ended the connections of every role and started again, more than once; the usual cause is its \
                part of the memory",
         fix: "`docker compose logs postgres --tail 50` (signal 9: the kernel ended a process for its memory); a larger postgres in [resources.memory_parts] of \
-              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+              bigbrotr.toml, then `bigbrotr apply`",
     },
     Rule {
         name: CLICKHOUSE_RESTARTS,
@@ -487,7 +486,7 @@ pub(crate) const RULES: &[Rule] = &[
         says: "ClickHouse ended the connections of every role and started again, more than once; the usual cause is its \
                part of the memory",
         fix: "`docker compose logs clickhouse --tail 50`; a larger clickhouse in [resources.memory_parts] of \
-              bigbrotr.toml, then `bigbrotr config env && docker compose up -d`",
+              bigbrotr.toml, then `bigbrotr apply`",
     },
     Rule {
         name: CLICKHOUSE_BUSY,
@@ -683,7 +682,7 @@ pub(crate) const RULES: &[Rule] = &[
         says: "searches by id or tag, or statistics, are incomplete",
         fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
               that fails each time; for a killed maintain, a larger maintain in [resources.memory_parts] of bigbrotr.toml, \
-              then `bigbrotr config env && docker compose up -d`",
+              then `bigbrotr apply`",
     },
     Rule {
         name: "DiskLow",
@@ -969,8 +968,8 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[COLLECTION_PAUSED],
         read: in_rows,
         says: "search answers as off; collection and merges go on without the index",
-        fix: "`bigbrotr config env && docker compose up -d`, after enabled = false in [search], ends the alert; after \
-              enabled = true, with more memory in [resources], the same command builds the index again",
+        fix: "`bigbrotr apply`, after kinds = \"none\" in [search], ends the alert; with more memory in [machine] the same \
+              command builds the index again",
     },
     Rule {
         name: "PartsHigh",
@@ -1005,7 +1004,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.failed.is_some(),
         says: "a statistic cannot be counted: its answer has older numbers, or none",
         fix: "`docker compose logs maintain --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
-              no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
+              no room; when the memory is not enough at each try, a larger memory in [machine] of bigbrotr.toml",
     },
     Rule {
         name: "DiscoveryFailed",
@@ -1021,7 +1020,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.failed.is_some(),
         says: "relays that some events name are not found; the other events are read",
         fix: "`docker compose logs census --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
-              no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
+              no room; when the memory is not enough at each try, a larger memory in [machine] of bigbrotr.toml",
     },
 ];
 
@@ -1097,11 +1096,11 @@ fn refused_hosts(relays: &[Listed], now_ms: i64) -> (u32, u32) {
 pub(crate) fn inputs(
     rows: &Rows,
     relays: &[Listed],
-    keys: &FromKeys,
+    limits: &Limits,
     beside: &Beside,
     now_ms: i64,
 ) -> Result<Inputs, Unread> {
-    let view = match status::build(rows, &keys.limits(), now_ms) {
+    let view = match status::build(rows, limits, now_ms) {
         Ok(view) => Some(view),
         Err(Unread::NoRow) => None,
         Err(e) => return Err(e),
@@ -1115,7 +1114,7 @@ pub(crate) fn inputs(
     // The limits move with the largest partition, not in a minute: those of an old row hold on a disk that takes no new
     // one.
     let guards = row.map(GovernorRow::guards);
-    let roles = roles(rows, keys.limits().runs(), part, now_ms);
+    let roles = roles(rows, limits.runs(), part, now_ms);
     let mut collects = roles.iter().filter(|r| r.role == COLLECT);
     let collect_lives = collects.any(|r| r.life() != Life::Down);
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
@@ -1169,7 +1168,7 @@ pub(crate) fn inputs(
     let maintain = rows.roles.iter().find(|r| r.role == Role::Maintain);
     Ok(Inputs {
         rows: true,
-        collects: keys.collects,
+        collects: limits.collects,
         fresh: g.is_some(),
         engine_silent_ms: beside.engine_silent_ms,
         postgres_started_ms: beside.postgres_started_ms,

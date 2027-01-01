@@ -66,9 +66,7 @@ async fn served_equals_pushed() {
 
     let publishes = |relays: &str| {
         let seed = hex::encode(SEED);
-        format!(
-            "[rank]\nseeds = [\"{seed}\"]\n[rank.publish]\nenabled = true\nrelays = [{relays}]\n"
-        )
+        format!("[rank]\nseeds = [\"{seed}\"]\npublish = true\npublish_to = [{relays}]\n")
     };
     let of_census = env(&db, &urls);
     let (_, file) = of_census

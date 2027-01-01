@@ -7,7 +7,7 @@ name: site
 #   by hand (workflow_dispatch), which builds every tag. The binary of a tag: its release file
 #   bigbrotr-X.Y.Z-x86_64-linux-musl.tar.gz (#565), else the artefact of the green push run of the tagged commit.
 # - A release that becomes public: the same, by the same job. Its image and its files are there from then on, so the site
-#   then has /install from its tag and the landing page shows the short line (docs/spec/deploy.md#one-line).
+#   then has /install from its tag and the landing page shows the short line.
 # - By hand: gh workflow run pages.yml --ref dev [-f test_tag=v0.3.0]. test_tag tags the head in the runner only, builds
 #   /docs/X.Y/ from it beside /docs/dev/, and deploys nothing.
 # - Each month, from the newest green push run: /.well-known/security.txt ends ten to eleven months after its build. GitHub

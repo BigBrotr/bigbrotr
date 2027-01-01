@@ -60,7 +60,7 @@ pub struct StatusDoc {
     /// The services that run something else than the files say, the engines too, which `docker compose up -d` starts
     /// again; null when none was compared.
     pub not_applied: Option<Vec<String>>,
-    /// No input of `config env` changed after its last run.
+    /// No input of `apply` changed after its last run.
     pub generated_current: Option<bool>,
     // docs/spec/config.md#reload.
     /// The one way to apply the files; `[]`: nothing to do.
@@ -653,8 +653,8 @@ pub struct MaintainStatus {
 pub struct JobWait {
     /// Its name, as in `next`.
     pub job: String,
-    /// `live`: the live lag was past three times its target, and is not back at it; else the words for what has to end
-    /// first.
+    /// `live`: the live lag was past three times its target, and is not back at it; `your yes`: of `bigbrotr
+    /// keep`; else the words for what has to end first.
     #[serde(rename = "for")]
     pub of: String,
 }

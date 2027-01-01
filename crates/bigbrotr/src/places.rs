@@ -17,7 +17,7 @@ use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Args, Command, FromArgMatches, 
 
 use crate::cli::help::PARTS;
 use crate::cli::{Failure, Global, Out, RelayCmd};
-use crate::config::loaded;
+use crate::settings::show::loaded;
 use crate::{User, open, read};
 
 /// The places that this binary answers.
@@ -374,17 +374,14 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         None if out.json() => Form::Json,
         None => Form::Screen(out.screen(cmd.all)),
     };
-    let (config, derived) = crate::file_to_read(global);
+    let (config, fit) = crate::settings_to_read(global);
     let mut asked = Asked {
         names: cmd.names.clone(),
         parameters: cmd.parameters.clone(),
         filter: cmd.filter.clone(),
         section,
         form,
-        origin: config.serve.url.as_ref().map(|url| {
-            // `ws` becomes `http`, and `wss` becomes `https`
-            url.as_str().replacen("ws", "http", 1)
-        }),
+        origin: config.serve.url.text().map(str::to_owned),
     };
     if cmd.follow {
         asked
@@ -395,8 +392,8 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         asked.parameters.push(("limit".to_owned(), MOST.to_owned()));
     }
     let shown = Shown {
-        limits: derived.limits(),
-        loaded: loaded(&config, &derived, Some(&derived)),
+        limits: config.limits(&fit),
+        loaded: loaded(&config, &fit),
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
@@ -407,7 +404,7 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         let query = query.map_err(|e| Failure::read(&e))?;
         let coordination = Coordination::connect(&pg).await;
         let coordination = coordination.map_err(|e| Failure::store(&e))?;
-        let (about, name) = (read::about(&config), config.identity.name.clone());
+        let (about, name) = (read::about(&config), config.identity.name.0.clone());
         let installation = Installation::new(coordination, shown, about, name);
         // the tokens are of serve: where this process cannot read them, the answer has none
         let tokens = open::read(&open::file(|name| std::env::var(name).ok())).unwrap_or_default();

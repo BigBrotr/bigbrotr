@@ -19,8 +19,8 @@ use tokio::sync::watch;
 
 use super::actors::Listed;
 use super::stages::Tally;
-use crate::config::Config;
 use crate::date::unix_ms;
+use crate::settings::Settings;
 
 /// The proxy answers its greeting within this time, or it reads as down.
 pub(crate) const PROXY_WAIT: Duration = Duration::from_secs(5);
@@ -29,10 +29,10 @@ pub(crate) const PROXY_WAIT: Duration = Duration::from_secs(5);
 const CLOCK_EVERY: Duration = Duration::from_secs(10);
 
 pub(super) struct Reach<'a> {
-    pub(super) config: &'a Config,
+    pub(super) config: &'a Settings,
     /// `None`: `networks` has no `"tor"`.
     pub(super) tor: Option<Proxy>,
-    /// `None`: `[collect] auth` is off.
+    /// `None`: `[collect] log_in` is off.
     pub(super) signer: Option<Arc<Signer>>,
 }
 

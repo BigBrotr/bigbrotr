@@ -1,11 +1,11 @@
 """docs/guide/check --run-image: the blocks <!-- test: run:<name> --> of the guide on an installation.
 
 The blocks of one name are one session, in the order of SUMMARY.md: one shell on a terminal, in a folder of its own, as
-an operator types them. The services are those of the release compose.yaml, with the image of the run. No session
+an operator types them. The services are those that `init` of the image of the run writes. No session
 reaches a relay: the seed list of the run holds names that no resolver knows. Standard library only.
 
 The session `install` begins with the short line, on a copy of the site, and `hand` types the long line of the same page:
-the two folders have to be the same (docs/spec/deploy.md#one-line).
+the two folders have to be the same.
 """
 
 import contextlib
@@ -31,21 +31,16 @@ import guide
 SCRIPT = "https://bigbrotr.com/install"
 # The registry of release.yml: an image has its digest from a push.
 REGISTRY = "registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04"
-# As many names as the smallest installation of the guide takes (seeds:20), each with its share of the events.
+# As many names as the smallest installation of the guide takes (20 relays), each with its share of the events.
 SEEDS = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\n" + "".join(
     "wss://seed%d.example.net  # %.3f %.2f\n" % (n, 0.03 * n, 1 + 0.02 * n) for n in range(1, 21))
-# What the operator of a session answers to the questions of init: the best relays of the seed list, 20 of them, every
-# field, 7 days, the memory that they need.
-ANSWERS = ["2", "", "", "7d", ""]
+# What the operator of a session answers: 20 relays, from now on, and a yes to the start.
+ANSWERS = ["20", "new", ""]
 PROMPT = re.compile(r"\[[^\]\n]*\] $")
 # A command that runs init, and so asks its questions.
 ASKS = re.compile(r"\binit\b|/install \| sh")
-# What is of one run of init: the sum and the public half of a secret, the sum of a file with one of these, the day, and
-# what the host has free at that moment.
-OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+|(?<=toml[: ])[0-9a-f]{8}|(?<=secrets:)[0-9a-f]{8}"
-                 # The hash of what ClickHouse starts with, which has the sum of each password; the files of it are compared.
-                 r"|(?<=BIGBROTR_APPLIED: \")[0-9a-f]{16}\b|(?<= clickhouse:)[0-9a-f]{16}\b"
-                 r"|(?<= on )\d{4}-\d\d-\d\d|[\d.]+ GB available|[\d.]+ [GT]B free")
+# What is of one run of init: the sum of a file with a secret, and the public half of a key. A digest of an image is not.
+OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+")
 # restore asks for the night that it names above the question.
 CONFIRM = re.compile(r"Type the night to confirm: $")
 NIGHT = re.compile(r"night +(\d{4}-\d\d-\d\d)")
@@ -85,7 +80,7 @@ def tags_of(image):
 @contextlib.contextmanager
 def release_image(image, root, work):
     """The image that init of a session runs, and how each image name of this build begins: IMAGE in the form of a
-    release (deploy/release-images) at a registry of 127.0.0.1, with the seed list of the sessions."""
+    release (deploy/release/images) at a registry of 127.0.0.1, with the seed list of the sessions."""
     registry = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY)
     repository = "%s/bigbrotr" % docker("port", registry, "5000/tcp").split("\n")[0]
     # The name that install.sh makes: it takes no version of another form.
@@ -96,10 +91,7 @@ def release_image(image, root, work):
         (files / "seeds.txt").write_text(SEEDS, encoding="utf-8")
         docker("build", "--quiet", "--tag", repository + ":guide-runtime", "--file", "-", str(files), text=(
             "FROM %s\nCOPY seeds.txt /etc/bigbrotr/seeds.txt\nENV BIGBROTR_SEEDS=/etc/bigbrotr/seeds.txt\n" % image))
-        release = work / "release"
-        release.mkdir()
-        subprocess.run([str(root / "crates/bigbrotr/src/deploy/release-images"), repository, "guide",
-                        guide.workspace_version(root), str(release)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([str(root / "deploy/release/images"), repository, "guide"], check=True, stdout=subprocess.DEVNULL)
         docker("tag", repository + ":guide", released)
         yield repository + ":guide", repository + ":"
     finally:
@@ -132,9 +124,10 @@ def site(root, repository, work):
 
 
 def contents(folder):
-    """What init made in a folder: each path with its mode, and what is in a file; of a secret its length, and "?" for OWN."""
+    """What init made in a folder, without the data: each path with its mode, and what is in a file; of a secret its length,
+    and "?" for OWN."""
     out = {}
-    for path in sorted(folder.rglob("*")):
+    for path in sorted(p for p in folder.rglob("*") if p.relative_to(folder).parts[0] != "data"):
         name, holds = path.relative_to(folder).as_posix(), None
         if path.is_file():
             holds = len(path.read_bytes()) if name.startswith("secrets/") else OWN.sub("?", path.read_text(encoding="utf-8"))
@@ -179,63 +172,40 @@ class Receiver:
         self.server.server_close()
 
     def errors(self):
-        """notify test posts a line for a person in `text`, and asks the heartbeat URL once."""
+        """`notify` posts a line for a person in `text`, and asks the heartbeat URL once."""
         posts = [json.loads(body) for path, body in self.got if path == "/notify_url"]
         lines = [p.get("text") for p in posts if p.get("type") == "test"]
         out = []
         if not lines or not all(lines):
-            out.append("notify test: no post of the type test with a text at notify_url: %r" % posts)
+            out.append("notify: no post of the type test with a text at notify_url: %r" % posts)
         if not any(path == "/heartbeat_url" for path, _ in self.got):
-            out.append("notify test: no request at heartbeat_url")
+            out.append("notify: no request at heartbeat_url")
         return out
 
 
 @contextlib.contextmanager
-def engine_images(own, release, work):
-    """The environment in which Compose runs the engines under image names of this run, and the call that gives them
-    these names: the page of the removal takes the images of the installation away, and other projects of this host use
-    the engines by the names that they have there. The proxy has a port of its own on 127.0.0.1 in the place of 80 and 443,
-    and curl finds the public name there."""
-    config = docker("compose", "-f", str(release), "--profile", "proxy", "config", "--no-interpolate", "--format", "json")
-    pinned = {name: service["image"] for name, service in json.loads(config)["services"].items()
-              if not service["image"].startswith(own)}
-    names = {service: "guide-%d/%s:run" % (os.getpid(), service) for service in pinned}
+def proxy_of_run(work):
+    """The environment in which curl finds the public name of a page, and the compose.override.yaml that gives the proxy a port
+    of 127.0.0.1 in the place of 80 and 443."""
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
-    services = {service: {"image": name} for service, name in names.items()}
-    services["proxy"]["ports"] = "@ports@"
-    override = work / "images.yaml"
-    override.write_text(json.dumps({"services": services}).replace(
-        '"@ports@"', '!override ["127.0.0.1:%d:443"]' % port), encoding="utf-8")
     (work / ".curlrc").write_text(
         'connect-to = "%s:443:127.0.0.1:%d"\ncacert = "%s/run-install/bigbrotr/data/caddy/caddy/pki/authorities/local/root.crt"\n'
         % (DOMAIN, port, work), encoding="utf-8")
-
-    def tag():
-        for service, image in pinned.items():
-            if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode != 0:
-                docker("pull", "--quiet", image)
-            docker("tag", image, names[service])
-
-    try:
-        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override, "CURL_HOME": str(work)}, tag
-    finally:
-        subprocess.run(["docker", "rmi", *names.values()], capture_output=True)
+    return {"CURL_HOME": str(work)}, 'services: {proxy: {ports: !override ["127.0.0.1:%d:443"]}}' % port
 
 
-def guarded(line, own):
-    """The line of a page, behind a look at what it takes: a line that removes images ends the session when one of them
-    has no name of this run. `bash -e` goes on after `a && b` when `a` fails, so such a line gets an end of its own."""
-    if line in ("./bigbrotr status", "./bigbrotr open"):
-        # Until collect has given its first tick, and serve listens, some seconds after `up -d`, there is no answer: the
+def guarded(line):
+    """The line of a page as the session types it. `bash -e` goes on after `a && b` when `a` fails, so such a line gets an
+    end of its own."""
+    if line in ("./bigbrotr status", "./bigbrotr login-link"):
+        # Until collect has given its first tick, and serve listens, some seconds after the start, there is no answer: the
         # page says to type it again. The line itself is typed last, so its error ends the session.
         return ["for _ in {1..60}; do %s > /dev/null 2>&1 && break; sleep 1; done" % line, line]
     if line.endswith("/install | sh"):
-        return [line, 'cp -a bigbrotr "$PWD.made"']  # before the next lines change it
-    if "--rmi" not in line:
-        return [line + " || exit" if "&&" in line else line]
-    return ["if docker compose config --images | grep -Ev '^(guide-%d/|%s)'; then" % (os.getpid(), re.escape(own)),
-            "  echo 'the image above is not of this run: nothing was removed'; exit 1", "fi", line]
+        # Before the next lines change it.
+        return [line, 'mkdir "$PWD.made"', 'tar -C bigbrotr --exclude=./data -cf - . | tar -C "$PWD.made" -xf -']
+    return [line + " || exit" if "&&" in line else line]
 
 
 def swapped(command, values):
@@ -246,12 +216,17 @@ def swapped(command, values):
     command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
     if command.endswith("/deploy/build-image"):
         command += " %s %s" % (values["runtime"], values["image"])
-    if "BIGBROTR_DOMAIN=" in command:
-        command += "; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy"
+    # Other projects of this host use the engines too: only what this run named goes.
+    command = command.replace("--rmi all", "--rmi local")
+    if "|https = true|" in command:
+        command += "; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy; echo '%s' > compose.override.yaml" % (
+            values["proxy"])
+    if "|# https = false|" in command:
+        command += "; rm compose.override.yaml"
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
-def play(blocks, folder, env, receiver, own, document=None):
+def play(blocks, folder, env, receiver, document=None):
     """Runs the blocks, each a ("page:line", lines), in one shell on a terminal; gives the error of the session or
     None. Each answer of the API has to fit `document`, the OpenAPI document of the version that runs."""
     script = [ASK]
@@ -269,7 +244,7 @@ def play(blocks, folder, env, receiver, own, document=None):
             elif answers.asked(line):
                 return "%s: the answer goes into a pipe, where nothing holds it against openapi.json: %s" % (where, line)
             else:
-                script += guarded(line, own)
+                script += guarded(line)
     file = folder.with_suffix(".sh")
     file.write_text("\n".join(script) + "\n", encoding="utf-8")
     pid, terminal = pty.fork()
@@ -333,16 +308,16 @@ def run(commands, image, root):
         return []
     errors = []
     document = json.loads(docker("run", "--rm", image, "schema", "openapi"))
-    # The backup folder is on another disk than the data, and each host has /dev/shm. A container has its own one, so
-    # `config check` of a session calls that folder missing.
+    # The backup folder is on another disk than the data, and each host has /dev/shm.
     with tempfile.TemporaryDirectory(prefix="guide-session-") as work, \
             tempfile.TemporaryDirectory(prefix="guide-session-", dir="/dev/shm") as usb, \
             Receiver() as receiver:
         work = Path(work)
+        proxy_env, proxy = proxy_of_run(work)
         with release_image(image, root, work) as (own, repository), \
-                engine_images(repository, work / "release/compose.yaml", work) as (files, tag), \
                 site(root, repository.removesuffix(":"), work) as script:
-            values = {"image": own, "big": str(work / "big"), "usb": usb, "tree": str(root), "runtime": image, "script": script}
+            values = {"image": own, "big": str(work / "big"), "usb": usb, "tree": str(root), "runtime": image, "script": script,
+                      "proxy": proxy}
             (work / "big").mkdir()  # else `sudo install -d` of a page makes it for root, and no cleanup can remove it
             for name in dict.fromkeys(name for name, _, _ in commands):
                 # The session that builds the image runs its own one.
@@ -356,11 +331,10 @@ def run(commands, image, root):
                 project = "guide-%d-%s" % (os.getpid(), name.partition(":")[2])
                 env = {k: os.environ[k] for k in ("HOME", "PATH", "USER") if k in os.environ}
                 env.update(LANG="C.UTF-8", TERM="xterm", NO_COLOR="1", COMPOSE_PROGRESS="plain",
-                           COMPOSE_PROJECT_NAME=project, **files)
-                tag()  # the session before took the names away
+                           COMPOSE_PROJECT_NAME=project, **proxy_env)
                 before = tags_of(image)
                 try:
-                    error = play(list(blocks.items()), folder, env, receiver, repository, document)
+                    error = play(list(blocks.items()), folder, env, receiver, document)
                 finally:
                     # The container of a command that was cut is none of a service, so `down` leaves it.
                     of_project = "label=com.docker.compose.project=" + project
@@ -376,6 +350,6 @@ def run(commands, image, root):
                     error = same_folder(made, folder / "bigbrotr")
                 if error:
                     errors.append(error)
-        if not errors and any("notify test" in command for _, _, command in commands):
+        if not errors and any("bigbrotr notify" in command for _, _, command in commands):
             errors = receiver.errors()
     return errors

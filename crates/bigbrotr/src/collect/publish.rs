@@ -29,8 +29,9 @@ use futures_util::future::join_all;
 
 use super::facts::places::Places;
 use super::reach::offset_of;
-use crate::config::{Config, Vantage};
 use crate::key::random;
+use crate::settings::Settings;
+use crate::settings::value::Vantage;
 
 const EVERY: Duration = Duration::from_secs(60);
 /// The relays whose record is read at once.
@@ -78,28 +79,28 @@ pub(crate) struct Publish {
 impl Publish {
     /// What the settings turn on: `signer` signs the events about relays, and `asked` is what is asked of them.
     pub(super) fn of(
-        config: &Config,
+        config: &Settings,
         signer: Option<Arc<Signer>>,
         asked: Option<Asked>,
     ) -> Publish {
-        let (about_relays, ranks) = (&config.publish, &config.rank.publish);
+        let (about_relays, rank) = (&config.publish, &config.rank);
         let signer = signer.filter(|_| about_relays.enabled);
         Publish {
             monitor: signer.map(|signer| Monitor {
                 signer,
                 to: about_relays.relays.clone(),
-                served_at: config.serve.relay().cloned(),
+                served_at: config.relay(),
                 place: match &about_relays.vantage {
                     Vantage::Auto => Place::Auto,
                     Vantage::Cell(cell) => Place::Cell(cell.clone()),
                     Vantage::Unsaid => Place::Unsaid,
                 },
-                name: config.identity.name.clone(),
-                nip05: config.identity.nip05.clone(),
-                contact: config.identity.contact.clone(),
+                name: config.identity.name.0.clone(),
+                nip05: config.identity.nip05.0.clone(),
+                contact: config.identity.contact.0.clone(),
                 asked,
             }),
-            ranks: ranks.enabled.then(|| ranks.relays.clone()),
+            ranks: rank.publish.then(|| rank.publish_to.clone()),
         }
     }
 }

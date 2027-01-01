@@ -1,6 +1,6 @@
 # Page
 
-Inline commands are parsed too: `bigbrotr config check --strict`; a placeholder is not: `bigbrotr relay show <url>`.
+Inline commands are parsed too: `bigbrotr settings --all`; a placeholder is not: `bigbrotr relay show <url>`.
 
 <!-- test: docs -->
 ```sh
@@ -13,7 +13,7 @@ bigbrotr schema json \
 <!-- test: held.sh -->
 
 ```console
-$ ./bigbrotr config check > /dev/null
+$ ./bigbrotr settings > /dev/null
 ```
 
 <!-- test: run:install -->

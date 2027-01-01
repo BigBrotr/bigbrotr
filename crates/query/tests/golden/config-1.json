@@ -2,22 +2,26 @@
   "format": "bigbrotr.config/1",
   "values": [
     {
-      "key": "resources.memory",
-      "value": "16GB"
-    },
-    {
       "key": "collect.relays",
-      "value": "discovered"
+      "value": "discovered",
+      "default": "discovered",
+      "help": "The relays. \"discovered\": it starts from a list of known relays and finds the others by itself. A list: only these, as [\"wss://relay.example.com\"]. An empty list: none; the record holds what you import."
     },
     {
       "key": "collect.networks",
       "value": [
         "clearnet"
-      ]
+      ],
+      "default": [
+        "clearnet"
+      ],
+      "help": "The networks. \"tor\" starts a Tor proxy, and with it the .onion relays are read too."
     },
     {
-      "key": "collect.since",
-      "value": "all"
+      "key": "machine.memory",
+      "value": "16GB",
+      "default": "auto",
+      "help": "The memory of all its services together. \"auto\": half of this machine, or more when the relays need it, and at most three quarters."
     }
   ],
   "memory": {
@@ -26,32 +30,32 @@
       {
         "service": "clickhouse",
         "bytes": 10404299809,
-        "why": "1.34 GB to work, and 69% of what is left"
+        "why": "the record, and every read of it"
       },
       {
         "service": "collect",
         "bytes": 4857502686,
-        "why": "0.79 GB to work, and 31% of what is left"
+        "why": "the relays that it reads at one time"
       },
       {
         "service": "postgres",
         "bytes": 268435456,
-        "why": "buffers, connections and a health check"
+        "why": "how far each relay was read"
       },
       {
         "service": "serve",
         "bytes": 268435456,
-        "why": "answers and the archive relay"
+        "why": "the pages, the API and the relay"
       },
       {
         "service": "census",
         "bytes": 134217728,
-        "why": "a round of checks"
+        "why": "the checks of the relays"
       },
       {
         "service": "maintain",
         "bytes": 67108864,
-        "why": "its jobs"
+        "why": "the daily work"
       }
     ],
     "rank_bytes": 0
@@ -61,23 +65,10 @@
     "relays": 1812,
     "need_bytes": 15100000000,
     "seeds_date": "2026-12-01",
-    "sockets": 2212,
     "live": 1812,
     "history_pool": 400,
-    "socket_room": 4120,
-    "history_floor": 40,
-    "socket_bytes": 589824,
-    "message_pool_bytes": 67108864,
     "live_month_bytes": 92000000000,
-    "dedupe_map_bytes": 380000000,
-    "working_memory_bytes": 500000000,
-    "pool_floor_bytes": 200000000,
-    "live_pool_bytes": 25600000,
-    "history_cap_bytes": 204800000,
-    "cold_total_bytes": 204800000,
-    "cold_per_relay_bytes": 25600000,
-    "max_event_size_bytes": 262144,
-    "message_limit_bytes": 263168
+    "live_relays": null
   },
   "disk": {
     "refuse": {
@@ -92,19 +83,6 @@
     "alert": {
       "bytes": 62000000000
     }
-  },
-  "traffic": {
-    "bandwidth_bytes_per_s": null,
-    "transfer_per_month_bytes": null,
-    "live_relays": null
-  },
-  "filters": {
-    "live_kinds": null,
-    "live_known": false,
-    "history_kinds": null,
-    "live_only": [],
-    "live": "all kinds",
-    "history": "all kinds"
   },
   "history_from": "all",
   "config_loaded": {

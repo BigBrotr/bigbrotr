@@ -47,7 +47,7 @@ def shares(rows):
 
 def disk(rows, minimum):
     """Free disk above the history guard, in status/1 and by df, against the guard of status/1 and our own: 5/3 of
-    disk_free_min (docs/spec/flow.md#disk)."""
+    disk_free of [machine]."""
     bad = []
     for r in rows:
         least = None
@@ -58,7 +58,7 @@ def disk(rows, minimum):
         else:
             least = 0 if minimum == "0" else size(minimum)
         if None in (least, r["free"], r["df"], r["guard"]) or min(r["free"], r["df"]) <= max(least * 5 / 3, r["guard"]):
-            bad.append("at %d: free %s, df %s, guard %s, disk_free_min %s" % (r["t"], r["free"], r["df"], r["guard"], least))
+            bad.append("at %d: free %s, df %s, guard %s, disk_free %s" % (r["t"], r["free"], r["df"], r["guard"], least))
     return bad
 
 
@@ -150,10 +150,10 @@ def verdict(what, bad, text=""):
 def judge(run, start_ms, seconds, toml):
     start = start_ms // 1000
     with open(toml, "rb") as f:
-        resources = tomllib.load(f).get("resources", {})
-    rate = resources.get("bandwidth", "5MB/s")
-    if rate == "0":
-        sys.exit("samples: bandwidth = \"0\" in %s: history has no rate to be judged against" % toml)
+        machine = tomllib.load(f).get("machine", {})
+    rate = machine.get("bandwidth", "5MB/s")
+    if rate == "none":
+        sys.exit("samples: bandwidth = \"none\" in %s: history has no rate to be judged against" % toml)
     with open(os.path.join(run, "status.jsonl")) as f:
         rows = [r for r in map(json.loads, f) if r["t"] >= start]
     ticks = {}
@@ -168,7 +168,7 @@ def judge(run, start_ms, seconds, toml):
     ok &= verdict("shares", shares(rows), "copies resolved in RAM at least %s, repeated bodies at most %s" % (
         min((r["dedupe"] for r in rows if r["dedupe"] is not None), default=None),
         max((r["repeated"] for r in rows if r["repeated"] is not None), default=None)))
-    ok &= verdict("free disk", disk(rows, resources.get("disk_free_min", "auto")))
+    ok &= verdict("free disk", disk(rows, machine.get("disk_free", "auto")))
     ok &= verdict("history", history(rows, size(rate.removesuffix("/s"))))
     bad, worst = credit(sorted(ticks.items()), start, seconds)
     ok &= verdict("credit", bad, "largest distance from the median %.0f%%" % (100 * worst))

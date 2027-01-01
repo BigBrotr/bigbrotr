@@ -8,7 +8,7 @@
 # 2. every kind of page that a visitor with no login gets (docs/spec/web.md#pages), from a second `serve` of the same build with
 #    `access = "public"`, beside the first for the time of the script: status 200, in the browser too, 0 errors of the Nu
 #    HTML Checker and 0 violations of the WCAG 2.2 A and AA rules by axe-core in headless Chromium.
-# 3. a new installation goes public by the steps of docs/spec/deploy.md#public, with the internal CA of Caddy: `config check`
+# 3. a new installation goes public by the steps of the guide, with the internal CA of Caddy: `apply`
 #    ends with 0, the stack starts, and through the proxy `/` gives 200 and `/v1/status` 401.
 # Tools: docker, docker compose, gh, git, jq, sha256sum, curl, uv, java, python3, npx, chromium, chromedriver, tar.
 set -eu
@@ -20,7 +20,6 @@ VNU_SHA256=d035e0e95b96ff100859bd7604e5bb1f05700d7bc60ea86d92b2cf46c6956e21
 AXE_VERSION=4.14.1
 AXE_CORE_VERSION=4.14.1
 AXE_CORE_SHA256=e6b0ce02b84d892e2e33e403485e7f3d6c29e2be6df65daf44d89ba564139745
-# shellcheck disable=SC2119 # no argument: the artefact of the commit under test
 candidate
 staging "${1:-}"; stack=$DIR
 work=$(mktemp -d "${TMPDIR:-/tmp}/acc-pages.XXXXXX")
@@ -307,17 +306,13 @@ done < "$work/addresses"
 echo "$ACC_NAME: axe-core $AXE_CORE_VERSION: 0 WCAG 2.2 A and AA violations"
 
 # 3. Going public by the page.
-caddy=$(sed -n 's/^ *image: *\(caddy[^ ]*\).*/\1/p' "$CANDIDATE/compose.yaml" | head -n 1)
-[ -n "$caddy" ] || acc_fail "the compose.yaml of the build names no Caddy image"
-install public --relays seeds:20 --since none; p=$DIR
+install public --relays 20 --keep new; p=$DIR
 sed -i '/^services:$/a\  proxy: {ports: !override ["127.0.0.1::80", "127.0.0.1::443"]}' "$p/compose.override.yaml"
 mkdir -p "$p/local/caddy" && echo "tls internal" > "$p/local/caddy/tls.caddy"
-sed -i -e '/^BIGBROTR_DOMAIN=/d' -e '/^COMPOSE_PROFILES=/d' "$p/.env"
-printf 'BIGBROTR_DOMAIN=bigbrotr.test\nCOMPOSE_PROFILES=proxy\n' >> "$p/.env"
-grep -q '^# access = "private"' "$p/bigbrotr.toml" || acc_fail "the bigbrotr.toml of init has no line '# access = \"private\"' in [serve]"
-sed -i 's|^# access = "private".*|access = "public"\nurl = "wss://bigbrotr.test/relay"|' "$p/bigbrotr.toml"
-bb "$p" config check > "$p/config-check.out" 2>&1 || { tail -n 20 "$p/config-check.out" >&2; acc_fail "config check after the steps of the page exited non-zero"; }
-bb "$p" config env > /dev/null || acc_fail "config env after the steps of the page failed"
+set_to "$p" serve.access '"public"'
+set_to "$p" serve.url '"https://bigbrotr.test"'
+set_to "$p" serve.https true
+bb "$p" apply --no-start > "$p/apply.out" 2>&1 || { tail -n 20 "$p/apply.out" >&2; acc_fail "apply after the steps of the page exited non-zero"; }
 (cd "$p" && docker compose up -d > up.out 2>&1) || { tail -n 20 "$p/up.out" >&2; acc_fail "the public stack does not start"; }
 port=$(cd "$p" && docker compose port proxy 443 | sed 's/.*://')
 # A client that trusts nothing but the root of Caddy's own CA, at the place that the page names.

@@ -30,7 +30,7 @@ use bigbrotr_store::coordination::{Coordination, Ledger};
 use bigbrotr_store::disk::{self, Guards, TableSize, Volume};
 use bigbrotr_store::governor::{Months, PartitionBytes, PartitionName};
 use bigbrotr_store::lookup::Relays;
-use bigbrotr_store::ops::apply_steps;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, History, Live};
@@ -179,37 +179,31 @@ pub const WAITS: &str = "waits_for_lock";
 pub const HEARTBEAT: &str = "heartbeat";
 
 /// The parts of the installation that are not set up, from those that are (docs/spec/deploy.md#setup-gaps): the one
-/// list of `config check`, of the status row of maintain and of `status`. A gap never sets the verdict.
+/// list of `settings`, of the status row of maintain and of `status`. A gap never sets the verdict.
 pub fn setup_gaps(backup: bool, notify: bool, heartbeat: bool, ranking: bool) -> Vec<SetupGap> {
     // what to set, and then the way to apply it
-    let gap = |id, state, set: &[&str]| SetupGap {
+    let gap = |id, state, set: &str| SetupGap {
         id,
         state,
-        fix: set
-            .iter()
-            .map(|step| (*step).to_owned())
-            .chain(apply_steps())
-            .collect(),
+        fix: vec![set.to_owned(), APPLY.to_owned()],
     };
     [
         (!backup).then(|| {
-            let set = ["set BIGBROTR_BACKUP_URL in .env"];
-            gap(SetupId::Backup, SetupState::None, &set)
+            let set =
+                "write to in [backup] of bigbrotr.toml, as file:///mnt/usb/bigbrotr or s3://…";
+            gap(SetupId::Backup, SetupState::None, set)
         }),
         (!notify).then(|| {
-            let set = ["write the URL into the secret file secrets/notify_url"];
-            gap(SetupId::Notify, SetupState::Off, &set)
+            let set = "write the URL into the secret file secrets/notify_url";
+            gap(SetupId::Notify, SetupState::Off, set)
         }),
         (!heartbeat).then(|| {
-            let set = ["write the URL into the secret file secrets/heartbeat_url"];
-            gap(SetupId::Heartbeat, SetupState::Off, &set)
+            let set = "write the URL into the secret file secrets/heartbeat_url";
+            gap(SetupId::Heartbeat, SetupState::Off, set)
         }),
         (!ranking).then(|| {
-            let set = [
-                "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
-                "bigbrotr config check",
-            ];
-            gap(SetupId::Ranking, SetupState::Off, &set)
+            let set = "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory";
+            gap(SetupId::Ranking, SetupState::Off, set)
         }),
     ]
     .into_iter()
@@ -620,7 +614,7 @@ impl View {
         doc.config_hash = file.hash;
         if file.error.is_some() {
             doc.config_error = file.error;
-            doc.config_fix = Some(vec!["bigbrotr config check".to_owned()]);
+            doc.config_fix = Some(vec!["bigbrotr settings".to_owned()]);
             return self;
         }
         let Some(now) = file.installed else {
@@ -648,7 +642,11 @@ impl View {
         doc.not_applied = doc.config_applied.map(|_| left);
         doc.generated_current = Some(now.current);
         let left = doc.config_applied == Some(false) || !now.current;
-        doc.config_fix = Some(if left { apply_steps() } else { Vec::new() });
+        doc.config_fix = Some(if left {
+            vec![APPLY.to_owned()]
+        } else {
+            Vec::new()
+        });
         self
     }
 }

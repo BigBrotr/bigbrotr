@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{Kind, KindRuns, clock};
+use bigbrotr_core::{KindRuns, clock};
 
 use crate::ops::compact;
 use crate::partition::OF_STANDING;
@@ -490,57 +490,6 @@ fn content_of(kinds: &KindRuns) -> String {
         .map(|[a, b]| format!("kind BETWEEN {a} AND {b}"));
     let is_one: Vec<String> = single.into_iter().chain(ranges).collect();
     format!("if({}, content, '')", is_one.join(" OR "))
-}
-
-/// The text that the index of an archive reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
-pub struct Content {
-    /// The bytes of the content, compressed.
-    pub compressed: u64,
-    /// Those of the part of `events` with the most text, uncompressed.
-    pub largest: u64,
-}
-
-/// The text of `kinds`: their share, by the lengths of the contents, of the column `content`, which holds that of each kind
-/// with `is_stored`. `None` while no part of `events` gives the size of its text, for ClickHouse has none for a compact
-/// part, below 10 MB. It reads one small column of the whole record: only a person asks for it.
-pub async fn content(
-    store: &Store,
-    kinds: &KindRuns,
-    is_stored: impl Fn(Kind) -> bool,
-) -> Result<Option<Content>, Error> {
-    let ch = store.clickhouse();
-    let content: Content = ch
-        .query(
-            "SELECT sum(column_data_compressed_bytes) AS compressed, max(column_data_uncompressed_bytes) AS largest \
-             FROM system.parts_columns \
-             WHERE database = currentDatabase() AND table = 'events' AND active AND column = 'content'",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the text of the archive"))?;
-    let of_kinds: Vec<(u16, u64)> = ch
-        .query("SELECT kind, sum(content_len) FROM events GROUP BY kind")
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the text of each kind"))?;
-    let stored = of_kinds.iter().map(|(k, bytes)| (Kind(*k), *bytes));
-    let stored = stored.filter(|(k, _)| is_stored(*k));
-    let (mut all, mut read) = (0u128, 0u128);
-    for (kind, bytes) in stored {
-        all += u128::from(bytes);
-        if kinds.contains(kind) {
-            read += u128::from(bytes);
-        }
-    }
-    if content.largest == 0 || all == 0 {
-        return Ok(None);
-    }
-    let share = |bytes: u64| u64::try_from(u128::from(bytes) * read / all).unwrap_or(bytes);
-    Ok(Some(Content {
-        compressed: share(content.compressed),
-        largest: share(content.largest),
-    }))
 }
 
 #[cfg(test)]

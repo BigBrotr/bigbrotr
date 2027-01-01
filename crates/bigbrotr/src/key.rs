@@ -1,7 +1,5 @@
-//! The key files (docs/spec/security.md#secrets), each read by the one loader of the secret files
-//! (`migrations::secret`): `parse_key`, the key file format (docs/spec/census.md#keys); `load`, the keys that the
-//! values of `bigbrotr.toml` need; and the commands `key show`, `key new` and `key import identity`
-//! (docs/spec/cli.md#key). No output, error or log holds a byte of a secret: a key is shown as its npub, a file by its
+//! The key files, each read by the one loader of the secret files (`migrations::secret`): `parse_key`, the key file
+//! format; `load`, the keys that the settings need; and the commands `key`, `key new` and `key import identity`. No output, error or log holds a byte of a secret: a key is shown as its npub, a file by its
 //! path and its mode.
 
 mod load;
@@ -14,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use crate::host::in_cli_service;
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey, Signer};
@@ -24,15 +21,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{
-    Action, COPY_OR_GIVE, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style, out_of_sight,
+    Action, COPY_OR_GIVE, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style, out_of_sight,
 };
 use crate::date::{Date, unix_ms};
-use crate::deploy::owner::Owner;
+use crate::install::owner::Owner;
 use crate::render::form::minute;
 use crate::render::inert::inert;
 use crate::render::screen::{Screen, WIDTH, width, words};
 pub(crate) use load::{
-    KeyFile, Keys, MOUNTED, Need, Needs, file_mode, identity, identity_npub, identity_signer,
+    IDENTITY_NPUB, KeyFile, Keys, MOUNTED, Need, Needs, identity_npub, identity_signer,
 };
 
 /// The one mode of a file that a key command writes.
@@ -42,17 +39,10 @@ const OFF_HOST: &str = "keep a copy off this host: it is never in a backup";
 /// The warning of a replaced identity key that no question gave.
 const ALLOW_LISTED: &str =
     "relays that allow-listed the old key (paid or member relays) must be told the new npub";
-/// How a role reads a new key: only the content of a file changed, so Compose alone would make no container again.
-const RESTART: &str =
-    "restart the roles that use it: docker compose up -d --force-recreate collect census";
-/// The same for the first or another probe key. `config env` stopped at `write_probe = true` while there was no key.
-const PROBE_ON: &str = "start the probe with it: \
-     bigbrotr config env && docker compose up -d --force-recreate census";
-const PROBE_OFF: &str = "the census uses it once [census] write_probe = true";
-/// The same for the NIP-85 secret.
-const NIP85_ON: &str = "publish with it: \
-     bigbrotr config env && docker compose up -d --force-recreate maintain";
-const NIP85_OFF: &str = "publishing starts only with [rank.publish] enabled = true";
+/// What gives the new key to the services.
+const USE: &str = "the services use it after: bigbrotr apply";
+const PROBE_OFF: &str = "the census uses it with write_probe = true in [census]";
+const NIP85_OFF: &str = "the ranking is signed with it with publish = true in [rank]";
 /// The warning of a replaced NIP-85 secret.
 const NEW_SERVICE: &str =
     "every service key is new: readers of the old one must change their kind 10040";
@@ -110,7 +100,7 @@ impl fmt::Display for BadKey {
     }
 }
 
-/// The key of a key file (docs/spec/security.md#secrets, "Key file format"): one line, `nsec1…` (NIP-19) or 64 hex
+/// The key of a key file: one line, `nsec1…` (NIP-19) or 64 hex
 /// characters in one case, then at most one newline; nothing else.
 pub(crate) fn parse_key(bytes: &[u8]) -> Result<(SecretKey, Form), BadKey> {
     let text = std::str::from_utf8(bytes).map_err(|_| BadKey::NotText)?;
@@ -210,7 +200,7 @@ pub(crate) enum NotWritten {
 }
 
 /// Writes `bytes` as the key file `path` with mode 0600 and keeps a file already there as `<name>.old-<today>`, mode
-/// 0600 (docs/spec/security.md#secrets). The bytes go to a new file in the same folder first, written to disk, and a
+/// 0600. The bytes go to a new file in the same folder first, written to disk, and a
 /// rename puts it in place, so `path` holds the old key or the new one, whole, at every instant. The old copy is a
 /// hard link, which fails when the name exists: two replacements of one day never lose a key. Returns the old copy,
 /// which keeps its owner; the new file goes to `owner`.
@@ -294,7 +284,6 @@ pub(crate) fn install(
     result
 }
 
-// docs/spec/cli.md#key.
 /// `bigbrotr.keys/1`: the keys of this installation, npubs and files only.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct ShowDoc {
@@ -356,9 +345,6 @@ pub(crate) struct WrittenDoc<F> {
     source_mode: Option<String>,
     /// The old file kept beside it; `null` when there was none.
     old_file: Option<String>,
-    /// The files that `config env` wrote after it, so `.env` names the new key; `[]` for a key file outside an install
-    /// folder.
-    generated: Vec<String>,
     /// What to know about the key.
     notes: Vec<String>,
 }
@@ -376,13 +362,13 @@ pub(crate) enum ImportFormat {
 }
 
 /// `bigbrotr key …`: on the files of `BIGBROTR_SECRETS_DIR`, the `secrets/` folder of the install folder in the `cli`
-/// service (docs/spec/deploy.md#cli-secrets).
-pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
+/// service.
+pub(crate) fn command(cmd: Option<KeyCmd>, global: &Global, out: &Out) -> u8 {
     let secrets = bigbrotr_store::ops::Facts::default().secrets;
     let identity = secrets.join("identity_key");
     let done = match cmd {
-        KeyCmd::Show => show(global, out),
-        KeyCmd::New { key, confirm } => match key {
+        None => show(global, out),
+        Some(KeyCmd::New { key, confirm }) => match key {
             NewKey::Identity => new(&IDENTITY, &identity, confirm.as_deref(), global, out),
             NewKey::Probe => {
                 let path = secrets.join("probe_key");
@@ -393,7 +379,7 @@ pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
                 new(&NIP85, &path, confirm.as_deref(), global, out)
             }
         },
-        KeyCmd::Import { file, .. } => import(&identity, &file, global, out),
+        Some(KeyCmd::Import { file, .. }) => import(&identity, &file, out),
     };
     crate::ended(done, out)
 }
@@ -431,8 +417,15 @@ fn shown_key(
     (Some(npub_text(service.public_key())), Some(view))
 }
 
+/// What the settings of this folder need; `None` with an error in them.
+fn needs(global: &Global) -> Option<Needs> {
+    let file = crate::settings::File::read(&global.own());
+    let needs = file.needs();
+    file.sound().is_ok().then_some(needs)
+}
+
 fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let read = crate::config::needs(&global.config).ok();
+    let read = needs(global);
     let wrong = read.is_none();
     let none = Needs::default();
     let needs = read.as_ref().unwrap_or(&none);
@@ -457,7 +450,7 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
             line.used_by.insert(0, EXPORT.0.to_owned());
             line.used_for.insert(0, EXPORT.1.to_owned());
         }
-        match crate::deploy::owner_of_key(&path)?.read(&path) {
+        match crate::install::owner_of_key(&path).read(&path) {
             Ok(secret) => {
                 let (key, _) =
                     parse_key(secret.bytes()).map_err(|why| bad_format(&path, why, file))?;
@@ -479,8 +472,8 @@ fn show(global: &Global, out: &Out) -> Result<u8, Failure> {
     let mut notes = vec![OFF_HOST.to_owned()];
     if wrong {
         notes.push(format!(
-            "the roles that use the keys are not known: {} has an error (bigbrotr config check)",
-            global.config.display()
+            "the roles that use the keys are not known: {} has an error (bigbrotr settings)",
+            global.own().display()
         ));
     }
     let doc = ShowDoc {
@@ -543,9 +536,9 @@ fn new(
     out: &Out,
 ) -> Result<u8, Failure> {
     let today = crate::date::today();
-    let owner = crate::deploy::owner_of_key(path)?;
+    let owner = crate::install::owner_of_key(path);
     let name = made.file.word();
-    let needs = crate::config::needs(&global.config).ok();
+    let needs = needs(global);
     // The first key of another file replaces nothing, and `init` made the first identity key.
     if made.file == KeyFile::Identity || given.is_some() || std::fs::symlink_metadata(path).is_ok()
     {
@@ -571,7 +564,7 @@ fn new(
         install(path, file_of(&key).as_bytes(), today, owner).map_err(|e| not_written(path, e))?;
     let mut notes = Vec::new();
     if given.is_some() && old.is_some() {
-        // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).
+        // No question said it (the relays that know the old one must be told).
         let nip85 = made.file == KeyFile::Nip85;
         notes.push(if nip85 { NEW_SERVICE } else { ALLOW_LISTED }.to_owned());
     }
@@ -579,11 +572,9 @@ fn new(
         .as_ref()
         .is_some_and(|needs| needs.all.iter().any(|need| need.file == made.file));
     let then = match (made.file, on) {
-        (KeyFile::Probe, true) => &[OFF_HOST, PROBE_ON][..],
-        (KeyFile::Probe, false) => &[OFF_HOST, PROBE_OFF],
-        (KeyFile::Nip85, true) => &[OFF_HOST, NIP85_ON],
-        (KeyFile::Nip85, false) => &[OFF_HOST, NIP85_OFF],
-        _ => &[OFF_HOST, RESTART],
+        (KeyFile::Probe, false) => [OFF_HOST, PROBE_OFF],
+        (KeyFile::Nip85, false) => [OFF_HOST, NIP85_OFF],
+        _ => [OFF_HOST, USE],
     };
     notes.extend(then.iter().map(|note| (*note).to_owned()));
     let (npub, view) = shown_key(made.file, &key, needs.as_ref());
@@ -598,17 +589,16 @@ fn new(
         form: Form::Nsec.as_str().into(),
         source_mode: None,
         old_file: old.as_deref().map(shown),
-        generated: named(global, path, &key, old.as_deref())?,
         notes,
     };
     Ok(out.document(&doc, |style| written_text(&doc, "new", style)))
 }
 
-fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Failure> {
-    // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
+fn import(path: &Path, from: &Path, out: &Out) -> Result<u8, Failure> {
+    // The format and the file rules of the file to import first, then the copy .
     let (bytes, source_mode) = source(from).map_err(|why| unusable(from, why))?;
     let (key, form) = parse_key(&bytes).map_err(|why| bad_format(from, why, KeyFile::Identity))?;
-    let owner = crate::deploy::owner_of_key(path)?;
+    let owner = crate::install::owner_of_key(path);
     let old =
         install(path, &bytes, crate::date::today(), owner).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
@@ -622,9 +612,8 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
         form: form.as_str().into(),
         source_mode,
         old_file: old.as_deref().map(shown),
-        generated: named(global, path, &key, old.as_deref())?,
         // The key came from a file that the user has: the copy exists.
-        notes: vec![RESTART.into()],
+        notes: vec![USE.into()],
     };
     Ok(out.document(&doc, |style| written_text(&doc, "imported", style)))
 }
@@ -640,7 +629,7 @@ fn source(from: &Path) -> Result<(Vec<u8>, Option<String>), Refused> {
     Ok((bytes, None))
 }
 
-/// The question of `key new` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who must be
+/// The question of `key new` on a terminal: the key it replaces, by its npub, and who must be
 /// told.
 fn question(made: &Made, path: &Path, today: Date, owner: Owner, needs: Option<&Needs>) -> String {
     let file = shown(path);
@@ -678,10 +667,12 @@ const EXPORT: (&str, &str) = ("export", "signs each folder");
 /// What stands in place of the roles of a key that no role uses with the values of the file.
 fn unused(name: &str) -> &'static str {
     match name {
-        "identity" => "used by no role: [collect] auth and [census.publish] enabled are off",
-        "probe" => "used by no role: [census] write_probe is off",
-        "nip85" => "used by no role: [rank.publish] enabled is off",
-        _ => "used by no role: [census.publish] enabled is off",
+        "identity" => {
+            "used by no role: log_in in [collect] and enabled in [census.publish] are off"
+        }
+        "probe" => "used by no role: write_probe in [census] is off",
+        "nip85" => "used by no role: publish in [rank] is off",
+        _ => "used by no role: enabled in [census.publish] is off",
     }
 }
 
@@ -707,7 +698,7 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
         let npub = key.npub.as_deref().map_or("none".to_owned(), inert);
         let Some(file) = &key.file else {
             let made = match key.name.as_str() {
-                "probe" => "made by: bigbrotr key new probe, when [census] write_probe = true",
+                "probe" => "made by: bigbrotr key new probe",
                 "nip85" => "made by: bigbrotr key new nip85",
                 _ => "the file that [census.publish] key_file names is not there",
             };
@@ -758,7 +749,7 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
     s.end()
 }
 
-/// The lines of `key new` and of `key import` (docs/spec/cli.md#key): `how` is `new` or `imported`, and an import has
+/// The lines of `key new` and of `key import`: `how` is `new` or `imported`, and an import has
 /// the form of the key and the mode of its file.
 fn written_text<F>(doc: &WrittenDoc<F>, how: &str, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
@@ -795,9 +786,6 @@ fn written_text<F>(doc: &WrittenDoc<F>, how: &str, style: &Style) -> String {
     if let Some(old) = &doc.old_file {
         s.whole("old file", &inert(old));
     }
-    if !doc.generated.is_empty() {
-        s.whole("wrote", &inert(&doc.generated.join(", ")));
-    }
     for note in &doc.notes {
         // A command that the line does not hold stands whole on the next one.
         match note.split_once(": ") {
@@ -811,39 +799,6 @@ fn written_text<F>(doc: &WrittenDoc<F>, how: &str, style: &Style) -> String {
     s.end()
 }
 
-/// Runs `config env` for the new `key`, so `.env` names it: the files that it wrote. The key is in place whatever the
-/// result, which a failure says with what was kept.
-fn named(
-    global: &Global,
-    path: &Path,
-    key: &SecretKey,
-    old: Option<&Path>,
-) -> Result<Vec<String>, Failure> {
-    crate::deploy::after_key(global, path).map_err(|failure| {
-        let problem = *failure.problem;
-        let kept = old.map_or_else(String::new, |old| {
-            format!(", the old one is kept as {}", shown(old))
-        });
-        let mut fix = problem.fix;
-        fix.push("bigbrotr config env".into());
-        Failure::new(
-            Class::Runtime,
-            ProblemType::Config,
-            format!(
-                "the new key is written, but .env does not name it: {}",
-                problem.title
-            ),
-            format!(
-                "{} holds {}{kept}; config env: {}",
-                shown(path),
-                npub(key),
-                problem.detail
-            ),
-            fix,
-        )
-    })
-}
-
 /// The signer of the key file at `path`, which belongs to `owner`; `None` when there is none. `Err` says why it cannot be
 /// used.
 pub(crate) fn signer_of(path: &Path, owner: Owner) -> Result<Option<Signer>, String> {
@@ -854,6 +809,11 @@ pub(crate) fn signer_of(path: &Path, owner: Owner) -> Result<Option<Signer>, Str
     };
     let (key, _) = parse_key(secret.bytes()).map_err(|why| why.to_string())?;
     Ok(Some(Signer::from(key)))
+}
+
+/// The npub of a key file that is not written yet.
+pub(crate) fn npub_of_new(bytes: &[u8]) -> Option<String> {
+    parse_key(bytes).ok().map(|(key, _)| npub(&key))
 }
 
 /// The npub of the same file.
@@ -912,7 +872,7 @@ fn unusable(path: &Path, why: Refused) -> Failure {
 }
 
 /// The file as a title names it, and with its whole path; `-` is standard input. A key typed in the place of the file
-/// is not printed again (docs/spec/security.md#secrets).
+/// is not printed again.
 fn named_path(path: &Path) -> [String; 2] {
     let text = path.to_string_lossy();
     if text == "-" {

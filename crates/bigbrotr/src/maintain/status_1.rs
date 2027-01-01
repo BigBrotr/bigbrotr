@@ -8,7 +8,7 @@ use bigbrotr_store::upkeep::Waits;
 use bigbrotr_store::upkeep::told::{Kept, Told};
 use serde_json::{Map, Value, json};
 
-use crate::config::size;
+use crate::settings::size;
 
 pub(super) fn write(told: &Told, next: &[NextJob], fields: &mut Map<String, Value>) {
     fields.insert("next".into(), json!(next));
@@ -48,7 +48,12 @@ fn waiting(told: &Told) -> Vec<JobWait> {
             of: of.to_owned(),
         })
     });
-    waits.collect()
+    let asks = told.kept.as_ref().is_some_and(|kept| kept.wish.is_some());
+    let keep = asks.then(|| JobWait {
+        job: "[keep]".to_owned(),
+        of: crate::keep::YES.to_owned(),
+    });
+    waits.chain(keep).collect()
 }
 
 fn space(told: &Told) -> Option<SpaceWait> {

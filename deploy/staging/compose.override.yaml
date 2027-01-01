@@ -1,16 +1,12 @@
-# The staging additions to the compose.yaml of a release (docs/spec/deploy.md#staging): deploy/staging/install puts this
-# file into the installation folder, as an operator does. The project bigbrotr-staging, so its containers and its
-# network are its own beside the development stack; ClickHouse on 127.0.0.1:28123, the development one holds 8123; every
-# container on the cores of staging, 24-27 (docs/spec/deploy.md#staging); the seed list of the folder.
-name: bigbrotr-staging
-
+# The staging additions to compose.yaml: deploy/staging/install puts this file into the installation folder, as a person
+# does. Every container on the cores of staging, and the seed list of the folder.
 x-role: &role
   cpuset: "24-27"
   environment: {BIGBROTR_SEEDS: /etc/bigbrotr/seeds.txt}
   volumes: ["./seeds.txt:/etc/bigbrotr/seeds.txt:ro"]
 
 services:
-  clickhouse: {cpuset: "24-27", ports: !override ["127.0.0.1:28123:8123"]}
+  clickhouse: {cpuset: "24-27"}
   postgres: {cpuset: "24-27"}
   tor: {cpuset: "24-27"}
   migrate: *role

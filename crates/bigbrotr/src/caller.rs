@@ -1,5 +1,5 @@
-//! `./bigbrotr` on the host (docs/spec/deploy.md#wrapper): what it tells this program about its caller, and the
-//! commands that it runs in the service `reader`, which stays up (docs/spec/deploy.md#reader-service). That container
+//! `./bigbrotr` on the host: what it tells this program about its caller, and the
+//! commands that it runs in the service `reader`, which stays up. That container
 //! gets no terminal: with one, the end of the caller is nothing that this program sees. So the wrapper names the
 //! streams that are a terminal, and gives a stdin that stays open as long as the caller is there.
 
@@ -10,7 +10,6 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::shell_word;
-use bigbrotr_store::applied::Installed;
 use clap::CommandFactory;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -22,8 +21,6 @@ const TERMINALS: &str = "BIGBROTR_TERMINALS";
 const NAME: &str = "BIGBROTR_NAME";
 /// Set by the wrapper for `doctor`: what `docker compose version --short` prints on the host.
 const COMPOSE: &str = "BIGBROTR_COMPOSE";
-/// In the service `reader`: the hash of each role and engine, from the install folder that it does not see.
-pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
 /// The commands of a container of their own, by what the service `reader` does not have for them. Every other word runs
 /// in `reader`: a read, and one that is no command, which has its answer at once and can write nothing.
@@ -32,6 +29,7 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
         "the right to write",
         &[
             "import",
+            "keep",
             "migrate",
             "prune",
             "rebuild",
@@ -47,22 +45,11 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
     ),
     (
         "a secret",
-        &[
-            "backup",
-            "doctor",
-            "key import",
-            "key new",
-            "key show",
-            "notify test",
-            "open",
-            "token list",
-            "token new",
-            "token remove",
-        ],
+        &["backup", "doctor", "key", "login-link", "notify", "token"],
     ),
     (
         "the install folder",
-        &["config check", "config env", "export", "init", "upgrade"],
+        &["apply", "export", "init", "settings", "upgrade"],
     ),
     (
         "nothing: Compose runs it",
@@ -88,7 +75,7 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The wrapper runs this command: it goes on after an upgrade with the `config env` of the new release.
+/// The wrapper runs this command, and starts the services after an `apply`.
 pub(crate) fn is_wrapper() -> bool {
     std::env::var_os(NAME).is_some()
 }
@@ -189,29 +176,6 @@ pub(crate) fn wait(out: &Out) -> Result<u8, Failure> {
     stopped.map_err(|e| Failure::internal("this program cannot wait".into(), e.to_string()))
 }
 
-/// What the service `reader` knows of the install folder: the hash of each role and engine. The files are those of the
-/// last `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
-pub(crate) fn installed() -> Option<Installed> {
-    if !is_in_reader() {
-        return None;
-    }
-    let roles = variable(ROLE_HASHES)?;
-    let of = |role: &str| {
-        let mut words = roles.split(' ');
-        let hash = words.find_map(|word| word.strip_prefix(role)?.strip_prefix(':'));
-        hash.unwrap_or_default().to_owned()
-    };
-    Some(Installed {
-        collect: of("collect"),
-        census: of("census"),
-        serve: of("serve"),
-        maintain: of("maintain"),
-        clickhouse: of("clickhouse"),
-        postgres: of("postgres"),
-        current: true,
-    })
-}
-
 /// `text` with the name that the person typed in each command of this program.
 pub(crate) fn named(text: &str) -> Cow<'_, str> {
     static TYPED: LazyLock<Option<String>> =
@@ -284,16 +248,16 @@ mod tests {
         for (text, want) in [
             ("bigbrotr status", "./b status"),
             (
-                "bigbrotr config env && docker compose up -d",
-                "./b config env && docker compose up -d",
+                "bigbrotr apply && docker compose ps",
+                "./b apply && docker compose ps",
             ),
             (
                 "in \"bigbrotr doctor --full\", then bigbrotr --help.",
                 "in \"./b doctor --full\", then ./b --help.",
             ),
             (
-                "sudo -u '#1000' bigbrotr config env",
-                "sudo -u '#1000' ./b config env",
+                "sudo -u '#1000' bigbrotr apply",
+                "sudo -u '#1000' ./b apply",
             ),
         ] {
             assert_eq!(with_name(text, "./b"), want);
@@ -307,7 +271,7 @@ mod tests {
             "bigbrotr has another version",
             "bigbrotr collect holds the lock",
             "./bigbrotr status",
-            "ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env",
+            "ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml apply",
             "/usr/bin/bigbrotr status",
             "my-bigbrotr status",
             "clickhouse client --user reader --database bigbrotr --ask-password",

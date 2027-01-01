@@ -9,9 +9,7 @@ name what changes for you.
 ## The steps
 
 1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a
-   backup, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
-   writes what this version needs, and names a key of `bigbrotr.toml` that it does not know. The installation runs on as
-   before.
+   backup, and keeps the old file as `compose.yaml.0.1.0`. The installation runs on as before.
 2. Did you start a `./bigbrotr rebuild` or a `./bigbrotr prune` that still runs? Let it end first: beside it the next step can
    stop, and then no relay is read until you type it again. `docker compose --profile cli top cli` shows such a command, and
    nothing when none runs.
@@ -19,13 +17,14 @@ name what changes for you.
 
 <!-- test: run:install -->
 ```sh
+./bigbrotr apply --no-start
 ./bigbrotr migrate --dry-run
 docker compose up -d
 ./bigbrotr doctor
 ```
 
-`migrate --dry-run` is there to read: which changes the databases get, and how long each takes. `docker compose up -d`
-makes the change. The old roles end their work first, so the start can take some minutes. `doctor` proves the result.
+`apply` writes what this version needs, and names a setting of `bigbrotr.toml` that it does not know. `migrate --dry-run` is
+there to read: which changes the databases get, and how long each takes. `docker compose up -d` makes the change. The old roles end their work first, so the start can take some minutes. `doctor` proves the result.
 
 With no [backup target](setup.md#backup) there is no way back, and `upgrade` asks you to confirm that.
 
@@ -47,15 +46,15 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   by itself.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
-- A command or a role ends with `clickhouse started without the users and rights of this build`: `config env` or the start after it
-  did not run. Type `./bigbrotr config env && docker compose up -d`; nothing was changed.
+- A command or a role ends with `clickhouse started without the users and rights of this build`: `apply` or the start after it
+  did not run. Type `./bigbrotr apply`; nothing was changed.
 - `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and
   their numbers do not fit this version. Nothing was changed. Go on with the old version, or give these numbers up with the
   command that `migrate` prints and upgrade again.
 - `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
   the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
   `compose.yaml.0.1.0` and `compose.yaml`:
-  - Both are the same: `mv compose.yaml.0.1.0 compose.yaml`, then `./bigbrotr config env && docker compose up -d`.
+  - Both are the same: `mv compose.yaml.0.1.0 compose.yaml`, then `./bigbrotr apply`.
   - One is not: the newer database has opened your data, so [go back with the backup](restore.md#rollback).
 
   To run the new version all the same, give it an empty data folder. It cannot read the old one.

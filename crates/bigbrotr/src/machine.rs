@@ -1,5 +1,5 @@
-//! The facts of this machine that `init` and `config check` compare the answers with (docs/spec/config.md#detection):
-//! the cores, the memory, and the disk of a folder. They choose nothing. A test reads them under another root than `/`.
+//! The facts of this machine that the settings fit themselves to:
+//! the cores, the memory, and the disk of a folder. A test reads them under another root than `/`.
 //! How fast the disk and the processor are is measured in `probe`.
 
 use std::fs;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_store::disk::Volume;
 
-use crate::deploy::env::{free, mount_of, nearest, seen, volume};
+use crate::install::host::{free, mount_of, nearest, seen, volume};
 
 pub(crate) mod probe;
 

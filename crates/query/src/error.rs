@@ -531,7 +531,7 @@ fn rank_unavailable(
                 o.as_of, o.nodes, o.edges, o.need_bytes, o.bound_bytes
             ),
             RETRY_NEXT_CUT_S,
-            "set a larger memory in [resources]".to_owned(),
+            "set a larger memory in [machine]".to_owned(),
         ),
         (Some(run), None) if run.converged => (
             RankSurface::ComputedAnew,

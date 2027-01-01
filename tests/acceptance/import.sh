@@ -33,7 +33,7 @@ if [ -n "${1:-}" ]; then
   hold "$b" collect census
   sed -i "/^services:\$/a\\  cli: {volumes: [\"$lines:/run/bigbrotr/lines:ro\"]}" "$b/compose.override.yaml"
   up "$b"
-  data=$(cd "$b" && cd "$(sed -n 's/^BIGBROTR_DATA=//p' .env | tail -n 1)" && pwd)
+  data=$(cd "$b" && cd "$(setting "$b" machine.data)" && pwd)
   ( while :; do du -sb "$data" 2> /dev/null | cut -f1; sleep 60; done > "$b/disk.txt" ) & du=$!
   trap 'kill "$du" 2> /dev/null; down_all' EXIT
   t0=$(date +%s)

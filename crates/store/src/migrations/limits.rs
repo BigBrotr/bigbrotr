@@ -1,6 +1,6 @@
 //! The limits of the reads (docs/spec/flow.md#reader-limits) and of the jobs (docs/spec/flow.md#jobs-limits): the
 //! memory of one query, the memory of all queries of one reader user, the reader concurrency, the spill of a job and
-//! the CPU shares follow the ClickHouse share of `memory` and the cores. `config env` writes them into the statements of
+//! the CPU shares follow the ClickHouse share of `memory` and the cores. `apply` writes them into the statements of
 //! `access.sql`, which ClickHouse runs at each start (`access::xml`), so a resize takes the new values with that start.
 
 use crate::client::Places;
@@ -37,7 +37,7 @@ const MAX_PUBLIC_QUERIES: u64 = 8;
 /// What the limits follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
-    /// The ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares).
+    /// The ClickHouse share of `[machine] memory` in bytes (docs/spec/config.md#shares).
     pub clickhouse_share: u64,
     /// The cores that the installation gives ClickHouse.
     pub cores: u64,

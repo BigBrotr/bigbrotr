@@ -20,7 +20,6 @@ use bigbrotr_store::testkit::TempDb;
 use super::*;
 
 use crate::collect::facts::mmdb;
-use crate::config::{Census, Publish, Vantage};
 use crate::record;
 
 /// The resolver of this test: each relay name to its address.
@@ -104,13 +103,10 @@ async fn engines(db: &TempDb) -> Vec<IpAddr> {
         .unwrap()
 }
 
-// Property: the census of an installation that only measures relays needs no other role: with the file that `init
-// --store nothing --relay URL` writes, on a database where no role ever ran, the first round is due in the slice of the
-// start, checks the one relay of the file and is stored at the end of the slice; no event, sighting or session is
-// written. Source of truth: docs/spec/census.md#rounds (a round ends at the next multiple of 5 minutes), #scope (a
-// listed relay is entered at the start and is due at once), docs/spec/config.md#questions (the answer `nothing`), and
-// the rows read here. What its connections received counts in its row, on top of what the run before left there
-// (docs/spec/flow.md#transfer).
+// Property: the census of an installation that keeps no event needs no other role: with one listed relay, on a database
+// where no role ever ran, the first round is due in the slice of the start, checks that relay and is stored at the end
+// of the slice; no event, sighting or session is written. What its connections received counts in its row, on top of
+// what the run before left there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_round_of_an_installation_that_stores_nothing() {
     let db = record::database().await;
@@ -122,12 +118,11 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     let answering = replay(CANARY).await;
     let list = [canary_url(&answering)];
 
-    let checked = crate::init::tests::checked_file(&["--store", "nothing", "--relay", &url]);
-    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
-    let (config, _) = checked.valid.unwrap();
+    let relays = format!("[collect]\nrelays = [\"{url}\"]\n");
+    let config = crate::settings::tests::of(&(relays + crate::settings::tests::ONLY_MEASURES));
     assert!(!config.collects());
-    let Relays::Listed(listed) = &config.relays else {
-        panic!("{:?}", config.relays);
+    let Relays::Listed(listed) = &config.collect.relays else {
+        panic!("{:?}", config.collect.relays);
     };
     for table in ["governor", "role_status", "relay_url"] {
         let sql = format!("SELECT count(*) FROM {table}");
@@ -136,14 +131,14 @@ async fn first_round_of_an_installation_that_stores_nothing() {
     }
 
     let received = Arc::<AtomicU64>::default();
-    let guard = config.identity.guard(engines(&db).await);
+    let guard = config.guard(engines(&db).await, None);
     let net = net(
         guard.counts(Arc::clone(&received)),
         Fixed(names),
         Arc::new(Skip::default()),
         &NetMetrics::default(),
         Coordination::connect(&db.postgres_url()).await.unwrap(),
-        bigbrotr_core::path::census_gap(config.new_connections_per_second),
+        bigbrotr_core::path::census_gap(config.machine.new_connections_per_second.0),
     );
     let store = db.store_as("census").await;
     let of = Installation::read(&store).await.unwrap();
@@ -163,7 +158,6 @@ async fn first_round_of_an_installation_that_stores_nothing() {
             tokio::task::yield_now().await;
         }
     };
-    let directories = config.census.directories.iter();
     cycle::run(
         &store,
         held,
@@ -171,7 +165,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
         Some(listed),
         places(&config),
         Options {
-            directories: directories.filter_map(Directory::source).collect(),
+            directories: Vec::new(),
             subscribe: true, // no kind is stored
             own: None,
         },
@@ -280,7 +274,7 @@ async fn checks_dial() {
     let clock: Arc<dyn Clock> = Arc::new(Skip::default());
     let gap = Duration::from_millis(200);
     let net = net(
-        crate::config::Identity::default().guard(engines),
+        crate::settings::defaults().guard(engines, None),
         Fixed(names),
         clock,
         &NetMetrics::default(),
@@ -319,18 +313,10 @@ async fn checks_dial() {
         (relays_at, 24, place),
         (Ipv4Addr::LOCALHOST, 32, mmdb::Value::Lost),
     ];
-    let of_file = crate::config::Config {
-        census: Census {
-            geo_database: database("Test-Country", &places_of),
-            asn_database: database("Test-ASN", &[(relays_at, 24, network)]),
-            ..Census::default()
-        },
-        publish: Publish {
-            vantage: Vantage::Cell("u0".into()),
-            ..Publish::default()
-        },
-        ..crate::config::Config::default()
-    };
+    let mut of_file = Settings::default();
+    of_file.census.geo_database.0 = database("Test-Country", &places_of);
+    of_file.census.asn_database.0 = database("Test-ASN", &[(relays_at, 24, network)]);
+    of_file.publish.vantage = crate::settings::value::Vantage::Cell("u0".into());
     // An `active` `unknown` relay is due at once, so the first round checks the three.
     let last = cycle::slice_end(now) / 1_000;
     let stop = async {

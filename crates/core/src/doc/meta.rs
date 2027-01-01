@@ -310,13 +310,13 @@ pub enum RankSurface {
 /// `surfaces.nip85`: where the NIP-85 assertions go. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Nip85Surface {
-    /// `[rank.publish] enabled = false`: none is signed.
+    /// `publish = false` in `[rank]`: none is signed.
     #[serde(rename = "off")]
     Off,
     /// By the relay interface of this installation.
     #[serde(rename = "served")]
     Served,
-    /// To `[rank.publish] relays`.
+    /// To `publish_to` in `[rank]`.
     #[serde(rename = "pushed")]
     Pushed,
     #[serde(rename = "served_and_pushed")]

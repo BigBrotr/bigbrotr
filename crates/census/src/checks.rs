@@ -299,12 +299,12 @@ impl<R> Net<R> {
         *self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The dialer of a census run, with `table` paced at `gap`, the census part of `[resources]
+    /// The dialer of a census run, with `table` paced at `gap`, the census part of `[machine]
     /// new_connections_per_second` (docs/spec/census.md#pace, rule 6): every open of a check or of a validation
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
     /// every dial path of the census takes this `Net`. The wait for a turn is outside the open timeout and `ms`
     /// (`net::dial::dial`), so a check that waits is late, never failed; its `at` stays the start of the check, the
-    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero. Here too
+    /// instant of its count. A zero gap paces nothing: the role passes the gap of `settings`, never zero. Here too
     /// the table takes the census part of the shared limits (`Part::CENSUS`, rules 2 and 3): 4 check sockets on an
     /// address, 2 requests to a host in any minute; a socket or a request beyond waits for its place.
     pub fn new(
@@ -369,7 +369,7 @@ impl<R> Net<R> {
         self
     }
 
-    /// The dialer of a run that learns the pace of the installation under the key `[resources]
+    /// The dialer of a run that learns the pace of the installation under the key `[machine]
     /// new_connections_per_second` (docs/spec/collect.md#learned-pace). After `in_role`, which says whether collect runs.
     pub fn with_learned_pace(mut self, key: u32) -> Net<R> {
         self.pacer = Some(Pacer::new(key, self.beside_live));

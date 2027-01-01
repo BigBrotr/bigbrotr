@@ -164,7 +164,7 @@ fn to_upgrade(s: &mut Screen<'_>, doc: &UpgradeDoc) {
 fn step(s: &mut Screen<'_>, style: &Style, command: &str, to: &str) {
     let [env, migrate, ..] = STEPS;
     let says = if command == env {
-        format!("(now runs {to}: deploy/, the .env block, missing secrets, the key check)")
+        format!("(now of {to}: the files of the services, and a secret that is missing)")
     } else if command == migrate {
         "(optional: what the migrations do)".into()
     } else {

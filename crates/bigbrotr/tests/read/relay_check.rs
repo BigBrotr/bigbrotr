@@ -588,8 +588,8 @@ async fn writes_without_collect() {
 }
 
 // Property: while another session holds the collect lock, a relay that the file lists keeps its row but for the counts,
-// and the text says so, and so does each relay with "discovered", and with no file; a file with an error ends the
-// command before it dials; a relay outside the list is written, and so is a blocked one of the list, which no collect
+// and the text says so, and so does each relay with "discovered"; a file with an error, or a named one that is not
+// there, ends the command before it dials; a relay outside the list is written, and so is a blocked one of the list, which no collect
 // reads. Source of truth: the lock taken here by its key, the
 // row as PostgreSQL gives it, the upgrades that the relay counts, and docs/spec/collect.md#class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -607,7 +607,7 @@ async fn no_write_while_collect_uses() {
         env
     };
     let discovered =
-        with_file("[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"32GB\"\n");
+        with_file("[collect]\nrelays = \"discovered\"\n[machine]\nmemory = \"32GB\"\n");
     let broken = with_file("[collect]\nrelays = 5\n");
     let mut missing = broken.clone();
     missing[0].1 += ".missing";
@@ -616,7 +616,7 @@ async fn no_write_while_collect_uses() {
     let lock = db.store().collect_lock().await.unwrap();
     // Each check takes 3 of the 12 connections of the relay: this test makes more checks than an hour gives.
     let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
-    for env in [&listed, &discovered, &missing] {
+    for env in [&listed, &discovered] {
         rested().await;
         let doc = check("7", env, 0).await;
         assert_eq!(
@@ -626,8 +626,10 @@ async fn no_write_while_collect_uses() {
         assert_eq!(takes().await, Value::Null, "{env:?}");
     }
     let dials = net.counters(0).upgrades.len();
-    let problem = check("7", &broken, 2).await;
-    assert_eq!(problem["type"], "/guide#config", "{problem}");
+    for env in [&broken, &missing] {
+        let problem = check("7", env, 2).await;
+        assert_eq!(problem["type"], "/guide#config", "{problem}");
+    }
     assert_eq!(net.counters(0).upgrades.len(), dials);
     rested().await;
     let set = listed.clone();
@@ -773,7 +775,7 @@ fn of(doc: &Value, key: &str) -> Vec<Value> {
 
 // Property: a relay that refuses a filter with no kinds is asked the known ones, once for the refused step and then for
 // each next one, and gets the class of its answers. A relay that asks for a login is asked with the identity key when
-// `auth = "on"`: it is `paged`, and its steps say `auth`; with `"off"` it has no class but `live`. The secret key is in
+// `log_in = true`: it is `paged`, and its steps say `auth`; with `false` it has no class but `live`. The secret key is in
 // no output. Source of truth: the replay modes `RefuseOpen` and `AuthReadOwn`, which checks the `AUTH`, and
 // docs/spec/collect.md#class, "The second filter".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -804,10 +806,10 @@ async fn refused_steps_are_asked_again() {
     std::fs::write(&key, SECRET).unwrap();
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
     std::fs::set_permissions(&key, mode).unwrap();
-    for (auth, class, last) in [("off", "live", "anon"), ("on", "paged", "auth")] {
+    for (log_in, class, last) in [(false, "live", "anon"), (true, "paged", "auth")] {
         let net = relay(old(5), nip77, Some(Hostile::AuthReadOwn)).await;
-        let (url, mut env) = command_env(&db, &net, &format!("auth-{auth}"), &[OTHER]).await;
-        with_lines(&mut env, &format!("auth = \"{auth}\""));
+        let (url, mut env) = command_env(&db, &net, &format!("log-in-{log_in}"), &[OTHER]).await;
+        with_lines(&mut env, &format!("log_in = {log_in}"));
         env.push(("BIGBROTR_IDENTITY_KEY_FILE", key.display().to_string()));
         let doc = check(&url, &env, 0).await;
         assert_eq!(
@@ -825,7 +827,7 @@ async fn refused_steps_are_asked_again() {
             "{doc}"
         );
         let auths = net.counters(0).auths.len();
-        assert_eq!(auths, usize::from(auth == "on"));
+        assert_eq!(auths, usize::from(log_in));
         assert!(!doc.to_string().contains(SECRET), "the secret key is shown");
     }
 }

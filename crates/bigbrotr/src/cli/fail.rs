@@ -6,7 +6,7 @@ use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::shell_word;
-use bigbrotr_core::url::{RelayUrl, reference};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
 
 use crate::render::inert::inert_line;
@@ -169,9 +169,8 @@ impl Failure {
 pub(crate) const LIVE_COMES_FIRST: &str =
     "waits: collecting or the merges of ClickHouse are late, and come first";
 
-/// The way forward for what is on the host and not in the install folder: a file, one that a command also reads as
-/// `-`, and a folder.
-pub(crate) const COPY_FILE: &str = "copy the file into it";
+/// The way forward for what is on the host and not in the install folder: a file, which a command also reads as `-`, and
+/// a folder.
 pub(crate) const COPY_OR_GIVE: &str = "copy the file into it, or give it on standard input (-)";
 pub(crate) const COPY_FOLDER: &str = "copy the folder into it";
 
@@ -180,16 +179,6 @@ pub(crate) const COPY_FOLDER: &str = "copy the folder into it";
 pub(crate) fn out_of_sight(in_service: bool, path: &Path, forward: &str) -> Option<String> {
     (in_service && !path.exists()).then(|| {
         format!("this command runs in a container that sees only the install folder: {forward}")
-    })
-}
-
-/// A relay URL under URL rules v1, or a usage failure that names the rule, never the input.
-pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
-    reference(input).map_err(|e| {
-        bad_url(
-            &e.to_string(),
-            "write the host of the relay, as nos.lol, or its whole URL, as wss://nos.lol",
-        )
     })
 }
 
@@ -296,14 +285,14 @@ mod texts {
     // docs/spec/cli.md#rules. (In the service itself: `deploy::cli`.)
     #[test]
     fn path_outside_the_install_folder() {
-        let line = "this command runs in a container that sees only the install folder: copy the file into it";
+        let line = "this command runs in a container that sees only the install folder: copy the folder into it";
         let gone = Path::new("/nonexistent");
         let said = |in_service, path, forward| out_of_sight(in_service, path, forward);
-        assert_eq!(said(true, gone, COPY_FILE).as_deref(), Some(line));
-        let or = format!("{line}, or give it on standard input (-)");
-        assert_eq!(said(true, gone, COPY_OR_GIVE), Some(or));
-        assert_eq!(said(true, Path::new("/"), COPY_FILE), None);
-        assert_eq!(said(false, gone, COPY_FILE), None);
+        assert_eq!(said(true, gone, COPY_FOLDER).as_deref(), Some(line));
+        let or = said(true, gone, COPY_OR_GIVE).unwrap_or_default();
+        assert!(or.ends_with("or give it on standard input (-)"), "{or}");
+        assert_eq!(said(true, Path::new("/"), COPY_FOLDER), None);
+        assert_eq!(said(false, gone, COPY_FOLDER), None);
     }
 }
 

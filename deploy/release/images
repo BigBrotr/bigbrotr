@@ -1,0 +1,15 @@
+#!/bin/sh
+# images REPOSITORY TAG
+# The two images of a build. REPOSITORY:TAG-runtime is there and is pushed: every service runs it. REPOSITORY:TAG is made
+# of it: the same image with one file more, which names the first by its digest. `init` and `apply` run in it, and write
+# that name into compose.yaml. The caller tests REPOSITORY:TAG, then pushes it.
+# A build that is not published gives a REPOSITORY of a registry on 127.0.0.1.
+set -eu
+[ $# -eq 2 ] || { echo "usage: images REPOSITORY TAG" >&2; exit 2; }
+repository=$1 tag=$2
+runtime=$repository:$tag-runtime
+docker push --quiet "$runtime"
+# Of this repository: an image pushed to two of them has a digest of each.
+digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$runtime" | sed -n "s|^$repository@||p" | head -n 1)
+[ -n "$digest" ] || { echo "images: $runtime has no digest after its push" >&2; exit 1; }
+"$(dirname "$0")/named" "$runtime@$digest" "$runtime@$digest" --tag "$repository:$tag"

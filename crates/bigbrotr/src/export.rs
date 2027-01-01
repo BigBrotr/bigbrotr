@@ -23,7 +23,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Class, Failure, Global, LIVE_COMES_FIRST, Out};
-use crate::deploy::owner::Owner;
+use crate::install::owner::Owner;
 use crate::places::Question;
 use crate::{caller, host, key, login::User};
 
@@ -84,8 +84,8 @@ pub(crate) fn command(args: &ExportArgs, global: &Global, out: &Out) -> u8 {
         Ok(checked) => checked,
         Err(failure) => return failure.print(out),
     };
-    let without = "export does not start: it needs disk_free_min of [resources]";
-    let (config, _) = match crate::checked_file(global, out, without) {
+    let without = "export does not start: it needs disk_free of [machine]";
+    let (config, _) = match crate::read_settings(global, out, without) {
         Ok(file) => file,
         Err(code) => return code,
     };
@@ -107,18 +107,18 @@ pub(crate) fn command(args: &ExportArgs, global: &Global, out: &Out) -> u8 {
             let export = export.map_err(|e| Failure::read(&e))?;
             let run = Run {
                 export: &export,
-                disk_free_min: config.disk_free_min.of_store(),
+                disk_free_min: config.machine.disk_free,
                 with_relays: args.with_relays,
                 screen: Screen::new(out, args.to.is_some()),
             };
             let Some(to) = &args.to else {
                 return lines(&run).await;
             };
-            let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
+            let source = config.source();
             let maker = Maker {
                 source: &source,
                 signer: signer.as_ref(),
-                licence: config.identity.licence.as_deref(),
+                licence: config.identity.licence.0.as_deref(),
             };
             let form = match args.jsonl {
                 true => folder::Form::Lines {
@@ -180,14 +180,14 @@ fn check(args: &ExportArgs, out: &Out) -> Result<(String, Filter), Failure> {
     Ok((typed, filter))
 }
 
-/// The identity key of the installation; `None`: there is no key file. Never the npub of `.env`, which can be older.
+/// The identity key of the installation; `None`: there is no key file. Never the npub that the last `apply` read, which can be older.
 fn signer() -> Result<Option<Signer>, Failure> {
     let file = Facts::default().secrets.join("identity_key");
     key::signer_of(&file, Owner::default()).map_err(|why| {
         refused(
             "the identity key cannot sign the export",
             format!("{}: {why}", key::shown(&file)),
-            vec!["bigbrotr key show".to_owned()],
+            vec!["bigbrotr key".to_owned()],
         )
     })
 }
@@ -242,8 +242,7 @@ impl Run<'_> {
                     "the files that are written stay".to_owned(),
                     vec![
                         "ask for less: fewer kinds or authors, or no relays".to_owned(),
-                        "or give `memory` of [resources] more, then: bigbrotr upgrade --local"
-                            .to_owned(),
+                        "or give more memory in [machine], then: bigbrotr apply".to_owned(),
                     ],
                 )
             }

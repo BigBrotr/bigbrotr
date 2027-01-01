@@ -16,7 +16,6 @@ use serde::Serialize;
 use tokio::runtime::Runtime;
 
 use crate::cli::{Class, Failure, Global, Out, RebuildArgs, Style};
-use crate::config;
 use crate::login::User;
 use crate::render::form::{DOT, span};
 use crate::render::plan;
@@ -71,25 +70,16 @@ fn locator(name: &str) -> Result<Locator, Failure> {
 /// The table name first, so a record table or an unknown name reaches no engine and changes nothing; then the file, then
 /// the engines. A rebuild takes the job lock `rebuild:<table>` and waits for the governor before each month; a line per
 /// month as it ends, then the last line. With collect stopped the wait is a governor tick of its own under
-/// `disk_free_min` of the file of `-c`, so without that value the command is refused.
+/// `disk_free` of the settings, so without that value the command is refused.
 pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     let tbl = match locator(&args.table) {
         Ok(tbl) => tbl,
         Err(failure) => return failure.print(out),
     };
-    let Some(file) = crate::file_of_store(global, config::seeds::Seeds::load()) else {
-        return Failure::config(
-            "rebuild does not start".into(),
-            "rebuild needs disk_free_min of [resources], and the configuration file was not read or did not \
-             pass its check"
-                .into(),
-            vec![
-                "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c <file> \
-                 names its errors"
-                    .into(),
-            ],
-        )
-        .print(out);
+    let without = "rebuild does not start: it needs disk_free of [machine]";
+    let file = match crate::read_settings(global, out, without) {
+        Ok((settings, fit)) => crate::for_store(&settings, &fit),
+        Err(code) => return code,
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,

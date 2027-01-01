@@ -38,7 +38,7 @@ pub use questions::{QUESTIONS_AT_ONCE, RequestSlot};
 
 /// Connection opens per address, in any second, live and other together.
 pub const OPENS_PER_SECOND: usize = 4;
-/// The default of the key `[resources] new_connections_per_second`, which `config` owns: the new connections a second
+/// The default of the key `[machine] new_connections_per_second`, which `config` owns: the new connections a second
 /// of the whole host. Each process that dials relays paces its table at its part of the key, as a gap between two opens
 /// (`Table::pace`). A start value, no limit measured on any path (`DECISIONS.md`, the row of the key).
 pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
@@ -898,7 +898,7 @@ impl Table {
 
     /// From now on each connection open over every address of the table starts at least `gap` after the open before,
     /// beside the limit of each address: a start that dials thousands of relays at once opens no burst, and a part of
-    /// the key under one open a second holds. Each role passes the gap of its part of `[resources]
+    /// the key under one open a second holds. Each role passes the gap of its part of `[machine]
     /// new_connections_per_second`. A gap of zero, like a table never paced, has no global pace. An open that waits for
     /// its turn holds none: a cancelled one frees it.
     pub fn pace(&self, gap: Duration) {

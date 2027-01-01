@@ -85,7 +85,7 @@ pub(crate) struct Counts {
     pub(crate) new: u64,
     /// Those that it had.
     pub(crate) known: u64,
-    /// Those that this installation does not keep: of a kind that `[collect.kinds]` leaves out, or removed by a person.
+    /// Those that this installation does not keep: of a kind that `kinds` in `[keep]` leaves out, or removed by a person.
     pub(crate) not_kept: u64,
     /// The lines that are no right event, by reason.
     pub(crate) refused: BTreeMap<String, u64>,
@@ -116,19 +116,19 @@ pub(crate) fn command(args: &ImportArgs, global: &Global, out: &Out) -> u8 {
         Some(name) if is_name(&name) => name,
         given => return no_name(args, given).print(out),
     };
-    let without = "import does not start: it needs [collect] and disk_free_min of [resources]";
-    let (config, _) = match crate::checked_file(global, out, without) {
+    let without = "import does not start: it needs [keep] and disk_free of [machine]";
+    let (config, _) = match crate::read_settings(global, out, without) {
         Ok(file) => file,
         Err(code) => return code,
     };
     let admission = Admission {
-        policy: Arc::new(config.kinds.policy().clone()),
-        max_event_size: u32::try_from(config.max_event_size).unwrap_or(u32::MAX),
+        policy: Arc::new(config.policy()),
+        max_event_size: crate::probe::MAX_EVENT_SIZE,
         pool: Pool::new(u64::MAX, 0, 0),
         now_ms: clock::now_ms(),
     };
-    let disk_free_min = config.disk_free_min.of_store();
-    let keep = config.rule(crate::date::today());
+    let disk_free_min = config.machine.disk_free;
+    let keep = config.keep.rule();
     let done = crate::with_store(User::Admin, out, async |store| {
         let folder = crate::machine::disk_folder();
         let store = store.with_disk(folder.as_deref()).await;
@@ -658,7 +658,7 @@ impl ImportDoc {
             line(
                 "not kept",
                 format!(
-                    "{}: [collect.kinds] leaves them out, or a person removed them",
+                    "{}: kinds in [keep] leaves them out, or a person removed them",
                     say::count(c.not_kept)
                 ),
             );
@@ -685,7 +685,7 @@ fn words(reason: &str) -> &str {
         "duplicate_key" => "a key twice",
         "missing_field" => "a field is missing",
         "bad_field" => "a field of a wrong form",
-        "too_large" => "larger than max_event_size",
+        "too_large" => "larger than 512 KiB",
         "bad_id" => {
             "the id is not that of the event: something was changed, or its text is missing"
         }
@@ -715,7 +715,7 @@ fn no_room(need: u64, missing: u64) -> Failure {
         ProblemType::ImportStopped,
         "the disk has no room for this import".to_owned(),
         format!(
-            "it needs about {}, and {} are missing above what disk_free_min of [resources] keeps free; nothing was written",
+            "it needs about {}, and {} are missing above what disk_free of [machine] keeps free; nothing was written",
             say::size(need),
             say::size(missing)
         ),

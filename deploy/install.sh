@@ -1,10 +1,10 @@
 #!/bin/sh
-# BigBrotr in a new folder, with one line (docs/spec/deploy.md#one-line):
+# BigBrotr in a new folder, with one line:
 #   curl -fsSL https://bigbrotr.com/install | sh
 #   curl -fsSL https://bigbrotr.com/install | sh -s -- FOLDER --yes       a folder, then flags of init: both can be left out
 #   curl -fsSL https://bigbrotr.com/install | BIGBROTR_VERSION=0.1.0 sh   another release than that of this file
-# It checks this host, makes the folder, and runs init in it with the command that the page of the installation has under
-# "The same by hand". It installs no Docker, asks for no sudo, and starts no service.
+# It checks this host, makes the folder, runs init in it, and starts the services after a yes; --yes is one, and with
+# --no-start it starts nothing. It installs no Docker, and asks for no sudo.
 # All of it is one function that the last line calls, so a download that was cut runs nothing.
 main() {
   export LC_ALL=C
@@ -84,13 +84,46 @@ main() {
     no "$folder is not empty" "$other"
   fi
   case $folder/ in */../*) folder=$(cd -P "$folder" && pwd) ;; esac # Docker takes the .. after a link for another folder
+  [ "$(id -u)" != 0 ] || chown 65532:65532 "$folder" # no service runs as root: this is the user of the image
+
+  # What the flags say of the start, and the folders outside of this one that they name: init sees no other.
+  start=ask before=
+  set -- "ghcr.io/bigbrotr/bigbrotr:$version" init "$@"
+  for flag; do
+    case $flag in
+      --yes) [ $start = no ] || start=yes ;;
+      --no-start | --restore | --restore=*) start=no ;;
+    esac
+    named=
+    case $before in --data | --backup | --restore) named=$flag ;; esac
+    case $flag in --data=* | --backup=* | --restore=*) named=${flag#*=} ;; esac
+    before=$flag named=${named#file://}
+    case $named in /*) [ ! -d "$named" ] || set -- -v "$named:$named" "$@" ;; esac
+  done
 
   trap : INT # Ctrl-C ends docker, and the lines after it run
   # shellcheck disable=SC2086 # no word at all without a terminal
   docker run --rm $terminal --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$folder:/run/bigbrotr" -w /run/bigbrotr \
-    -e BIGBROTR_FOLDER="$folder" "ghcr.io/bigbrotr/bigbrotr:$version" init "$@" < $input
+    "$@" < $input
   code=$?
   [ -z "$made" ] || rmdir "$folder" 2> /dev/null # it is empty when init wrote nothing
-  exit $code
+  [ $code = 0 ] && [ -f "$folder/bigbrotr.toml" ] || exit $code # also --help
+  cd "$folder" || exit
+  # later: nothing starts now, and the lines of init are for that folder.
+  later() {
+    printf '\ntype that in its folder: cd %s\n' "$folder"
+    exit 0
+  }
+  [ $start != no ] || later
+  # A backup whose login a person has yet to write: init has said so.
+  ! grep -q '^  backup_credentials: ' compose.yaml || [ -e secrets/backup_credentials ] || later
+  if [ $start = ask ]; then
+    [ "$terminal" ] || later
+    printf '\nStart it now? [Y/n] '
+    read -r answer < /dev/tty || later
+    case $answer in '' | [Yy]*) ;; *) later ;; esac
+  fi
+  docker compose up -d --remove-orphans || exit
+  ./bigbrotr login-link
 }
 { main "$@"; }

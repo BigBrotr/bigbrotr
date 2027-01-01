@@ -46,7 +46,7 @@ pub struct CountDoc {
     /// The line to cite the number with; null when `count` is null, and when the number left no time to read what it rests
     /// on (`over_budget`).
     pub cite: Option<String>,
-    /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
+    /// The kinds of the filter that `kinds` in `[keep]` does not keep; `[]` when none.
     pub skipped_kinds: Vec<u16>,
     // docs/spec/statistics.md#untagged.
     /// The kinds of which a stored event can have lost a tag that the filter asks for, as at `meta`: `count` is then

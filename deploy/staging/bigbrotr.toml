@@ -1,0 +1,16 @@
+# The settings of the staging stack. deploy/staging/install puts the two folders in.
+
+[machine]
+project = "bigbrotr-staging"
+data = "@data@"
+memory = "24GB"
+cores = 4                          # those that compose.override.yaml gives
+bandwidth = "20MB/s"
+edge_subnet = "172.31.254.0/28"    # the ports and the network of an installation of this host stay free
+sql_port = 28123
+
+[backup]
+to = "file://@backup@"
+
+[serve]
+port = 27070

@@ -19,8 +19,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::NextAsk;
 use super::add::{self, AddItem, AddResult};
-use crate::config;
-use crate::date::Date;
+use crate::settings::tests::of;
 use crate::turns::Turns;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
@@ -44,59 +43,21 @@ fn add_names_the_one_way() {
             add: add.iter().map(|u| (*u).to_owned()).collect(),
         }),
     };
-    let spec = include_str!("../../../../docs/spec/cli.md");
-    let (_, example) = spec
-        .split_once("a list of 100 URLs. To collect this relay,\n")
-        .unwrap();
-    let (example, _) = example.split_once("$ echo $?").unwrap();
     let one = add::text(&doc(&["wss://relay.example.org"]), &TTY);
-    assert!(one.ends_with(example), "{one}");
-    assert!(example.ends_with("then: bigbrotr config env && docker compose up -d\n"));
+    assert!(
+        one.ends_with("    \"wss://relay.example.org\",\n  then: bigbrotr apply\n"),
+        "{one}"
+    );
     let two = add::text(&doc(&["wss://a.example", "wss://b.example"]), &TTY);
-    let end = "    \"wss://a.example\",\n    \"wss://b.example\",\n  then: bigbrotr config env && docker compose up -d\n";
+    let end = "    \"wss://a.example\",\n    \"wss://b.example\",\n  then: bigbrotr apply\n";
     assert!(two.ends_with(end), "{two}");
     assert!(!add::text(&doc(&[]), &TTY).contains("collect"));
 }
 
-/// The census gap of `[resources] new_connections_per_second = key`, from a file read as `config check` reads it.
+/// The census gap with `new_connections_per_second = key` in `[machine]`.
 fn census_gap(key: u32) -> Duration {
-    let example = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../config/example.toml"
-    ))
-    .unwrap();
-    let text = format!("{example}\n").replacen(
-        "[resources]\n",
-        &format!("[resources]\nnew_connections_per_second = {key}\n"),
-        1,
-    );
-    assert_ne!(
-        text,
-        format!("{example}\n"),
-        "the example has no [resources] table"
-    );
-    // A name of its own per call: tests of one process (`cargo test`) read the same key at once.
-    let path = std::env::temp_dir().join(format!(
-        "bigbrotr-relay-add-{}-{key}-{}.toml",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::write(&path, text).unwrap();
-    let seeds = config::seeds::parse(
-        "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
-    )
-    .unwrap();
-    let checked = config::check(
-        &path,
-        Date::parse_day("2027-01-21").unwrap(),
-        Some(Ok(seeds)),
-    );
-    std::fs::remove_file(&path).unwrap();
-    let (_, derived) = checked.valid.unwrap();
-    derived.census_gap
+    let settings = of(&format!("[machine]\nnew_connections_per_second = {key}\n"));
+    bigbrotr_core::path::census_gap(settings.machine.new_connections_per_second.0)
 }
 
 /// The resolver of these tests: each host name to its addresses.
@@ -377,9 +338,9 @@ async fn show_where_no_collect_runs() {
         until: None,
         page: Page::default(),
     };
-    let monitor_only = crate::status::tests::monitor_only_start().config;
+    let monitor_only = crate::status::tests::only_measures().0;
     for (config, runs) in [
-        (crate::config::Config::default(), true),
+        (crate::settings::Settings::default(), true),
         (monitor_only, false),
     ] {
         assert_eq!(config.collects(), runs);
@@ -443,7 +404,7 @@ async fn later_page_keeps_the_range() {
     let first = lookup::checks(&store, &url, &asked, 1, None, then).await;
     let first = first.unwrap();
     assert_eq!(first.items[0].at_ms, at[0]);
-    let config = crate::config::Config::default();
+    let config = crate::settings::Settings::default();
     let core = crate::read::on(store, &db.postgres_url(), &config)
         .await
         .unwrap();
@@ -634,12 +595,12 @@ fn unblocked_on_a_network_that_is_off() {
         collect: true,
         census: true,
     };
-    let mut config = config::Config::default();
-    let next = |config: &config::Config, state| NextAsk::of(&url, state, config, runs);
+    let mut config = crate::settings::Settings::default();
+    let next = |config: &crate::settings::Settings, state| NextAsk::of(&url, state, config, runs);
     for state in [RelayState::Active, RelayState::Dormant] {
         assert_eq!(next(&config, state), NextAsk::NetworkOff);
     }
-    config.networks.push(Network::Tor);
+    config.collect.networks.push(Network::Tor);
     assert_eq!(next(&config, RelayState::Active), NextAsk::Collect);
     assert_eq!(next(&config, RelayState::Dormant), NextAsk::Census);
 }
@@ -813,7 +774,7 @@ fn free_port(ip: Ipv4Addr) -> u16 {
 /// say nothing of it. Without a list a new relay is active at once. Source of truth: docs/spec/cli.md#relays.
 #[test]
 fn an_added_relay_that_the_file_does_not_name() {
-    use crate::config::Relays;
+    use crate::settings::value::Relays;
     use std::path::Path;
     let url = |host: &str| format!("wss://{host}.example.com");
     let item = |host: &str, result, state| AddItem {

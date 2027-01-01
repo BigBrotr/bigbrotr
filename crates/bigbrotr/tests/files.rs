@@ -37,7 +37,7 @@ impl Installation {
         let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(db.name());
         fs::create_dir_all(&folder).unwrap();
         let file =
-            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n";
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[machine]\nmemory = \"8GB\"\n";
         fs::write(folder.join("bigbrotr.toml"), file).unwrap();
         Installation { db, folder }
     }

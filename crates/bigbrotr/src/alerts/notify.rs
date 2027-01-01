@@ -25,10 +25,10 @@ use tokio::sync::mpsc;
 use super::eval::{Change, at};
 use super::metrics::AlertMetrics;
 use super::{Severity, anchor};
-use crate::config::Notify;
 use crate::date::unix_ms;
 use crate::https::{self, HttpsClient};
 use crate::render::inert::inert_cut;
+use crate::settings::value::Notify;
 use crate::site::here;
 use crate::status::HEARTBEAT;
 
@@ -131,8 +131,7 @@ pub(crate) struct NotifyDoc {
     pub(crate) severity: String,
     /// The verdict of the tick that found the change; `ok` for a test, which reads no status.
     pub(crate) verdict: VerdictState,
-    /// `[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host
-    /// name of the container.
+    /// `name` in `[identity]`, else the name of the project; never the host name of the container.
     pub(crate) instance: String,
     /// The version of the binary.
     pub(crate) bigbrotr: String,
@@ -203,7 +202,7 @@ impl NotifyDoc {
         doc.with_line()
     }
 
-    /// The post of `bigbrotr notify test` at `now_ms`.
+    /// The post of `bigbrotr notify` at `now_ms`.
     fn test(instance: &str, now_ms: i64) -> NotifyDoc {
         let doc = NotifyDoc {
             format: NotifyFormat::V1,

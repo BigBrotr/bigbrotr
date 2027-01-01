@@ -1,0 +1,5 @@
+# Made by `bigbrotr apply`. Lines of your own go into local/caddy/*.caddy.
+{domain} {
+	import /local/*.caddy
+	reverse_proxy tcp4/serve:7070
+}

@@ -39,13 +39,13 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes |
 | store-schema | `migrations/`, `crates/store/src/migrations/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the schema files (tables, users, `bb.*` views), the ledger and `migrate`, the DDL tests, `SCHEMA.md`, the coordination row functions | yes |
 | store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json` | compaction, prune, the repair of a broken part, `doctor` (`OpsCmd`) | yes |
-| app | `crates/bigbrotr/` | the CLI, the configuration file, `init`, render, status, alerts, `maintain`, keys | no |
-| deploy | `crates/bigbrotr/src/deploy/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/collect.yaml`, `deploy/maintain.yaml`, `deploy/observe/`, `deploy/proxy/`, `deploy/staging/`, `tests/upgrade/` | Compose, the image, `config env`, the shipped lists (`config/`), staging | no |
+| app | `crates/bigbrotr/` | the CLI, render, status, alerts, `maintain`, keys | no |
+| deploy | `crates/bigbrotr/src/install/`, `crates/bigbrotr/src/settings/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/` | the settings, `init`, `apply`, the files of an installation, the image, the shipped lists (`config/`), staging | no |
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes |
-| census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | no |
+| census | `crates/census/` | relay state, checks, NIP-66 format | no |
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes |
 | data-io | `crates/query/src/export.rs`, `crates/bigbrotr/src/{export,import}*` | `export`, `import` | yes |
-| serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no |
+| serve | `crates/query/`, `crates/serve/` | the query core; the API, `openapi.json`, access, the archive relay | no |
 | web | `crates/pages/`, `crates/serve/src/place/`, `crates/serve/src/web/` | the pages, their HTML and their text | no |
 
 A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".

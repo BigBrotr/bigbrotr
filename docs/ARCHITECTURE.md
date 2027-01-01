@@ -83,7 +83,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 | statistics | 40.8 (measured: 6.82 GB on the test corpus, with fewer tables than today) |
 | `samples` | about 4 (estimate: 40.3 B per row, measured on synthetic rows, [spec/data.md#samples](spec/data.md#samples)) |
 
-The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event ([spec/deploy.md#sizing](spec/deploy.md#sizing)), so an installation lies between the base and the heavy case.
+The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event, so an installation lies between the base and the heavy case.
 
 Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the insert days too: [spec/statistics.md#roll-up](spec/statistics.md#roll-up). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 
@@ -104,6 +104,6 @@ Against the target machine:
 | Collector memory | 1.92 GB for the whole network: sockets 1.05 GB, the pools and lists in fixed parts of the rest | estimate ([spec/flow.md#permits](spec/flow.md#permits)) |
 | Read latency | event by id p95 20.5 ms cold; statistics reads 2 to 20 ms | measured |
 
-Sizing for an installation: [spec/deploy.md#sizing](spec/deploy.md#sizing).
+Sizing for an installation: [What it needs and what it costs](guide/requirements.md).
 
 Mechanisms that are reserved, each with its trigger and the room that the design keeps for it: [../ROADMAP.md#reserved-mechanisms](../ROADMAP.md#reserved-mechanisms).

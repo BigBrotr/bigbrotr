@@ -20,8 +20,8 @@ holds. With `-v`, and by itself when room gets short, it shows the four steps wi
 After you make room, everything goes on within a minute, with no restart.
 
 The steps follow the data: a step is as large as the space that the largest month needs when it is written again. At the
-rate of the whole network, history stops at about 338 GB free (estimate, with the seed list of 2026-12-25). `disk_free_min` in `bigbrotr.toml` sets another
-size.
+rate of the whole network, history stops at about 338 GB free (estimate, with the seed list of 2026-12-25). `disk_free` under `[machine]` in
+`bigbrotr.toml` sets another size.
 
 Once a day the statistics put the events of that day into working tables, which take up to 0.4 times the space that the
 day added to your data, and stay until the next day. That is no space to add: near step 3 the statistics wait, and
@@ -32,48 +32,45 @@ nothing is lost.
 From the least loss to the most:
 
 - [Move the data](#move) to a larger disk.
-- Keep less of new events: `content_max = "16KiB"` leaves out the large contents that people do not read, `[collect.kinds]`
-  gives a kind a lower level, and `since` makes history shorter.
-- Take the content out of what you have: `./bigbrotr prune --kinds 7 --to lean` for the kinds that you name, after the
-  file has the lower level, or `./bigbrotr prune --marked --to lean` for the events that their authors deleted or that are
-  expired. The content is gone then, and does not come back when you raise the level later. The daily work gives the space back, one month after the other, and only while the disk
-  has room for it.
-- Delete whole old months. This frees the space at once. First move `since` in `bigbrotr.toml` to the first month that you
-  keep, here `since = "2025-01-01"`, and apply it: else history fetches the months again, so `prune` refuses. Then look at
-  the plan; the dry run changes nothing:
+- Take out what its authors no longer want: `./bigbrotr prune --marked --to lean` removes the content of the events that were
+  deleted or that are expired.
+- Keep less, in `[keep]` of `bigbrotr.toml`. `text_max = "16KiB"` leaves out the large texts that people do not read, `kinds`
+  says for a kind that it is stored without its text or not at all, and `events = "18mo"` or `events = "400GB"` keeps the newest
+  events, by age or by size.
+
+For less in `[keep]`, `./bigbrotr apply` removes nothing. This shows what would go from the record, and asks:
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr prune --before 2025-01 --dry-run
+./bigbrotr keep
 ```
 
-The same command without `--dry-run` asks for the month, then deletes. No relay is read while it runs. The statistics keep
-what they counted, and every profile, contact list and relay list stays, however old it is, with every request to delete
-or to vanish. The key `keep` does this by itself, by age (`"18 months"`) or by size (`"400GB"`).
+After your yes it is removed, one month after the other, for good, and a time or a size goes on by itself from then on. The
+statistics keep what they counted, and every profile, contact list and relay list stays, however old it is, with every request
+to delete or to vanish.
 
 What you delete stays in the [backups](backup.md) for some time.
 
 ## Move the data to another disk { #move }
 
-The data is one folder, `BIGBROTR_DATA` in `.env`. Stop everything, copy, and copy once more to see that nothing is left. A
+The data is one folder, `data` under `[machine]` in `bigbrotr.toml`. Stop everything, copy, and copy once more to see that nothing is left. A
 small system can lack `rsync`: `sudo apt install rsync`.
 
 <!-- test: run:install -->
 ```sh
-docker compose stop
+docker compose down
 sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/big/bigbrotr-data
 rsync -aHAX data/ /mnt/big/bigbrotr-data/
 rsync -aHAXn --itemize-changes data/ /mnt/big/bigbrotr-data/
 ```
 
-The last command must print nothing. Then name the new folder and start. `config env` can say that the folder is not mounted
-here, and print a `sudo install` line: the copy is there, so there is nothing to do.
+The last command must print nothing. Then name the new folder. `apply` starts nothing empty: without `--moved`, or with a folder that
+has no record in it, it refuses and says why.
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=/mnt/big/bigbrotr-data|' .env
-./bigbrotr config env
-docker compose up -d
+sed -i 's|^# data = .*|data = "/mnt/big/bigbrotr-data"|' bigbrotr.toml
+./bigbrotr apply --moved
 ./bigbrotr doctor
 ```
 

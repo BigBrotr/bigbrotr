@@ -2,7 +2,6 @@
 //! site for the keys, the alerts and the metrics are these texts.
 
 use crate::alerts::{AlertRule, AlertRulesDoc};
-use crate::config::{ConfigKey, ConfigKeysDoc};
 
 /// A Markdown table; a `|` inside a cell is escaped, and an empty cell is `-`.
 pub(crate) fn table(head: &[&str], rows: impl Iterator<Item = Vec<String>>) -> String {
@@ -17,42 +16,6 @@ pub(crate) fn table(head: &[&str], rows: impl Iterator<Item = Vec<String>>) -> S
         out.push_str(&line(row.into_iter().map(cell).collect()));
     }
     out
-}
-
-/// One table per table of the file.
-pub(crate) fn config_keys(doc: &ConfigKeysDoc) -> String {
-    let tables = doc.keys.chunk_by(|a, b| a.table == b.table);
-    let parts: Vec<String> = tables
-        .map(|keys| {
-            let head = [
-                "Key",
-                "Type",
-                "Unit",
-                "Default",
-                "First release",
-                "Restarts",
-            ];
-            let name = keys.first().map_or("", |k| k.table);
-            format!("## [{name}]\n\n{}", table(&head, keys.iter().map(cells)))
-        })
-        .collect();
-    parts.join("\n")
-}
-
-fn cells(key: &ConfigKey) -> Vec<String> {
-    let default = match &key.default {
-        Some(value) => format!("`{value}`"),
-        None if key.required => "required".to_owned(),
-        None => "unset".to_owned(),
-    };
-    vec![
-        format!("`{}`", key.name),
-        key.takes.to_owned(),
-        key.unit.unwrap_or_default().to_owned(),
-        default,
-        key.release.to_owned(),
-        key.restarts.join(", "),
-    ]
 }
 
 /// A table of the alerts that go to `notify_url`, then one of the others.

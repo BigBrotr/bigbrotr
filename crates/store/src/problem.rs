@@ -11,7 +11,7 @@ use crate::{Engine, Error};
 
 /// The way back from a release that refuses the record: nothing of the record was changed.
 pub(crate) const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
-                           bigbrotr config env && docker compose up -d";
+                           bigbrotr apply";
 
 impl Error {
     /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration, schema, a refused login and a missing grant,
@@ -226,7 +226,7 @@ impl Error {
                     "no backup target is set".into(),
                     self.to_string(),
                     vec![
-                        "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket \
+                        "write to in [backup] of bigbrotr.toml: a folder of another disk (file:///backup) or a bucket \
                          (s3://…)"
                             .into(),
                         APPLY.into(),
@@ -320,7 +320,7 @@ impl Error {
                 ProblemType::StoreUnavailable,
                 "ClickHouse refused the login".into(),
                 self.to_string(),
-                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d".into()],
+                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr apply".into()],
             );
         }
         // The user logs in but lacks a grant of this build: ClickHouse has its rights from its configuration.
@@ -772,7 +772,7 @@ mod errors {
                 ("store-privilege", 403, 2),
                 "the ClickHouse user lacks the grant SELECT ON system.detached_parts",
                 own,
-                &["bigbrotr config env && docker compose up -d"],
+                &["bigbrotr apply"],
             ),
             (
                 answered(
@@ -782,7 +782,7 @@ mod errors {
                 "ClickHouse refused the login",
                 own,
                 &[
-                    "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d",
+                    "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr apply",
                 ],
             ),
             (
@@ -901,7 +901,7 @@ mod errors {
                 own,
                 &[
                     "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
-                    bigbrotr config env && docker compose up -d",
+                    bigbrotr apply",
                 ],
             ),
             (
@@ -909,7 +909,7 @@ mod errors {
                 ("schema-mismatch", 409, 2),
                 "the schema is not the one of this binary",
                 own,
-                &["bigbrotr config env && docker compose up -d"],
+                &["bigbrotr apply"],
             ),
             (
                 Error::Newer {
@@ -922,7 +922,7 @@ mod errors {
                 own,
                 &[
                     "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
-                    bigbrotr config env && docker compose up -d",
+                    bigbrotr apply",
                 ],
             ),
             (
@@ -931,8 +931,8 @@ mod errors {
                 "no backup target is set",
                 own,
                 &[
-                    "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)",
-                    "bigbrotr config env && docker compose up -d",
+                    "write to in [backup] of bigbrotr.toml: a folder of another disk (file:///backup) or a bucket (s3://…)",
+                    "bigbrotr apply",
                 ],
             ),
             (
@@ -1144,7 +1144,7 @@ mod errors {
                 "store-unavailable",
                 "ClickHouse refused the login",
                 2,
-                "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr config env && docker compose up -d",
+                "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user: bigbrotr apply",
             ),
             (
                 refused_pg.map(|_| ()).unwrap_err(),
@@ -1158,7 +1158,7 @@ mod errors {
                 "store-privilege",
                 "the ClickHouse user lacks the grant ",
                 2,
-                "bigbrotr config env && docker compose up -d",
+                "bigbrotr apply",
             ),
             (
                 gone.unwrap_err(),

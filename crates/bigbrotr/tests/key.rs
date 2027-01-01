@@ -1,6 +1,6 @@
 //! The key commands through the binary (docs/spec/cli.md#key) on key files written here: the key file format and the
 //! file rules of docs/spec/security.md#secrets, the old file that `key new identity` keeps, and the document of
-//! `key show`, which holds no byte of a secret.
+//! `key`, which holds no byte of a secret.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -64,9 +64,9 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// The public key, in hex, of the npub of `key show --json` in `dir`.
+/// The public key, in hex, of the npub of `key --json` in `dir`.
 fn shown_key(dir: &Path) -> String {
-    let out = bigbrotr(dir, &["key", "show", "--json"]);
+    let out = bigbrotr(dir, &["key", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     let npub = doc["keys"][0]["npub"].as_str().unwrap();
@@ -177,7 +177,7 @@ fn import_from_stdin() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// Property (`key_file_rules` for the identity_key): `key show` with a group-readable, FIFO, oversized or missing
+// Property (`key_file_rules` for the identity_key): `key` with a group-readable, FIFO, oversized or missing
 // `identity_key`, and `key import identity` of such a file, exit 2 with the reason and the path, print no byte of the
 // file, and leave the key file as it was. Source of truth: docs/spec/security.md#secrets ("File rules ... Anything
 // else stops the role with exit 2 and the reason"), the files written here.
@@ -205,12 +205,12 @@ fn key_file_rules() {
     ];
     let key = dir.join("secrets/identity_key");
     for (bad, why) in &cases {
-        // key show reads the key file of secrets/.
+        // `key` reads the key file of secrets/.
         let _ = std::fs::remove_file(&key);
         if bad.exists() {
             std::fs::rename(bad, &key).unwrap();
         }
-        let out = bigbrotr(&dir, &["key", "show"]);
+        let out = bigbrotr(&dir, &["key"]);
         assert_eq!(out.status.code(), Some(2), "{why}: {}", text(&out));
         assert!(text(&out).contains(why), "{why}: {}", text(&out));
         assert!(
@@ -340,7 +340,7 @@ fn new_keeps_old() {
     std::fs::remove_dir_all(&first).unwrap();
 }
 
-// Property: `key show --json` prints one line `bigbrotr.keys/1`, `"format"` then `"ok"`, with the npub of the key
+// Property: `key --json` prints one line `bigbrotr.keys/1`, `"format"` then `"ok"`, with the npub of the key
 // of the file, its path and mode, and `used_by` `["export"]`; `schema json` knows the three key documents; neither it nor the
 // text, with every log level on, holds the key in hex (either case) or in its nsec form. Source of truth:
 // docs/spec/cli.md#key ("npubs and uses only, never a secret"; `export` signs with the identity key),
@@ -349,7 +349,7 @@ fn new_keeps_old() {
 fn show_holds_no_secret() {
     let dir = install("show");
     write(&dir, "secrets/identity_key", &format!("{THREE}\n"), 0o600);
-    let out = bigbrotr(&dir, &["key", "show", "--json", "-vv"]);
+    let out = bigbrotr(&dir, &["key", "--json", "-vv"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     let raw = String::from_utf8(out.stdout.clone()).unwrap();
     assert!(
@@ -372,7 +372,7 @@ fn show_holds_no_secret() {
     assert_eq!(shown_key(&dir), THREE_PUB);
     assert_eq!(doc["keys"][1]["name"], "probe");
     assert_eq!(doc["keys"][1]["npub"], Value::Null);
-    let shown = bigbrotr(&dir, &["key", "show", "-vv"]);
+    let shown = bigbrotr(&dir, &["key", "-vv"]);
     assert_eq!(shown.status.code(), Some(0));
     let npub = key["npub"].as_str().unwrap();
     assert!(text(&shown).contains(npub), "{}", text(&shown));
@@ -387,10 +387,7 @@ fn show_holds_no_secret() {
 
     // The same for a key in the nsec form.
     write(&dir, "secrets/identity_key", NSEC, 0o400);
-    for args in [
-        &["key", "show", "--json", "-vv"][..],
-        &["key", "show", "-vv"],
-    ] {
+    for args in [&["key", "--json", "-vv"][..], &["key", "-vv"]] {
         let all = text(&bigbrotr(&dir, args));
         assert!(
             !all.contains(&NSEC[5..]) && !all.contains(NSEC_HEX),
@@ -400,74 +397,15 @@ fn show_holds_no_secret() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// Property: a write that the disk refuses leaves no secret file of `init --secrets` behind and no byte of another
-// changes, so the next run writes each one whole: no empty password and no half key. Source of truth: the sentence that
-// the command prints, and docs/spec/security.md#secrets ("Key file format"). A file size limit of 0 makes a write fail
-// after the file is made, as a full disk does.
-#[test]
-fn full_disk_leaves_no_half_secret() {
-    let dir = install("full");
-    write(&dir, "bigbrotr.toml", "", 0o644);
-    write(&dir, "secrets/ch_admin", "mine\n", 0o600);
-    let files = || -> Vec<(String, u64)> {
-        let mut files: Vec<_> = std::fs::read_dir(dir.join("secrets"))
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .map(|e| {
-                (
-                    e.file_name().into_string().unwrap(),
-                    e.metadata().unwrap().len(),
-                )
-            })
-            .collect();
-        files.sort();
-        files
-    };
-    let before = files();
-    let out = Command::new("sh")
-        .args([
-            "-c",
-            "trap '' XFSZ; ulimit -f 0; exec \"$0\" init --secrets",
-        ])
-        .arg(env!("CARGO_BIN_EXE_bigbrotr"))
-        .current_dir(&dir)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert!(
-        text(&out).contains("what this run made is taken away again"),
-        "{}",
-        text(&out)
-    );
-    assert_eq!(files(), before);
-
-    let out = bigbrotr(&dir, &["init", "--secrets"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let after = files();
-    assert_eq!(after.len(), 10, "{after:?}");
-    for (name, bytes) in after {
-        // 64 hex digits or `nsec1` and 58 characters, then one newline; the file that was there is as it was.
-        let whole = match name.as_str() {
-            "ch_admin" => 5,
-            "identity_key" => 64,
-            "serve_tokens" => 71,
-            _ => 65,
-        };
-        assert_eq!(bytes, whole, "{name}");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A `bigbrotr.toml` in `dir` with a list of one relay, `auth` in `[collect]` and `tables` after it.
-fn config(dir: &Path, auth: &str, tables: &str) {
+/// A `bigbrotr.toml` in `dir` with a list of one relay, `log_in` in `[collect]` and `tables` after it.
+fn config(dir: &Path, log_in: bool, tables: &str) {
     let text = format!(
-        "[collect]\nrelays = [\"wss://relay.example.com\"]\nauth = \"{auth}\"\n[resources]\nmemory = \"8GB\"\n{tables}"
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\nlog_in = {log_in}\n[machine]\nmemory = \"8GB\"\n{tables}"
     );
     write(dir, "bigbrotr.toml", &text, 0o644);
 }
 
-// Property: `key new probe` writes a new key with mode 0600 and asks nothing for the first one; `key show` gives it the
+// Property: `key new probe` writes a new key with mode 0600 and asks nothing for the first one; `key` gives it the
 // role that uses it with the values of the file, `["census"]` with `write_probe = true` and none without; a second
 // `key new probe` changes nothing without its confirmation, and with it keeps the old file as
 // `probe_key.old-<UTC date>`. The identity key stays as it is. Source of truth: docs/spec/cli.md#key,
@@ -476,9 +414,9 @@ fn config(dir: &Path, auth: &str, tables: &str) {
 fn probe_key_made_shown_replaced() {
     let dir = install("probe");
     write(&dir, "secrets/identity_key", &format!("{THREE}\n"), 0o600);
-    config(&dir, "on", "[census]\nwrite_probe = true\n");
+    config(&dir, true, "[census]\nwrite_probe = true\n");
     let shown = || {
-        let out = bigbrotr(&dir, &["key", "show", "--json", "-c", "bigbrotr.toml"]);
+        let out = bigbrotr(&dir, &["key", "--json", "-c", "bigbrotr.toml"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out));
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
@@ -492,10 +430,7 @@ fn probe_key_made_shown_replaced() {
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["name"], "probe");
     assert_eq!(doc["old_file"], Value::Null);
-    assert!(
-        doc["notes"].to_string().contains("--force-recreate census"),
-        "{doc}"
-    );
+    assert!(doc["notes"].to_string().contains("bigbrotr apply"), "{doc}");
     let meta = std::fs::metadata(&probe).unwrap();
     assert_eq!(meta.mode() & 0o777, 0o600);
     let first = std::fs::read_to_string(&probe).unwrap();
@@ -527,12 +462,12 @@ fn probe_key_made_shown_replaced() {
     assert_eq!(kept.as_deref(), Some(first.as_str()));
     assert_ne!(std::fs::read_to_string(&probe).unwrap(), first);
 
-    config(&dir, "off", "");
+    config(&dir, false, "");
     let keys = shown();
     assert_eq!(keys["keys"][1]["used_by"], serde_json::json!([]));
     assert_eq!(shown_key(&dir), THREE_PUB);
     // A file with an error still shows the keys, for the copy off this host.
-    write(&dir, "bigbrotr.toml", "[collect]\nauth = 1\n", 0o644);
+    write(&dir, "bigbrotr.toml", "[collect]\nlog_in = 1\n", 0o644);
     let keys = shown();
     assert_eq!(keys["keys"].as_array().unwrap().len(), 3);
     assert!(keys["notes"].to_string().contains("not known"), "{keys}");
@@ -569,7 +504,7 @@ fn role(dir: &Path, role: &str) -> Output {
 #[test]
 fn probe_key_stops_the_census() {
     let dir = install("probe-rules");
-    config(&dir, "off", "[census]\nwrite_probe = true\n");
+    config(&dir, false, "[census]\nwrite_probe = true\n");
     let probe = dir.join("secrets/probe_key");
     let out = role(&dir, "census");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
@@ -634,9 +569,9 @@ fn publish_key_stops_collect() {
     ] {
         for enabled in [true, false] {
             let table = format!("[census.publish]\nenabled = {enabled}\n{relays}{line}");
-            config(&dir, "off", &table);
+            config(&dir, false, &table);
             let out = role(&dir, "collect");
-            let refused = text(&out).contains("configuration invalid");
+            let refused = text(&out).contains("it needs the");
             assert_eq!(refused, enabled, "{names}: {}", text(&out));
             if enabled {
                 assert_eq!(out.status.code(), Some(2), "{names}: {}", text(&out));
@@ -665,23 +600,20 @@ fn service_of(path: &Path) -> String {
 }
 
 // Property (`key::new_nip85`, `key::replace_nip85`): the first `key new nip85` asks nothing and writes a file with mode
-// 0600 of the running user; it, `key show` and their documents print the service key of the view of `[rank] seeds`, and
+// 0600 of the running user; it, `key` and their documents print the service key of the view of `[rank] seeds`, and
 // no byte of the secret; with no seeds, and with a file that has an error, they say why there is no key. With a file in
 // place any other confirmation changes nothing, and "nip85" keeps the old file as `nip85_key.old-<UTC date>` and warns
-// that every service key is new. `init --secrets` makes none. Source of truth: `derive_service_key` over the bytes of the
+// that every service key is new. Source of truth: `derive_service_key` over the bytes of the
 // file, docs/spec/cli.md#key, the schema of `bigbrotr schema json keys`, `date -u` around the run.
 #[test]
 fn nip85_made_shown_replaced() {
     let dir = install("nip85");
-    config(&dir, "off", "");
-    let out = bigbrotr(&dir, &["init", "--secrets"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    write(&dir, "secrets/identity_key", THREE, 0o600);
     let nip85 = dir.join("secrets/nip85_key");
-    assert!(dir.join("secrets/identity_key").exists() && !nip85.exists());
     let seeds = format!("[rank]\nseeds = [\"{SEED}\"]\n");
-    config(&dir, "off", &seeds);
+    config(&dir, false, &seeds);
     let line = || {
-        let out = bigbrotr(&dir, &["key", "show", "--json", "-c", "bigbrotr.toml"]);
+        let out = bigbrotr(&dir, &["key", "--json", "-c", "bigbrotr.toml"]);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out));
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         let line = doc["keys"]
@@ -712,7 +644,7 @@ fn nip85_made_shown_replaced() {
     assert!(
         doc["notes"]
             .to_string()
-            .contains("[rank.publish] enabled = true"),
+            .contains("publish = true in [rank]"),
         "{doc}"
     );
     let (shown, all) = line();
@@ -721,10 +653,7 @@ fn nip85_made_shown_replaced() {
         (&doc["npub"], &Value::from("0600"))
     );
     assert_eq!(shown["used_by"], serde_json::json!([]));
-    let on_screen = text(&bigbrotr(
-        &dir,
-        &["key", "show", "-vv", "-c", "bigbrotr.toml"],
-    ));
+    let on_screen = text(&bigbrotr(&dir, &["key", "-vv", "-c", "bigbrotr.toml"]));
     assert!(on_screen.contains(&service), "{on_screen}");
     for all in [text(&out), all, on_screen] {
         assert!(
@@ -734,10 +663,7 @@ fn nip85_made_shown_replaced() {
     }
     // The same key as hex characters, whose bytes a search can find.
     write(&dir, "secrets/nip85_key", NSEC_HEX, 0o600);
-    for args in [
-        &["key", "show", "-vv"][..],
-        &["key", "show", "--json", "-vv"],
-    ] {
+    for args in [&["key", "-vv"][..], &["key", "--json", "-vv"]] {
         let all = text(&bigbrotr(&dir, &[args, &["-c", "bigbrotr.toml"]].concat()));
         assert!(all.contains("algorithm 1, seeds 1093…6d96"), "{all}");
         assert!(
@@ -778,7 +704,7 @@ fn nip85_made_shown_replaced() {
     assert_eq!(kept.as_deref(), Some(first.as_str()));
     assert_ne!(service_of(&nip85), service);
 
-    config(&dir, "off", "");
+    config(&dir, false, "");
     let (shown, _) = line();
     assert_eq!(shown["npub"], Value::Null);
     assert_eq!(shown["view"], "no service key: [rank] seeds is empty");
@@ -792,27 +718,29 @@ fn nip85_made_shown_replaced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-// Property (`key_file_rules` and `key_file_format` for the `nip85_key`): with `[rank.publish] enabled = true` a
+// Property (`key_file_rules` and `key_file_format` for the `nip85_key`): with `publish = true` in `[rank]` a
 // group-readable file, a FIFO, a file of 5 KiB, a link to nothing, a missing file, an npub, 63 hex characters and two
-// lines each stop maintain with exit 2 and the reason, before it reads an engine URL, and so does `config check`; no
+// lines each stop maintain with exit 2 and the reason, before it reads an engine URL, and `apply` before it writes; no
 // message holds the content. With a good file maintain logs the npub of the service key, and collect and the census, which
 // do not sign with it, ask for no key. Source of truth: docs/spec/security.md#secrets ("File rules", "Key file format").
 #[test]
 fn nip85_key_stops_maintain() {
     let dir = install("nip85-rules");
     let tables = format!(
-        "[rank]\nseeds = [\"{SEED}\"]\n[rank.publish]\nenabled = true\nrelays = [\"wss://out.example.com\"]\n"
+        "[rank]\nseeds = [\"{SEED}\"]\npublish = true\npublish_to = [\"wss://out.example.com\"]\n"
     );
-    config(&dir, "off", &tables);
+    config(&dir, false, &tables);
     let nip85 = dir.join("secrets/nip85_key");
     let refused = |why: &str| {
         let out = role(&dir, "maintain");
         assert_eq!(out.status.code(), Some(2), "{why}: {}", text(&out));
         assert!(text(&out).contains(why), "{why}: {}", text(&out));
         assert!(!text(&out).contains(&NSEC_HEX[8..40]), "{}", text(&out));
-        let out = bigbrotr(&dir, &["config", "check", "bigbrotr.toml", "--json"]);
+        let out = bigbrotr(&dir, &["apply", "--no-start"]);
         assert_eq!(out.status.code(), Some(2), "{why}: {}", text(&out));
         assert!(text(&out).contains(why), "{why}: {}", text(&out));
+        assert!(!text(&out).contains(&NSEC_HEX[8..40]), "{}", text(&out));
+        assert!(!dir.join("compose.yaml").exists(), "{why}");
     };
     refused("bigbrotr key new nip85");
     std::os::unix::fs::symlink("nothing", &nip85).unwrap();

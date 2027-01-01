@@ -305,9 +305,9 @@ impl Second {
             .iter()
             .find(|(name, _)| *name == "BIGBROTR_CONFIG")
             .unwrap();
-        let since = format!("[collect]\nsince = \"{}\"\n", archive.since);
+        let since = format!("[keep]\nevents = \"{}\"\n", archive.since);
         let text = fs::read_to_string(file).unwrap();
-        fs::write(file, text.replacen("[collect]\n", &since, 1)).unwrap();
+        fs::write(file, format!("{text}{since}")).unwrap();
 
         let role = Role::spawn(&env, &["-v"], Stdio::null());
         // history goes from the newest second down
@@ -519,7 +519,7 @@ async fn nak_reads_it() {
         .public_key();
     let npub = bigbrotr_core::nip19::encode(&bigbrotr_core::nip19::Input::Author(key));
     let private = Archive::new(
-        &format!("url = \"ws://archive.test:{at}/relay\""),
+        &format!("url = \"http://archive.test:{at}\""),
         &[("BIGBROTR_LISTEN", &format!("127.0.0.1:{at}"))],
         &format!("ops {} unlimited ops {npub}\n", ops()),
     )

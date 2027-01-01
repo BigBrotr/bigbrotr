@@ -1,7 +1,6 @@
 # shellcheck shell=sh
 # tests/acceptance/lib.sh: what the scripts of this folder share (docs/EXIT.md). It has no product code: it takes the
-# builds from the artefacts of CI (docs/spec/code.md#artefacts), follows the documented steps of an operator
-# (docs/spec/deploy.md) and reads the engines with its own SQL. The scripts run from the root of the repository.
+# images that CI published, follows the steps of a person, and reads the engines with its own SQL. The scripts run from the root of the repository.
 #   COMMIT    the commit under test (default: the head of origin/dev)
 #   ACC_WORK  where the downloads, the installations and the logs go
 #   ACC_BACKUP  where a script makes the folder of its backups ; no default: on another disk than ACC_WORK and the system
@@ -30,36 +29,23 @@ need() {
 # sha: the full commit under test.
 sha() { git rev-parse --verify --quiet "${COMMIT:-origin/dev}^{commit}" || acc_fail "commit ${COMMIT:-origin/dev} not found"; }
 
-# artefact NAME: the folder with the CI artefact NAME of the commit under test, from its newest green push run.
-artefact() {
-  need gh git
-  s=$(sha) || exit 1
-  d="$ACC_WORK/artefacts/$s/$1"
-  if [ ! -e "$d/.done" ]; then
-    r=$(gh run list --workflow ci.yml --commit "$s" --event push --status success --limit 1 --json databaseId \
-          -q '.[0].databaseId' 2> /dev/null) || r=""
-    [ -n "$r" ] || acc_fail "no green push run of ci.yml for $s, so no artefact $1 (docs/spec/code.md#artefacts)"
-    rm -rf "$d" && mkdir -p "$d"
-    gh run download "$r" -n "$1" -D "$d" > /dev/null 2>&1 || acc_fail "run $r of $s has no artefact $1 (docs/spec/code.md#artefacts)"
-    : > "$d/.done"
-  fi
-  echo "$d"
-}
-
-# candidate [DIR]: use the build in DIR (default: the artefact `candidate`), after a check of its sums. Sets CANDIDATE,
-# IMAGE (the image that its compose.yaml pins) and VERSION (from its first line).
+# candidate [SUFFIX]: use the image that the green push run of the commit under test published, as dev-SHA, or dev-SHA-next
+# with SUFFIX -next. Sets IMAGE, in which `init` runs, RUNTIME, the image of its services, and VERSION.
 candidate() {
-  if [ -n "${1:-}" ]; then CANDIDATE=$1; else CANDIDATE=$(artefact candidate) || exit 1; fi
-  { test -s "$CANDIDATE/compose.yaml" && test -s "$CANDIDATE/SHA256SUMS"; } || acc_fail "no compose.yaml and SHA256SUMS in $CANDIDATE"
-  (cd "$CANDIDATE" && sha256sum -c --quiet --ignore-missing SHA256SUMS) > /dev/null || acc_fail "$CANDIDATE/compose.yaml does not match its SHA256SUMS"
-  IMAGE=$(sed -n 's/^ *image: *\([^ #]*bigbrotr[^ #]*\).*/\1/p' "$CANDIDATE/compose.yaml" | grep -v -e clickhouse -e postgres -e replay | head -n 1)
-  test -n "$IMAGE" || acc_fail "$CANDIDATE/compose.yaml names no BigBrotr image"
-  VERSION=$(sed -n '1s/.*[Bb]ig[Bb]rotr \([0-9][0-9a-z.-]*\).*/\1/p' "$CANDIDATE/compose.yaml")
-  test -n "$VERSION" || acc_fail "the first line of $CANDIDATE/compose.yaml names no version"
+  need docker git
+  IMAGE=ghcr.io/bigbrotr/bigbrotr:dev-$(sha)${1:-} || exit 1
+  docker pull -q "$IMAGE" > /dev/null 2>&1 || acc_fail "no image $IMAGE: a green push run of ci.yml makes it"
+  held=$(docker create "$IMAGE") || exit 1
+  # shellcheck disable=SC2034 # read by the scripts
+  RUNTIME=$(docker cp -q "$held:/usr/share/bigbrotr/image" - | tar -xO) || RUNTIME=
+  docker rm "$held" > /dev/null
+  [ -n "$RUNTIME" ] || acc_fail "$IMAGE does not name the image of its services"
+  VERSION=$(docker run --rm "$IMAGE" --version | sed -n 's/^bigbrotr \([0-9][0-9a-z.-]*\).*/\1/p')
+  test -n "$VERSION" || acc_fail "$IMAGE names no version"
 }
 
-# install NAME [init flags]: a new installation in $ACC_WORK/NAME from the build of `candidate`, by `init --yes`
-# (docs/spec/deploy.md#compose). Sets DIR. The installation of an earlier run with this name goes first.
+# install NAME [init flags]: a new installation in $ACC_WORK/NAME from the build of `candidate`, by `init --yes`. Sets DIR.
+# The installation of an earlier run with this name goes first.
 install() {
   dir="$ACC_WORK/$1"; shift
   if [ -d "$dir" ]; then
@@ -69,23 +55,36 @@ install() {
   mkdir -p "$dir"
   sub=$(edge_subnet) || exit 1
   ACC_SUBNETS="$ACC_SUBNETS $sub"
-  {
-    echo "services:"
-    echo "  clickhouse: {ports: !reset []}"
-    if grep -q '^  serve:' "$CANDIDATE/compose.yaml"; then
-      echo "  serve: {ports: !reset [], environment: {BIGBROTR_EDGE_SUBNET: \"$sub\"}}"
-    fi
-    if grep -q '^  edge:' "$CANDIDATE/compose.yaml"; then
-      echo "networks:"
-      echo "  edge: {ipam: {config: !override [{subnet: \"$sub\"}]}}"
-    fi
-  } > "$dir/compose.override.yaml"
-  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/run/bigbrotr" -w /run/bigbrotr \
-    -v "$CANDIDATE/compose.yaml:/usr/share/bigbrotr/compose.yaml:ro" "$IMAGE" init --yes "$@" > "$dir/init.out" 2>&1 \
+  printf '%s\n' 'services:' '  clickhouse: {ports: !reset []}' '  serve: {ports: !reset []}' > "$dir/compose.override.yaml"
+  project=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')
+  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/run/bigbrotr" -w /run/bigbrotr "$IMAGE" \
+    init --yes --set "machine.project=$project" --set "machine.edge_subnet=$sub" "$@" > "$dir/init.out" 2>&1 \
     || { tail -n 20 "$dir/init.out" >&2; acc_fail "init --yes in $dir failed"; }
-  echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')" >> "$dir/.env"
   ACC_DIRS="$ACC_DIRS $dir"
   DIR=$dir
+}
+
+# set_to DIR NAME VALUE: the setting NAME, as backup.to, with VALUE as a person writes it in bigbrotr.toml. `up` uses it.
+set_to() {
+  python3 - "$1/bigbrotr.toml" "$2" "$3" <<'EOF' || acc_fail "$2 cannot be set in $1"
+import sys
+path, (table, name), value = sys.argv[1], sys.argv[2].split("."), sys.argv[3]
+lines = open(path).read().rstrip("\n").split("\n")
+head = "[%s]" % table
+if head not in lines:
+    lines += ["", head]
+at = lines.index(head) + 1
+end = next((i for i in range(at, len(lines)) if lines[i].startswith("[")), len(lines))
+lines[at:end] = ["%s = %s" % (name, value)] + [line for line in lines[at:end] if line.split("=")[0].strip() != name]
+open(path, "w").write("\n".join(lines) + "\n")
+EOF
+}
+
+# setting DIR NAME: its value, the default too; a list one item a line, and nothing when it is empty.
+setting() {
+  (cd "$1" && ./bigbrotr settings --all --json) | python3 -c 'import json, sys
+value = next(row["value"] for row in json.load(sys.stdin)["settings"] if row["name"] == sys.argv[1])
+print(*(value if isinstance(value, list) else [value]), sep="\n")' "$2" || acc_fail "the setting $2 of $1 cannot be read"
 }
 
 # edge_subnet: a free 172.31.N.0/28 for the `edge` network of an installation (staging has the default, N = 255).
@@ -101,7 +100,7 @@ edge_subnet() {
 # staging [FOLDER]: DIR is the install folder of the running stack that the script reads (default: staging), and RUNS
 # the folder of its runs, where deploy/staging/install looks for RUN_START.
 staging() {
-  DIR=$(cd "${1:-/data/staging/current}" 2> /dev/null && pwd -P) || acc_fail "no stack in ${1:-/data/staging/current} (docs/spec/deploy.md#staging)"
+  DIR=$(cd "${1:-/data/staging/current}" 2> /dev/null && pwd -P) || acc_fail "no stack in ${1:-/data/staging/current}"
   { [ -s "$DIR/compose.yaml" ] && [ -s "$DIR/secrets/ch_admin" ]; } || acc_fail "$DIR holds no compose.yaml with secrets/ch_admin"
   # shellcheck disable=SC2034 # read by the scripts
   RUNS=$(dirname "$DIR")
@@ -129,7 +128,7 @@ ran() {
   [ "$(cat "$RUN/commit")" = "$(sha)" ] || acc_fail "the run is of the build $(cat "$RUN/commit"), not of $(sha): name it with COMMIT"
 }
 
-# hold DIR SERVICE...: `docker compose up -d` leaves these services stopped (docs/spec/deploy.md#compose-override).
+# hold DIR SERVICE...: `docker compose up -d` leaves these services stopped.
 hold() {
   d=$1; shift
   for v in "$@"; do
@@ -137,11 +136,11 @@ hold() {
   done
 }
 
-# up DIR [SERVICE...]: config env, config check, then docker compose up -d --wait.
+# up DIR [SERVICE...]: apply, then docker compose up -d --wait.
 up() {
   d=$1; shift
-  (cd "$d" && ./bigbrotr config env > /dev/null && ./bigbrotr config check > /dev/null && docker compose up -d --wait "$@" > /dev/null 2>&1) \
-    || acc_fail "the stack in $d did not start (config env, config check, docker compose up -d --wait $*)"
+  (cd "$d" && ./bigbrotr apply --no-start > /dev/null && docker compose up -d --wait "$@" > /dev/null 2>&1) \
+    || acc_fail "the stack in $d did not start (apply, docker compose up -d --wait $*)"
 }
 
 # down_all: stop every stack of this script; the folders stay to read after a failure.
@@ -174,8 +173,8 @@ pg() {
 cid() { (cd "$1" && docker compose ps -q "$2" | head -n 1); }
 
 # counts DIR [WHERE]: "<view> <rows>" for each scan view of `bb`, by the script's own SQL. A lookup view needs its
-# arguments, so it has no count. Three views read tables that no backup holds and that census and maintain write again
-# (docs/spec/deploy.md#backup). WHERE applies to the views with a column insert_day.
+# arguments, so it has no count. Three views read tables that no backup holds and that census and maintain write again. WHERE
+# applies to the views with a column insert_day.
 counts() {
   for v in $(ch "$1" "SELECT t.name || if(t.name IN (SELECT table FROM system.columns WHERE database = 'bb' AND name = 'insert_day'), ':day', '')
                       FROM system.tables AS t WHERE t.database = 'bb' AND t.engine = 'View' AND position(t.create_table_query, '{') = 0
@@ -191,8 +190,8 @@ room() {
   [ "$(df -B1000000000 --output=avail "$1" | tail -n 1)" -ge "$2" ] || acc_fail "$1 has less than $2 GB free for the backup"
 }
 
-# backup_folder GB: BACKUP is an empty folder of this script inside ACC_BACKUP, on another file system than ACC_WORK
-# (docs/spec/deploy.md#backup), with this room.
+# backup_folder GB: BACKUP is an empty folder of this script inside ACC_BACKUP, on another file system than ACC_WORK, with
+# this room.
 backup_folder() {
   [ -n "${ACC_BACKUP:-}" ] || acc_fail "name ACC_BACKUP: a folder on another disk than $ACC_WORK and the system"
   BACKUP=$(cd "$ACC_BACKUP" && pwd)/bigbrotr-acceptance-$ACC_NAME || acc_fail "no folder ACC_BACKUP=$ACC_BACKUP"

@@ -43,11 +43,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Failure, Global, Out, StatusArgs, StatusPart, Style};
-use crate::config::{Checked, Config, Derived, FromKeys, Relays};
 use crate::date::unix_ms;
 use crate::login::User;
 use crate::render::form::few;
 use crate::render::status as text;
+use crate::settings::fit::Fit;
+use crate::settings::value::Relays;
+use crate::settings::{self, Settings};
 use parts::Parts;
 
 /// `now` of `relay show --json`: what collect does with one relay now, from its status row.
@@ -240,7 +242,7 @@ pub(crate) async fn view(
         };
     }
     (view.doc.sightings, view.doc.prune) = (sightings, prune);
-    Ok(view.compare(crate::deploy::file(path), &rows))
+    Ok(view.compare(crate::install::file(path), &rows))
 }
 
 /// The action of prune that has not ended, from the ClickHouse of the URL `clickhouse`.
@@ -263,7 +265,7 @@ pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
 /// The reason of the verdict on a record that this binary cannot use.
 const SCHEMA_REFUSED: &str = "SchemaRefused";
 /// The same while a command of the user brings the engines to this binary: `migrate`, or for the rights of ClickHouse its
-/// start with the files of `config env`.
+/// start with the files of `apply`.
 const SCHEMA_BEHIND: &str = "SchemaBehind";
 
 /// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
@@ -318,20 +320,18 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
     let ready = Engines::of_env()
         .map_err(|failure| failure.print(out))
         .and_then(|engines| {
-            let keys = match crate::deploy::applied_file(&global.config).and_then(Checked::sound) {
-                Some((_, keys)) => keys,
-                None => crate::checked_file(global, out, "the installation has no verdict")?.1,
-            };
-            Ok((engines, keys, crate::runtime(out)?))
+            let (config, fit) =
+                crate::read_settings(global, out, "the installation has no verdict")?;
+            Ok((engines, config.limits(&fit), crate::runtime(out)?))
         });
-    let (engines, keys, runtime) = match ready {
+    let (engines, limits, runtime) = match ready {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     match runtime.block_on(installation(
         &engines,
-        &keys,
-        &global.config,
+        &limits,
+        &global.running(),
         clock::now_ms(),
     )) {
         Ok(()) => 0,
@@ -354,13 +354,14 @@ pub(crate) async fn judged(
     Vec<Service>,
     Option<Finding>,
 ) {
-    let Some((_, keys)) = crate::deploy::applied_file(&global.config).and_then(Checked::sound)
-    else {
+    let path = global.running();
+    let of_file = settings::alone(global).ok();
+    let Some(limits) = of_file.and_then(|config| Some(config.limits(&config.fit().ok()?))) else {
         return (None, None, Vec::new(), None);
     };
     let engines = Engines::of_postgres(postgres);
-    let (limits, now_ms) = (keys.limits(), clock::now_ms());
-    let verdict = view(&engines, &limits, &global.config, now_ms).await;
+    let now_ms = clock::now_ms();
+    let verdict = view(&engines, &limits, &path, now_ms).await;
     let rows = async {
         let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
         read(&mut c, instant(now_ms)).await.ok()
@@ -400,8 +401,7 @@ fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
     let behind: Vec<&FailedTable> = failed.iter().filter(|f| f.waits_for.is_some()).collect();
     detail.extend((!behind.is_empty()).then(|| format!("Behind them: {}.", named(&behind))));
     let is = |why| own.iter().any(|failed| failed.why == why);
-    let memory = "for memory, a larger memory in [resources] of bigbrotr.toml, then: bigbrotr config env && docker \
-                  compose up -d";
+    let memory = "for memory, a larger memory in [machine] of bigbrotr.toml, then: bigbrotr apply";
     let is_of = |discovery| (own.iter()).any(|f| (f.table == DISCOVERY) == discovery);
     let fix = [
         is_of(false).then(|| Service::Maintain.log()),
@@ -421,16 +421,14 @@ fn failed_statistics(failed: &[FailedTable], now_ms: i64) -> Option<Finding> {
 /// `ok` nor `warn` (docs/spec/flow.md#alerts).
 async fn installation(
     engines: &Engines,
-    keys: &FromKeys,
+    limits: &Limits,
     path: &Path,
     now_ms: i64,
 ) -> Result<(), String> {
-    let view = view(engines, &keys.limits(), path, now_ms)
-        .await
-        .map_err(|why| {
-            let problem = why.failure().problem;
-            format!("{}: {}", problem.title, problem.detail)
-        })?;
+    let view = view(engines, limits, path, now_ms).await.map_err(|why| {
+        let problem = why.failure().problem;
+        format!("{}: {}", problem.title, problem.detail)
+    })?;
     let verdict = view.doc.verdict;
     if matches!(verdict.state, VerdictState::Ok | VerdictState::Warn) {
         return Ok(());
@@ -446,14 +444,11 @@ const WATCH: Duration = Duration::from_secs(2);
 struct Source {
     part: Option<StatusPart>,
     engines: Engines,
-    /// The file as the roles have it: the limits, and what a part compares with.
-    file: (Config, Derived),
-    /// The path of `-c`: the edited file, for what is not applied.
+    /// The settings as the roles have them: the limits, and what a part compares with.
+    settings: (Settings, Fit),
     path: PathBuf,
-    /// The canary pools of the file, for the census.
+    /// The canary pools, for the census.
     pools: Pools,
-    /// The file is that of a role that does not read `bandwidth`: its default is no limit of this installation.
-    no_bandwidth: bool,
 }
 
 /// The document of one reading.
@@ -470,11 +465,7 @@ impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
         let mut engines = Engines::of_env().map_err(|failure| failure.print(out))?;
-        let applied = crate::deploy::applied_file(&global.config).and_then(|file| file.valid);
-        let file = match applied {
-            Some(file) => file,
-            None => crate::estimated_file(global, out, "status has no limits to compare with")?,
-        };
+        let settings = crate::read_settings(global, out, "status has no limits to compare with")?;
         if part == Some(StatusPart::Census) {
             engines.clickhouse = crate::login::clickhouse_of_census(&crate::env);
             if engines.clickhouse.is_none() {
@@ -483,20 +474,16 @@ impl Source {
         }
         Ok(Source {
             part,
-            no_bandwidth: crate::config::of_status(&global.config).is_some(),
             engines,
-            pools: crate::census::pools(&file.0),
-            file,
-            path: global.config.clone(),
+            pools: crate::census::pools(&settings.0),
+            settings,
+            path: global.running(),
         })
     }
 
     async fn read(&mut self) -> Result<Reading, Failed> {
-        let (config, derived) = &self.file;
-        let mut limits = derived.limits();
-        if self.no_bandwidth {
-            limits.bandwidth = None;
-        }
+        let (config, fit) = &self.settings;
+        let limits = config.limits(fit);
         let view = view(&self.engines, &limits, &self.path, clock::now_ms());
         if self.part == Some(StatusPart::Census) {
             let clickhouse = self.engines.clickhouse.as_deref().unwrap_or_default();
@@ -526,11 +513,11 @@ impl Source {
                 Reading::History(Box::new(v.history_part().map_err(Failed::Read)?))
             }
             Some(StatusPart::Relays) => {
-                let listed: Option<BTreeSet<&str>> = match &config.relays {
+                let listed: Option<BTreeSet<&str>> = match &config.collect.relays {
                     Relays::Discovered => None,
                     Relays::Listed(urls) => Some(urls.iter().map(RelayUrl::as_str).collect()),
                 };
-                let is_on = |url: &RelayUrl| config.networks.contains(&url.network());
+                let is_on = |url: &RelayUrl| config.collect.networks.contains(&url.network());
                 let is_read = |url: &str| {
                     listed.as_ref().is_none_or(|urls| urls.contains(url))
                         && canonical(url).as_ref().map_or(true, is_on)
@@ -539,7 +526,7 @@ impl Source {
                 Reading::Relays(Box::new(doc))
             }
             Some(StatusPart::Disk) => {
-                let doc = v.disk_part(config.disk_free_min);
+                let doc = v.disk_part(&config.machine.disk_free);
                 Reading::Disk(Box::new(doc.map_err(Failed::Read)?))
             }
         })

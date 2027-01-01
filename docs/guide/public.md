@@ -17,16 +17,16 @@ Type this on your computer, with the name of the host, and leave it open:
 ssh -L 7070:127.0.0.1:7070 my-host
 ```
 
-Then open the link that `./bigbrotr open` prints on the host. Nothing is on the internet, and nothing of the installation
+Then open the link that `./bigbrotr login-link` prints on the host. Nothing is on the internet, and nothing of the installation
 changed.
 
 ## A token for each reader { #token }
 
-`./bigbrotr token new alice` prints a secret, and `./bigbrotr open --token alice` prints it again, in a link. Alice opens the
+`./bigbrotr token new alice` prints a secret, and `./bigbrotr login-link --token alice` prints it again, in a link. Alice opens the
 pages, types it at `/login`, and stays logged in for 12 hours. A program sends it as [a header](http.md#the-first-request). It
 reads everything but the status and the configuration of the host, and the secret part in the address of a paid relay: only a
 token made with `--ops` opens these. `./bigbrotr token remove alice` ends it, and its open sessions, within 10 seconds.
-`./bigbrotr token list` names them all.
+`./bigbrotr token` names them all.
 
 A token goes over the network, so it needs HTTPS: the next part.
 
@@ -35,42 +35,32 @@ A token goes over the network, so it needs HTTPS: the next part.
 You need a name that points to this host, and the ports 80 and 443 open. A small web server, Caddy, comes with the installation
 and gets the certificate by itself.
 
-**1. Name it.** Take your own name in the place of `bigbrotr.example.org`:
+In `bigbrotr.toml`, under `[serve]`, take the `#` away from three lines and write your own name in the place of
+`bigbrotr.example.org`:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^# BIGBROTR_DOMAIN=.*|BIGBROTR_DOMAIN=bigbrotr.example.org|; s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=proxy|' .env
+sed -i 's|^# url = .*|url = "https://bigbrotr.example.org"|; s|^# https = .*|https = true|' bigbrotr.toml
+sed -i 's|^# access = .*|access = "public"|' bigbrotr.toml
+./bigbrotr settings
 ```
 
-This replaces the whole line `COMPOSE_PROFILES`. When you have the [graphs](operate.md#graphs) on, write `proxy,observe` there.
-
-**2. Choose who reads.** With no change, only people with a token. To let everybody read, set two keys under `[serve]` in
-`bigbrotr.toml`. `url` is the address for Nostr clients, with your own name in it:
-
-<!-- test: run:install -->
-```sh
-sed -i 's|^#* *access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbrotr.example.org/relay"|' bigbrotr.toml
-./bigbrotr config check
-```
-
-The part `exposed` of the check says what a stranger gets then: the events as they are stored, also those that their author
-deleted later, and the private messages, as far as the installation stores them: without their content by default, but with who wrote
-to whom, and when. A stranger never gets the status, the configuration or SQL. Read it before you go on.
+Leave the second line out to let only people with a token read. The line `who reads` of `settings` says what you chose. With
+`access = "public"` a stranger gets the events as they are stored, also those that their author deleted later, and the private
+messages, as far as the installation stores them: without their text by default, but with who wrote to whom, and when. A stranger
+never gets the status, the configuration or SQL. Read it before you go on.
 
 `./bigbrotr prune --marked --to lean` takes the content of the deleted events out of the record. That is for good. An event that
 its author deletes later stays whole until you run it again.
 
-**3. Start it:**
+Then start it:
 
 <!-- test: run:install -->
 ```sh
-./bigbrotr config env && docker compose up -d
+./bigbrotr apply
 ```
 
-When the data is on another disk, `config env` prints a `sudo install` line for the folder of Caddy: type it, then
-`docker compose up -d`.
-
-**4. Look from another network.** The first answer is `200`, or `401` when only people with a token read. The second one is always
+Look from another network. The first answer is `200`, or `401` when only people with a token read. The second one is always
 `401`, because the status is for you alone:
 
 <!-- test: run:install -->
@@ -81,7 +71,7 @@ curl -s https://bigbrotr.example.org/v1/status  # 401
 
 **A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`: those that the installation stores whole.
 
-**For yourself** nothing changes: `./bigbrotr open` and the tunnel work as before.
+**For yourself** nothing changes: `./bigbrotr login-link` and the tunnel work as before.
 
 ## Limits for strangers
 
@@ -94,7 +84,7 @@ places of its own.
 
 ## Behind a proxy that you have { #own-proxy }
 
-You run nginx, Traefik or Caddy already? Then leave the profile `proxy` off, and send your name, with HTTPS, to
+You run nginx, Traefik or Caddy already? Then set `url` and leave `https = false`, and send your name, with HTTPS, to
 `http://127.0.0.1:7070`. The proxy has to do four things:
 
 - keep in `Host` the name that the visitor asked for
@@ -114,7 +104,7 @@ inside the installation with one of two addresses that Docker chose:
 docker inspect -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' "$(docker compose ps -q serve)"
 ```
 
-Write both into `bigbrotr.toml`, under `[serve]`, with the numbers that you got, and apply as in step 3:
+Write both into `bigbrotr.toml`, under `[serve]`, with the numbers that you got, then `./bigbrotr apply`:
 
 ```toml
 trusted_proxies = ["172.19.0.1", "172.31.255.1"]
@@ -125,14 +115,12 @@ any visitor.
 
 ## Take it back
 
-Close both: the reading without a token, and the name. Caddy goes on until you remove it, also when `.env` no longer names it:
+Close both, the reading without a token and the name. `apply` ends Caddy too:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^access = .*|access = "private"|' bigbrotr.toml
-docker compose rm -sf proxy
-sed -i 's|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|' .env
-./bigbrotr config env && docker compose up -d
+sed -i 's|^access = .*|# access = "private"|; s|^url = .*|# url = ""|; s|^https = .*|# https = false|' bigbrotr.toml
+./bigbrotr apply
 ```
 
-With the graphs on, write `COMPOSE_PROFILES=observe` in place of the empty line. A visitor may have a copy of what they read.
+A visitor may have a copy of what they read.
