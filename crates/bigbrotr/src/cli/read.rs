@@ -1,11 +1,12 @@
 //! The arguments of the read commands: `coverage`, `kinds` and `rank`.
 
 use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_pages::things::RelayState;
 use bigbrotr_store::ops::page::Page;
 use clap::ValueEnum;
 
 use super::Failure;
-use super::args::{Network, State, parse_month};
+use super::args::{Network, parse_month};
 use crate::date::Date;
 
 /// `rank [<pubkey>]`, or `rank --from <key>` (docs/spec/cli.md#rank).
@@ -42,13 +43,18 @@ pub(crate) struct CoverageArgs {
     /// Networks, comma-separated
     #[arg(long, value_enum, value_delimiter = ',')]
     pub(crate) network: Vec<Network>,
-    /// State words, comma-separated
-    #[arg(long, value_enum, value_delimiter = ',')]
-    pub(crate) state: Vec<State>,
+    /// How the relay stands now, comma-separated: online, auth_required, refuses, error, no_answer, not_checked
+    #[arg(long, value_name = "STATE", value_delimiter = ',', value_parser = stands)]
+    pub(crate) state: Vec<RelayState>,
     #[command(flatten)]
     pub(crate) range: Range,
     #[command(flatten)]
     pub(crate) page: Page,
+}
+
+fn stands(word: &str) -> Result<RelayState, &'static str> {
+    let known = "online, auth_required, refuses, error, no_answer or not_checked";
+    RelayState::of_word(word).ok_or(known)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

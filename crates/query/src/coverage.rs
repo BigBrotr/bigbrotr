@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
     Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MonthRelays, Network,
-    Page, ProblemField, ReadingOutcome, RelayCoverage, RelayState, Sought, Window, share,
+    Page, ProblemField, ReadingOutcome, RelayCoverage, Sought, Window, share,
 };
 use bigbrotr_core::policy::KindRuns;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_pages::things::RelayState;
 use bigbrotr_store::config_log;
 use bigbrotr_store::coverage::CoverageAt;
-use bigbrotr_store::lookup::{LookupError, RelayPlace};
+use bigbrotr_store::lookup::{Log, LookupError, RelayPlace, registered};
 use clickhouse::Row;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ use crate::cursor::{self, Fields};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::error::invalid;
+use crate::relay::standing::standing;
 use crate::windows::{Range, covered, cut, seconds, union, without};
 use crate::{Budget, Query, ReadError};
 
@@ -62,7 +64,7 @@ pub struct CoverageFilter {
     /// Any address of the relay.
     pub relay: Option<RelayUrl>,
     pub network: Vec<Network>,
-    /// The state of the canonical relay.
+    /// How the relay stands now.
     pub state: Vec<RelayState>,
     /// The first second of a day.
     pub since: Option<u64>,
@@ -204,7 +206,9 @@ impl Query {
             let (items, next) = match by {
                 By::Relay => {
                     let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
-                    let read = rest.within(self.by_relay(f, limit, after, rest)).await;
+                    let read = rest
+                        .within(Box::pin(self.by_relay(f, limit, after, rest)))
+                        .await;
                     let (items, next) = self.known(read.map_err(broad)).await?;
                     let next = next.map(|place| cursor::next(&place, &fields));
                     (CoverageItems::Relays(items), next)
@@ -247,17 +251,28 @@ impl Query {
                  FROM (SELECT DISTINCT relay_url_id FROM bigbrotr.readings WHERE looks_at = 'past'))"
                 .to_owned(),
         }];
-        let of_state = "id IN (SELECT relay_url_id FROM bigbrotr.relay_state_log GROUP BY relay_url_id \
-                        HAVING toString(argMax(to_state, at))";
-        for (is_one, words, end) in [
-            ("toString(any(network))", set(&f.network), ""),
-            (of_state, set(&f.state), ")"),
-        ] {
-            let words = words.as_array().into_iter().flatten();
-            let words: Vec<&str> = words.filter_map(Value::as_str).collect();
-            if !words.is_empty() {
-                cond.push(format!("{is_one} IN ('{}'){end}", words.join("', '")));
-            }
+        if !f.network.is_empty() {
+            let words: Vec<&str> = f.network.iter().map(|network| network.as_str()).collect();
+            cond.push(format!(
+                "toString(any(network)) IN ('{}')",
+                words.join("', '")
+            ));
+        }
+        if !f.state.is_empty() {
+            let now_ms = clock::now_ms();
+            let all = registered(&self.store, &self.collect, now_ms, Log::Read);
+            let all = rest.within(async { all.await.map_err(LookupError::Store) });
+            let all = all.await?;
+            let stands = all
+                .iter()
+                .filter(|relay| f.state.contains(&standing(relay, now_ms).state));
+            // no relay has the number 0: a list of none is no SQL
+            let ids: Vec<String> = [0]
+                .into_iter()
+                .chain(stands.map(|relay| relay.id))
+                .map(|id| id.to_string())
+                .collect();
+            cond.push(format!("id IN ({})", ids.join(", ")));
         }
         let sql = format!(
             "SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relay_urls GROUP BY id HAVING {}",

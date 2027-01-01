@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::filter::MAX_LIMIT;
 use bigbrotr_core::reading::LooksAt;
+use bigbrotr_pages::things::RelayState as Stands;
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket};
 use serde_json::{Value, json};
 use utoipa::IntoParams;
@@ -89,7 +90,7 @@ sets! {
         query("by", "Per", "What one item is about. Without it: `relay`.", one_of(words::<CoverageBy>())),
         query("relay", "Relay", "The URL of the relay.", text()),
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
-        query("state", "State", "The states of the relay in the registry.", list(one_of(words::<RelayState>()))),
+        query("state", "State", "How the relay stands now.", list(one_of(words::<Stands>()))),
     ];
 }
 

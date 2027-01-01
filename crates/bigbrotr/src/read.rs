@@ -160,11 +160,7 @@ fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
             .iter()
             .map(|n| crate::relay::network(*n))
             .collect(),
-        state: args
-            .state
-            .iter()
-            .map(|s| crate::relay::relay_state(*s))
-            .collect(),
+        state: args.state.clone(),
         since: since.map(|day| second(day.first().start_ms())),
         // the last second of the day
         until: until.map(|day| second(day.last().start_ms()) + 86_399),

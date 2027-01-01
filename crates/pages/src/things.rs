@@ -8,7 +8,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::page::{Bit, Line, Sign, care, quiet, sign, text};
 use crate::say;
@@ -231,7 +231,9 @@ pub struct Standing {
     pub since: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayState {
     Online,

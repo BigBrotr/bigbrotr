@@ -186,7 +186,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
     }
 }
 
-pub(crate) fn relay_state(s: State) -> RelayState {
+fn relay_state(s: State) -> RelayState {
     match s {
         State::Active => RelayState::Active,
         State::Dormant => RelayState::Dormant,
