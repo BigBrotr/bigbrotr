@@ -28,7 +28,7 @@ whole months that prune --before can drop at once
   TABLE                                     ROWS               SIZE       EACH ROW
   a_table_with_a_name_of_forty_characters_  9,999,999,999,999  999.00 TB    99.9 B
   sightings                                     8,301,557,004   71.39 GB     8.6 B
-  ids                                        857,204,118   41.15 GB    48.0 B
+  ids                                             857,204,118   41.15 GB    48.0 B
   by_author                                       857,204,118   21.43 GB    25.0 B
   tags                                          2,144,010,295   19.30 GB     9.0 B
   by_arrival                                      857,204,118   13.72 GB    16.0 B

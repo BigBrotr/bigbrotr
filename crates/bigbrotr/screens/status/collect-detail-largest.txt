@@ -35,7 +35,7 @@ writer    —                 1.2 s   —                 cold 10.00 TB
 chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
 engine    parts 87          —       —                 history waits above 600
                                                       parts, until 300
-derived   ids, tags,   1.4 s   —                 —
+derived   ids, tags,        1.4 s   —                 —
           by_time,
           by_author
 
