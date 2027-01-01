@@ -63,7 +63,7 @@ async fn each_dial_is_told() {
 }
 
 // Property: the first answer to a live question is told once, whatever it is, with the time that the relay took, and with
-// none when we did not read all of that time. Source of truth: the mode of each relay and the times of its frames.
+// none when we did not read all of that time. A challenge is told, and what follows it too. Source of truth: the mode of each relay and the times of its frames.
 #[tokio::test(start_paused = true)]
 async fn the_first_answer() {
     let silent = Hostile::Refuse(Refusal::Notice("we are busy"));
@@ -94,9 +94,19 @@ async fn the_first_answer() {
             };
             assert_eq!(ms, (!held).then_some(took), "{want:?} held {held}");
             sleep(Duration::from_secs(100)).await;
-            for report in run.stop(Stop::Clean).await {
-                assert!(!matches!(report, Report::Answered { .. }));
-            }
+            let told = run.stop(Stop::Clean).await;
+            let after: Vec<_> = told
+                .iter()
+                .filter_map(|r| match r {
+                    Report::Answered { answer, .. } => Some(answer),
+                    _ => None,
+                })
+                .collect();
+            let is_right = match want {
+                FirstAnswer::Auth => matches!(after[..], [FirstAnswer::Closed(_)]),
+                _ => after.is_empty(),
+            };
+            assert!(is_right, "{want:?} then {after:?}");
         }
     }
 }

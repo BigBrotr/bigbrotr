@@ -15,6 +15,7 @@ mod lane;
 mod level;
 mod live;
 mod presence;
+mod relay_check;
 mod stopped;
 
 use std::borrow::Cow;
@@ -52,6 +53,7 @@ pub use live::whole_journal;
 use live::{Kept, Unsynced};
 use presence::{ChangeKey, ChangeRow, First, ReadingRow, pubkey8};
 pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What};
+pub use relay_check::{OpenedFor, RelayCheck};
 pub(crate) use stopped::{Leaving, Runs};
 
 use self::doubt::DOUBT;
@@ -105,6 +107,8 @@ pub struct Epoch {
     changes: HashMap<ChangeKey, ChangeRow>,
     /// The `checks` rows of collect's own connections (docs/spec/collect.md#backoff).
     checks: Vec<CheckRecord>,
+    /// What collect's connections saw of the relays.
+    relay_checks: Vec<relay_check::Record>,
     readings: Vec<ReadingRow>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
@@ -154,6 +158,7 @@ impl Epoch {
             body_bytes: 0,
             changes: HashMap::new(),
             checks: Vec::new(),
+            relay_checks: Vec::new(),
             readings: Vec::new(),
             permits: Vec::new(),
         }
@@ -356,6 +361,10 @@ impl Epoch {
         Ok(())
     }
 
+    pub fn push_relay_check(&mut self, c: RelayCheck) {
+        self.relay_checks.push(c.into());
+    }
+
     /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
     fn is_over(&self, bytes: u64, rows: usize) -> bool {
         count(self.body_bytes) >= bytes
@@ -363,6 +372,7 @@ impl Epoch {
             || self.changes.len() >= rows
             || self.readings.len() >= rows
             || self.checks.len() >= rows
+            || self.relay_checks.len() >= rows
     }
 
     /// No row is in it.
@@ -408,7 +418,8 @@ impl Epoch {
             self.written(found).count()
                 + self.changes.len()
                 + self.readings.len()
-                + self.checks.len(),
+                + self.checks.len()
+                + self.relay_checks.len(),
         )
     }
 
@@ -503,6 +514,7 @@ impl Epoch {
             .filter(|&r| r != 0);
         changes
             .chain(self.readings.iter().map(|r| r.relay_url_id))
+            .chain(self.relay_checks.iter().map(|c| c.relay_url_id))
             .chain(checks)
             .collect()
     }
@@ -1354,7 +1366,7 @@ impl Writer {
             self.locator(m, w, Locator::ByTime, &by_time, at),
             self.locator(m, w, Locator::ByAuthor, &by_author, at),
         );
-        let (changes, checks, ids, tags, by_time, by_author) = tokio::join!(
+        let (changes, checks, relay_checks, ids, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("copy_changes"),
                 timed(
@@ -1373,6 +1385,15 @@ impl Writer {
                     self.insert_chain("checks", epoch.checks.iter())
                 )
             ),
+            maybe(
+                !w.has("relay_checks"),
+                timed(
+                    m,
+                    lane,
+                    "relay_checks",
+                    self.insert_chain("relay_checks", epoch.relay_checks.iter())
+                )
+            ),
             ids,
             tags,
             by_time,
@@ -1381,6 +1402,7 @@ impl Writer {
         let parallel = [
             w.step("copy_changes", changes),
             w.step("checks", checks),
+            w.step("relay_checks", relay_checks),
             w.locator(Locator::Ids, ids),
             w.locator(Locator::Tags, tags),
             w.locator(Locator::ByTime, by_time),

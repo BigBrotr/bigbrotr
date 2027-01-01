@@ -31,6 +31,7 @@ pub mod path_pace;
 pub mod rank_run;
 pub mod refetch;
 pub mod registry;
+pub mod relay_standing;
 pub mod relay_state;
 pub mod relay_status;
 pub mod repeats;

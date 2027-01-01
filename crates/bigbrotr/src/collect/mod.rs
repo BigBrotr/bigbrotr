@@ -8,7 +8,8 @@ mod due;
 mod ends;
 mod evidence;
 mod flow;
-pub(crate) mod history;
+pub(crate) mod heard;
+mod history;
 mod lists;
 mod live_cap;
 mod memory;
@@ -485,6 +486,10 @@ impl Inputs<'_> {
         let board = rows::Board::default();
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
+        let standings = of_rows.relay_standings().await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "how the relays stood is not read: each one begins at its next check");
+            Vec::new()
+        });
         let admission = admit::Admission {
             reads: admit::reads_of(of_stage),
             metrics: handles.admission.clone(),
@@ -496,6 +501,7 @@ impl Inputs<'_> {
             board: board.clone(),
             tally: tally.clone(),
             evidence: Some(evidence),
+            heard: heard::Heard::new(standings),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };

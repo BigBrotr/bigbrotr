@@ -20,7 +20,11 @@ const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// One row for each table of the tests: a few columns; the others take the default of their type.
-const ROWS: [(&str, &str); 14] = [
+const ROWS: [(&str, &str); 15] = [
+    (
+        "relay_checks",
+        "(relay_url_id, at, opened_for, answer, state) VALUES (1, now64(3), 'check', 'online', 'online')",
+    ),
     ("events", "(kind) VALUES (1)"),
     (
         "copy_changes",
@@ -137,7 +141,7 @@ async fn collect_never_writes_relay_state() {
     grants(
         "collect",
         &["relay_state_log"],
-        &["checks", "copy_changes", "readings"],
+        &["checks", "relay_checks", "copy_changes", "readings"],
     )
     .await;
 }

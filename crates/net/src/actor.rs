@@ -45,7 +45,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::addr::{self, Clock, RequestSlot, Table};
 use crate::auth::Identity;
 use crate::bandwidth::Bandwidth;
-use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
+use crate::dial::{self, DialError, Family, Guard, Kept, Outcomes, Phases, Resolve, Socket};
 use crate::msg::RelayMsg;
 use crate::neg::{self, ListPermit, ListRoom, Local};
 use crate::probe::Probed;
@@ -350,6 +350,8 @@ pub struct Unopened {
     /// The address that the dial reached before it failed (`dial::Failed::peer`); `None` when TCP failed or was
     /// never tried.
     pub peer: Option<SocketAddr>,
+    /// What the families gave when the dial failed.
+    pub families: Outcomes,
 }
 
 /// The first answer of a live `REQ`, for the `read` row of collect.
@@ -1248,6 +1250,7 @@ impl<R: Resolve> Ctx<R> {
                     kept: failed.kept.clone(),
                     phases: failed.phases,
                     peer: failed.peer,
+                    families: failed.families.now(),
                 }),
             )),
         };

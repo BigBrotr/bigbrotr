@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv6Addr};
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::said;
 use bigbrotr_core::{RelayId, parse};
 use bigbrotr_net::dial::{DialError, Kept, Outcomes, Phases, Tcp};
 use bigbrotr_net::fetch::Fail;
@@ -30,11 +31,6 @@ pub const SUB: &str = "census";
 /// The largest message of a check socket: the start value of `max_event_size` and 1 KiB for the envelope
 /// (docs/spec/collect.md#verification, step 5). A larger one is read past and dropped by the socket.
 pub const MESSAGE_MAX: usize = 513 * 1024;
-/// `reason_text` holds at most this many characters (docs/spec/census.md#check-result).
-pub const REASON_TEXT_CHARS: usize = 200;
-/// What a `reason_text` holds in place of a URL, and of an address (docs/spec/census.md#check-result).
-pub const URL_MARK: &str = "<url>";
-pub const ADDRESS_MARK: &str = "<address>";
 /// The `reason_text` of a refused-class `NOTICE`: the text itself is never stored (docs/spec/census.md#refused).
 pub const NOTICE_TEXT: &str = "NOTICE";
 
@@ -397,7 +393,7 @@ fn read_row(read: &Read, mut r: CheckRow) -> CheckRow {
             (CheckStatus::Ok, None)
         }
         ReadEnd::Closed { message, .. } => {
-            r.reason_text = clean(message);
+            r.reason_text = said::clean(message);
             failed(Closed::parse(message).reason())
         }
         ReadEnd::RefusedNotice(_) => {
@@ -618,65 +614,6 @@ impl Reader {
             end,
         }
     }
-}
-
-/// `text` with each URL replaced by `URL_MARK` and each IP address (with or without a port) by `ADDRESS_MARK`, cut to
-/// `REASON_TEXT_CHARS` characters. A word is a run of characters between white space; the punctuation around a word
-/// stays.
-pub fn clean(text: &str) -> String {
-    let mut out = String::new();
-    let mut word = String::new();
-    // A bound on the work: each word of the output holds at least one character.
-    for c in text.chars().take(REASON_TEXT_CHARS * 64) {
-        if c.is_whitespace() {
-            out.push_str(&mark(&word));
-            word.clear();
-            out.push(c);
-        } else {
-            word.push(c);
-        }
-        if out.chars().count() >= REASON_TEXT_CHARS {
-            break;
-        }
-    }
-    out.push_str(&mark(&word));
-    out.chars().take(REASON_TEXT_CHARS).collect()
-}
-
-/// One word with its URL or address replaced, the punctuation around it kept.
-fn mark(word: &str) -> String {
-    const AROUND: &[char] = &[
-        // Not `[` and `]`: they belong to an IPv6 address with a port.
-        '(', ')', '<', '>', '"', '\'', ',', ';', '.', '!', '?', '`',
-    ];
-    let core = word.trim_matches(AROUND);
-    if core.is_empty() {
-        return word.to_owned();
-    }
-    let at = word.find(core).unwrap_or(0);
-    let (head, tail) = (&word[..at], &word[at + core.len()..]);
-    let replaced = if core.contains("://") {
-        URL_MARK
-    } else if is_address(core) {
-        ADDRESS_MARK
-    } else {
-        return word.to_owned();
-    };
-    format!("{head}{replaced}{tail}")
-}
-
-/// An IPv4 or IPv6 address, with or without a port or brackets (the `[` of a word may be trimmed as punctuation),
-/// also after `name=`.
-fn is_address(s: &str) -> bool {
-    let s = s.rsplit('=').next().unwrap_or(s).trim_start_matches('[');
-    if let Some((ip, port)) = s.split_once("]:") {
-        return port.parse::<u16>().is_ok() && ip.parse::<Ipv6Addr>().is_ok();
-    }
-    let s = s.trim_end_matches(']');
-    s.parse::<IpAddr>().is_ok()
-        || s.rsplit_once(':').is_some_and(|(ip, port)| {
-            port.parse::<u16>().is_ok() && ip.parse::<std::net::Ipv4Addr>().is_ok()
-        })
 }
 
 #[cfg(test)]
@@ -1084,25 +1021,5 @@ mod tests {
             assert_eq!(says(row(end.clone(), auth)), want, "{end:?} {auth}");
         }
         assert!(!says(Check::Read(None).row(S)));
-    }
-
-    // Property: `reason_text` holds no URL and no address, IPv4 or IPv6, with or without a port or brackets, keeps
-    // the other words and the punctuation around a replaced one, and has at most 200 characters, also for a text of a
-    // megabyte. Source of truth: the `reason_text` row of docs/spec/census.md#check-result; the texts typed here.
-    #[test]
-    fn clean_text() {
-        assert_eq!(
-            clean(
-                "blocked: (wss://a.example/x?y=1), ip=203.0.113.9; [2001:db8::1]:443 and 2001:db8::2."
-            ),
-            "blocked: (<url>), <address>; <address> and <address>."
-        );
-        assert_eq!(
-            clean("restricted: members only"),
-            "restricted: members only"
-        );
-        let long = "x ".repeat(1 << 19);
-        assert_eq!(clean(&long).chars().count(), REASON_TEXT_CHARS);
-        assert_eq!(clean(""), "");
     }
 }

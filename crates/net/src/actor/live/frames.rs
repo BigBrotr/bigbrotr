@@ -135,7 +135,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// is known only when the socket was read all the time since the `REQ`. It is taken on the monotonic clock, as
     /// the phases of the dial: the system clock can step between the `REQ` and the answer.
     pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: Duration) {
-        if !std::mem::take(&mut c.live.awaits) {
+        let is_told = match answer {
+            // It asks for a proof and has said nothing of the `REQ` yet: the answer still comes.
+            FirstAnswer::Auth => std::mem::replace(&mut c.live.was_challenged, true),
+            _ => !std::mem::take(&mut c.live.awaits),
+        };
+        if is_told {
             return;
         }
         let delay = at.saturating_sub(c.live.asked_at);

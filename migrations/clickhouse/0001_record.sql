@@ -525,6 +525,27 @@ PARTITION BY toYYYYMM(at)
 ORDER BY (type, written_by, host, relay_url_id, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
+-- What each connection to a relay saw, and how the relay stood after it. How it stood at any moment is in the newest row
+-- before that, up to its `until`; after that nobody looked. A row that an epoch sends twice merges.
+CREATE TABLE IF NOT EXISTS relay_checks (
+  relay_url_id UInt32 CODEC(LZ4),
+  at         DateTime64(3) CODEC(LZ4),          -- when the connection was opened, or when live last heard the relay
+  opened_for Enum8('check' = 1, 'reading' = 2, 'live' = 3) CODEC(LZ4), -- live: also a row for each hour in which it was heard
+  answer     Enum8('online' = 1, 'auth_required' = 2, 'refuses' = 3, 'error' = 4, 'later' = 5, 'silent' = 6) CODEC(LZ4), -- error: its host answered, and not as a relay
+  detail     LowCardinality(String) CODEC(LZ4), -- the word of NIP-01, the HTTP status, or where the connection failed
+  text       String CODEC(ZSTD(3)),             -- what the relay wrote, URLs and addresses replaced
+  state      Enum8('online' = 1, 'auth_required' = 2, 'refuses' = 3, 'no_answer' = 4, 'not_checked' = 5) CODEC(LZ4),
+  since      DateTime64(3) CODEC(LZ4),
+  until      DateTime64(3) CODEC(LZ4),          -- from here on not_checked, when no later row says more
+  dns_ms     Nullable(UInt32) CODEC(LZ4),       -- the steps of the connection; NULL: not reached, or none was needed
+  tcp_ms     Nullable(UInt32) CODEC(LZ4),
+  tls_ms     Nullable(UInt32) CODEC(LZ4),
+  upgrade_ms Nullable(UInt32) CODEC(LZ4),
+  answer_ms  Nullable(UInt32) CODEC(LZ4),       -- from the first question to the first answer
+  ip         Nullable(IPv6) CODEC(LZ4)          -- the address reached (v4 mapped); NULL through a proxy
+) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(at, 'UTC') ORDER BY (relay_url_id, at, opened_for)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
 -- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
 -- of these (docs/spec/data.md#check-day). A view writes it at each insert, and a repair computes it again; maintain drops the old months.

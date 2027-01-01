@@ -546,6 +546,11 @@ pub struct Families {
 }
 
 impl Families {
+    /// The outcomes when the dial returned.
+    pub fn now(&self) -> Outcomes {
+        self.now
+    }
+
     pub async fn settled(self) -> Outcomes {
         match self.rest {
             Some(task) => task.await.unwrap_or(self.now),

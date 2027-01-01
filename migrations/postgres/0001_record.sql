@@ -182,6 +182,16 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked'))   -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
 );
 
+CREATE TABLE relay_standing (            -- how each relay stood after its last check, written by collect at its 10 s tick
+  relay_url_id integer PRIMARY KEY REFERENCES relay_url(id),
+  state        text NOT NULL CHECK (state IN ('online', 'auth_required', 'refuses', 'no_answer', 'not_checked')),
+  since        timestamptz NOT NULL,
+  until        timestamptz NOT NULL,     -- from here on not_checked, when no other check came
+  answered_at  timestamptz,              -- its last answer; NULL: it never gave one
+  failing_at   timestamptz,              -- the first failure after that answer
+  next_at      timestamptz NOT NULL      -- when to look again
+);
+
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
   host         integer REFERENCES host(id),
   scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),

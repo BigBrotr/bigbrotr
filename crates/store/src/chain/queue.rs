@@ -126,7 +126,11 @@ fn lane_of(item: &Item) -> Lane {
     match item {
         Item::Copy(.., permit) | Item::Raised(.., permit) => Lane::of_pool(permit.kind()),
         Item::Reading(r) if r.is_live() => Lane::Live,
-        Item::Reading(..) | Item::Change(..) | Item::Check(_) | Item::Watermark(_) => Lane::Bulk,
+        Item::Reading(..)
+        | Item::Change(..)
+        | Item::Check(_)
+        | Item::RelayCheck(_)
+        | Item::Watermark(_) => Lane::Bulk,
     }
 }
 

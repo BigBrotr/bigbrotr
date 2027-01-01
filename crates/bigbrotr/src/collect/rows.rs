@@ -33,8 +33,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::relay_check::Standing;
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{RelayId, clock};
 use bigbrotr_net::actor::status::{self as net_status, Fault, Outcome, Socket, Status};
@@ -77,6 +78,8 @@ pub(super) struct Board {
     /// The hosts whose pause the 403 rule holds (`Barred`), as the last read of the rows left them, and the relays
     /// that have no actor for it.
     barred: Arc<Mutex<Barred>>,
+    /// How the relays stand whose last check is not written yet.
+    standings: Arc<Mutex<BTreeMap<RelayId, Standing>>>,
     /// The last snapshot of each actor that the runner stopped, for the next tick.
     ended: Arc<Mutex<Vec<(RelayId, Status)>>>,
     invalid: Arc<Mutex<Counts>>,
@@ -195,6 +198,15 @@ impl Board {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&relay)
             .copied()
+    }
+
+    pub(super) fn standings(&self) -> MutexGuard<'_, BTreeMap<RelayId, Standing>> {
+        (self.standings.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where `relay` is asked, when its row has a host.
+    pub(super) fn place(&self, relay: RelayId) -> Option<(Network, u32)> {
+        Some((self.url(relay)?.network(), self.host(relay)?))
     }
 
     /// `relay` runs with `url`, on the registry host `host` (0: its row has none).
@@ -475,9 +487,24 @@ impl Rows {
         }
     }
 
+    /// A newer check that came while the write failed wins.
+    async fn write_standings(&self) {
+        let rows: Vec<_> = std::mem::take(&mut *self.board.standings())
+            .into_iter()
+            .collect();
+        if let Err(e) = self.coordination.keep_relay_standings(&rows).await {
+            tracing::warn!(error = %e, "how the relays stand is not written; the next tick writes it");
+            let mut waits = self.board.standings();
+            for (relay, standing) in rows {
+                waits.entry(relay).or_insert(standing);
+            }
+        }
+    }
+
     /// Writes the rows of `snapshots`, and what the actors asked since the last write.
     pub(super) async fn write(&self, at: SystemTime, snapshots: Snapshots) {
         let _writes = self.board.writes.lock().await;
+        self.write_standings().await;
         let ended = self.board.take_ended();
         let rows = match self.coordination.relay_statuses().await {
             Ok(rows) => rows,

@@ -12,7 +12,7 @@
 //! again nor a run of refusals.
 //!
 //! Every key byte stays in the `Signer`. The message of an `OK` is relay text: its prefix is the reason, and its text
-//! goes into `reason_text` as every relay text does (`monitor::clean`).
+//! goes into `reason_text` as every relay text does (`said::clean`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::said;
 use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
 use bigbrotr_net::addr;
@@ -37,7 +38,7 @@ use tokio::sync::SemaphorePermit;
 
 use crate::checks::{Net, PARALLEL, Turn, left, system_time};
 use crate::installation::Installation;
-use crate::monitor::{self, METHOD, NOTICE_TEXT};
+use crate::monitor::{METHOD, NOTICE_TEXT};
 use crate::part::{Share, Use};
 
 /// NIP-78, addressable: a write replaces the event before it.
@@ -606,10 +607,10 @@ fn written(row: &mut CheckRow, ack: Ack, min_pow: Option<u64>) -> Option<Refusal
                 return None;
             }
             (row.status, row.reason) = fail(prefix.reason());
-            row.reason_text = monitor::clean(&message);
+            row.reason_text = said::clean(&message);
             let says = message.bytes().any(|b| b.is_ascii_digit());
             if let Some(bits) = min_pow.filter(|_| prefix == Closed::Pow && !says) {
-                row.reason_text = monitor::clean(&format!("{message} (min_pow_difficulty {bits})"));
+                row.reason_text = said::clean(&format!("{message} (min_pow_difficulty {bits})"));
             }
             None
         }

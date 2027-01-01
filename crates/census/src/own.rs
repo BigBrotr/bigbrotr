@@ -16,6 +16,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::said::clean;
 use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -34,7 +35,6 @@ use futures_util::future::{BoxFuture, join_all};
 use crate::checks::{Net, active_on, document, system_time};
 use crate::installation::Installation;
 use crate::judge::Judge;
-use crate::monitor::clean;
 use crate::nip11;
 use crate::nip66::{self, AGE_MAX_S, LIFE_S, Limits, Observed, Publish, REPORT};
 use crate::part::Share;

@@ -41,8 +41,9 @@ use super::{COPY, W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 6] = [
+const RANDOM: [&str; 7] = [
     "checks",
+    "relay_checks",
     "rounds",
     "relay_state_log",
     "relay_of_url",
@@ -242,6 +243,9 @@ async fn backup_verify_restores_counts() {
     assert!(set.unwrap().contains(&"readings".to_owned()));
     let check = "INSERT INTO checks (type, relay_url_id, at, written_by, status) VALUES ('read', 5, now64(3), 1, 'ok')";
     a.clickhouse().query(check).execute().await.unwrap();
+    let stands = "INSERT INTO relay_standing (relay_url_id, state, since, until, answered_at, next_at) \
+                  SELECT min(id), 'online', now(), now() + interval '2 hours', now(), now() + interval '1 hour' FROM relay_url";
+    a.postgres().execute(stands, &[]).await.unwrap();
     let target = target(&a).await;
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
@@ -258,6 +262,7 @@ async fn backup_verify_restores_counts() {
         "relay_urls",
         "hosts",
         "checks",
+        "relay_checks",
         "rounds",
         "relay_state_log",
         "relay_of_url",
@@ -295,6 +300,13 @@ async fn backup_verify_restores_counts() {
     let there = checked(&a).await;
     assert!(there.len() == 1 && !named.contains(&"check_day"));
     assert_eq!(checked(&b).await, there);
+    let stands = async |db: &TempDb| -> Vec<String> {
+        let sql = "SELECT s::text FROM relay_standing s";
+        let rows = db.postgres().query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let there = stands(&a).await;
+    assert_eq!((there.len(), stands(&b).await), (1, there));
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg

@@ -3,14 +3,13 @@
 //! to look again. Who connects, and where the rows go, is not known here.
 
 use crate::refusal::{Closed, Refusal};
-use crate::url::Network;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
-/// Two silences this far apart make `NoAnswer`.
-const SECOND_SILENCE_MS: i64 = MINUTE_MS;
+/// Two failures this far apart change the state.
+const SECOND_FAILURE_MS: i64 = MINUTE_MS;
 /// A witness can open its connection this long after a silence ended: it is asked when the silence is known.
 const WITNESS_MS: i64 = 5_000;
 
@@ -22,6 +21,8 @@ pub enum Answer {
     AuthRequired,
     /// It says no to us: a block, a payment, a restriction.
     Refuses,
+    /// Its host answered, and not as a relay: HTTP 404, 502 or 503.
+    Error,
     /// Not now: it says nothing of how the relay is.
     Later,
     Silent,
@@ -33,6 +34,7 @@ impl Answer {
             Answer::Online => "online",
             Answer::AuthRequired => "auth_required",
             Answer::Refuses => "refuses",
+            Answer::Error => "error",
             Answer::Later => "later",
             Answer::Silent => "silent",
         }
@@ -43,7 +45,7 @@ impl Answer {
         match Refusal::from_upgrade(status, has_retry_after) {
             Some(r) if r.is_no() => Answer::Refuses,
             Some(_) => Answer::Later,
-            None => Answer::Silent,
+            None => Answer::Error,
         }
     }
 
@@ -63,6 +65,7 @@ impl Answer {
 pub enum State {
     Online,
     AuthRequired,
+    /// It says no to us, or its host gives only errors.
     Refuses,
     NoAnswer,
     /// Nothing that holds is known.
@@ -70,6 +73,18 @@ pub enum State {
 }
 
 impl State {
+    const ALL: [State; 5] = [
+        State::Online,
+        State::AuthRequired,
+        State::Refuses,
+        State::NoAnswer,
+        State::NotChecked,
+    ];
+
+    pub fn of_word(word: &str) -> Option<State> {
+        State::ALL.into_iter().find(|s| s.word() == word)
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             State::Online => "online",
@@ -90,8 +105,8 @@ pub struct Standing {
     pub until_ms: i64,
     /// Its last answer; `None`: it never gave one, and what never answered is `NotChecked` and no relay.
     pub answered_ms: Option<i64>,
-    /// The first silence after that answer.
-    pub silent_ms: Option<i64>,
+    /// The first failure after that answer: a silence, or an error of its host.
+    pub failing_ms: Option<i64>,
     /// When to look again.
     pub next_ms: i64,
 }
@@ -104,23 +119,34 @@ impl Standing {
             since_ms: at_ms,
             until_ms: at_ms,
             answered_ms: None,
-            silent_ms: None,
+            failing_ms: None,
             next_ms: at_ms,
         }
     }
 
-    /// After `answer` at `at_ms`. `on_host`: the relays of its host, which share one place to be asked from.
-    pub fn after(self, answer: Answer, at_ms: i64, on_host: u32) -> Standing {
+    /// After `answer` at `at_ms`. `spoke`: it came in words of the protocol, as only a relay does. `on_host`: the relays of
+    /// its host, which share one place to be asked from.
+    pub fn after(self, answer: Answer, spoke: bool, at_ms: i64, on_host: u32) -> Standing {
         let was = self.at(at_ms);
         let hourly_ms = HOUR_MS.max(2 * MINUTE_MS * i64::from(on_host));
+        if answer == Answer::Later {
+            return Standing {
+                next_ms: at_ms + hourly_ms,
+                ..was
+            };
+        }
+        if !spoke && was.answered_ms.is_none() {
+            // Most of these are no relay, and there is no end of names: an hour at first, then ever rarer.
+            let first_ms = was.failing_ms.unwrap_or(at_ms);
+            return Standing {
+                failing_ms: Some(first_ms),
+                next_ms: at_ms + (at_ms - first_ms).max(HOUR_MS),
+                ..was
+            };
+        }
         let state = match answer {
-            Answer::Later => {
-                return Standing {
-                    next_ms: at_ms + hourly_ms,
-                    ..was
-                };
-            }
-            Answer::Silent => return was.after_silence(at_ms),
+            Answer::Silent | Answer::Later => return was.after_failure(State::NoAnswer, at_ms),
+            Answer::Error => return was.after_failure(State::Refuses, at_ms),
             Answer::Online => State::Online,
             Answer::AuthRequired => State::AuthRequired,
             Answer::Refuses => State::Refuses,
@@ -138,33 +164,35 @@ impl Standing {
             since_ms,
             until_ms: holds_until(at_ms, wait_ms),
             answered_ms: Some(at_ms),
-            silent_ms: None,
+            failing_ms: None,
             next_ms: at_ms + wait_ms,
         }
     }
 
-    fn after_silence(self, at_ms: i64) -> Standing {
-        let first_ms = self.silent_ms.unwrap_or(at_ms);
-        let silent = Standing {
-            silent_ms: Some(first_ms),
-            next_ms: at_ms + lasted(first_ms, at_ms),
+    /// One failure changes nothing; the second in a row gives `state`, since the first.
+    fn after_failure(self, state: State, at_ms: i64) -> Standing {
+        let first_ms = self.failing_ms.unwrap_or(at_ms);
+        let wait_ms = lasted(first_ms, at_ms);
+        let failing = Standing {
+            failing_ms: Some(first_ms),
+            next_ms: at_ms + wait_ms,
             ..self
         };
-        if self.answered_ms.is_none() {
-            // Most of these are no relay, and there is no end of names: an hour at first, then ever rarer.
-            return Standing {
-                next_ms: at_ms + (at_ms - first_ms).max(HOUR_MS),
-                ..silent
-            };
+        if at_ms - first_ms < SECOND_FAILURE_MS {
+            return failing;
         }
-        if at_ms - first_ms < SECOND_SILENCE_MS {
-            return silent;
-        }
+        // The host that was silent gives errors now, or the other way round.
+        let is_other_failure =
+            matches!(self.state, State::NoAnswer | State::Refuses) && self.since_ms >= first_ms;
         Standing {
-            state: State::NoAnswer,
-            since_ms: first_ms,
-            until_ms: holds_until(at_ms, lasted(first_ms, at_ms)),
-            ..silent
+            state,
+            since_ms: match is_other_failure {
+                _ if self.state == state => self.since_ms,
+                true => at_ms,
+                false => first_ms,
+            },
+            until_ms: holds_until(at_ms, wait_ms),
+            ..failing
         }
     }
 
@@ -192,25 +220,33 @@ fn holds_until(at_ms: i64, wait_ms: i64) -> i64 {
     at_ms + (2 * wait_ms).max(2 * HOUR_MS)
 }
 
-/// Where a connection went: a silence and its witness share the network and not the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub network: Network,
-    pub host: u32,
+/// What a connection goes over, apart from the relay: each can break alone. A silence says something of a relay only when
+/// another host was reached over the same ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Road {
+    /// The name server.
+    Names,
+    V4,
+    V6,
+    Tor,
+    I2p,
+    Loki,
 }
 
-/// The silences that wait for a witness: an answer of another host, on the same network, to a connection that was opened
+/// The silences that wait for a witness on each of their roads: an answer of another host to a connection that was opened
 /// while the silence lasted. With none, the silence can be that of our own line, and it says nothing.
 #[derive(Debug)]
 pub struct Silences<T> {
-    /// The two newest connections that were answered, of two hosts, for each network.
-    answered: Vec<(Place, i64)>,
+    /// The two newest connections that were answered, of two hosts, for each road.
+    answered: Vec<(Road, u32, i64)>,
     waits: Vec<Silence<T>>,
 }
 
 #[derive(Debug)]
 struct Silence<T> {
-    place: Place,
+    host: u32,
+    /// Those that have no witness yet.
+    roads: Vec<Road>,
     from_ms: i64,
     to_ms: i64,
     of: T,
@@ -226,46 +262,67 @@ impl<T> Default for Silences<T> {
 }
 
 impl<T> Silence<T> {
-    fn has_witness(&self, place: Place, opened_ms: i64) -> bool {
-        place.network == self.place.network
-            && place.host != self.place.host
-            && (self.from_ms..=self.to_ms + WITNESS_MS).contains(&opened_ms)
+    fn has_witness(&mut self, road: Road, host: u32, opened_ms: i64) {
+        if host != self.host && (self.from_ms..=self.to_ms + WITNESS_MS).contains(&opened_ms) {
+            self.roads.retain(|r| *r != road);
+        }
     }
 }
 
 impl<T> Silences<T> {
-    /// A connection to `place`, opened at `opened_ms`, was answered: the silences that count now, oldest first.
-    pub fn answered(&mut self, place: Place, opened_ms: i64) -> Vec<T> {
-        match self.answered.iter_mut().find(|(p, _)| *p == place) {
-            Some((_, at_ms)) => *at_ms = opened_ms.max(*at_ms),
-            None => self.answered.push((place, opened_ms)),
+    /// A connection to `host` over `roads`, opened at `opened_ms`, was answered: the silences that count now, oldest first.
+    pub fn answered(&mut self, host: u32, roads: &[Road], opened_ms: i64) -> Vec<T> {
+        for &road in roads {
+            let known = self
+                .answered
+                .iter_mut()
+                .find(|(r, h, _)| (*r, *h) == (road, host));
+            match known {
+                Some((.., at_ms)) => *at_ms = opened_ms.max(*at_ms),
+                None => self.answered.push((road, host, opened_ms)),
+            }
+            self.waits
+                .iter_mut()
+                .for_each(|s| s.has_witness(road, host, opened_ms));
         }
         self.answered
-            .sort_by_key(|&(_, at_ms)| std::cmp::Reverse(at_ms));
-        let mut kept: Vec<Network> = Vec::new();
-        self.answered.retain(|(p, _)| {
-            kept.push(p.network);
-            kept.iter().filter(|&&n| n == p.network).count() <= 2
+            .sort_by_key(|&(.., at_ms)| std::cmp::Reverse(at_ms));
+        let mut kept: Vec<Road> = Vec::new();
+        self.answered.retain(|(road, ..)| {
+            kept.push(*road);
+            kept.iter().filter(|&r| r == road).count() <= 2
         });
         self.waits
-            .extract_if(.., |s| s.has_witness(place, opened_ms))
+            .extract_if(.., |s| s.roads.is_empty())
             .map(|s| s.of)
             .collect()
     }
 
-    /// A connection to `place` between these times got nothing: `of` comes back at once when it counts already.
-    pub fn silent(&mut self, place: Place, from_ms: i64, to_ms: i64, of: T) -> Option<T> {
-        let s = Silence {
-            place,
+    /// A connection to `host` between these times got nothing, over each of `roads`: `of` comes back at once when it counts
+    /// already.
+    pub fn silent(
+        &mut self,
+        host: u32,
+        roads: Vec<Road>,
+        (from_ms, to_ms): (i64, i64),
+        of: T,
+    ) -> Option<T> {
+        let mut s = Silence {
+            host,
+            roads,
             from_ms,
             to_ms,
             of,
         };
-        if self
-            .answered
-            .iter()
-            .any(|&(p, at_ms)| s.has_witness(p, at_ms))
-        {
+        // One that names no road can have no witness.
+        let has_roads = !s.roads.is_empty();
+        for &(road, host, at_ms) in &self.answered {
+            s.has_witness(road, host, at_ms);
+        }
+        if !has_roads {
+            return None;
+        }
+        if s.roads.is_empty() {
             return Some(s.of);
         }
         self.waits.push(s);

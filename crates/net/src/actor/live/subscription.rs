@@ -269,6 +269,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.unread = Duration::ZERO;
         c.live.stored = Stored::default();
         c.live.awaits = self.ctx.shared.evidence;
+        c.live.was_challenged = false;
         c.live.filter = filter;
         c.live.asks = asks;
         c.live.listed = listed;

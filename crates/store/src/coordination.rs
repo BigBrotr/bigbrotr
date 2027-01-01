@@ -21,6 +21,7 @@ use std::time::SystemTime;
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::path::{Kept, Opens};
+use bigbrotr_core::relay_check::Standing;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
@@ -38,6 +39,7 @@ use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
+use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{
     self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
 };
@@ -552,6 +554,23 @@ impl Coordination {
     ) -> Result<u64, Error> {
         self.run(Again::Unless, |c| async move {
             let written = relay_status::upsert_counted(&c, at, ticks, left, asked).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// How each relay stood after its last check.
+    pub async fn relay_standings(&self) -> Result<Vec<(RelayId, Standing)>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = relay_standing::read(&c).await;
+            (c, rows)
+        })
+        .await
+    }
+
+    pub async fn keep_relay_standings(&self, rows: &[(RelayId, Standing)]) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = relay_standing::write(&c, rows).await;
             (c, written)
         })
         .await

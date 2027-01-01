@@ -315,7 +315,7 @@ mod tests {
 
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_net::actor::{Opened, Unopened};
-    use bigbrotr_net::dial::{DialError, Family, Kept, Phases};
+    use bigbrotr_net::dial::{DialError, Family, Kept, Outcomes, Phases};
     use bigbrotr_store::writer::Family as RowFamily;
 
     use super::*;
@@ -396,6 +396,7 @@ mod tests {
                 ..Phases::default()
             },
             peer: None,
+            families: Outcomes::default(),
         });
         let r = e.dial(&dial(Kind::Live, failed), 5);
         assert_eq!(
@@ -412,6 +413,7 @@ mod tests {
             kept: Kept::default(),
             phases: Phases::default(),
             peer: None,
+            families: Outcomes::default(),
         });
         let r = e.dial(&dial(Kind::Live, proxy_down), 5);
         assert_eq!(
@@ -434,6 +436,7 @@ mod tests {
             },
             phases: Phases::default(),
             peer: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 443))),
+            families: Outcomes::default(),
         });
         let r = e.dial(&dial(Kind::Other, refused), 5);
         assert_eq!(

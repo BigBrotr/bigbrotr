@@ -1489,3 +1489,25 @@ async fn refetch_rows_by_job() {
     assert_eq!(refetch::delete_job(pg, 5).await.unwrap(), 2);
     assert_eq!(refetch_of(&db).await, [(12, 3, vec![7])]);
 }
+
+/// How the relays stand is there again after a restart, with every time to the millisecond; a later check replaces it, and
+/// a relay that left the registry stops no other.
+#[tokio::test]
+async fn how_the_relays_stand_survives_a_restart() {
+    use bigbrotr_core::relay_check::{Answer, Standing};
+    const AT: i64 = 1_798_761_600_123;
+    let db = TempDb::new().await;
+    let relays = relays(&db, 2).await;
+    let online = Standing::new(AT).after(Answer::Online, true, AT, 1);
+    let silent = online.after(Answer::Silent, false, AT + 1, 1);
+    let gone = silent.after(Answer::Silent, false, AT + 90_000, 1);
+    let connect = || async { Coordination::connect(&db.postgres_url()).await.unwrap() };
+    let missing = RelayId(4_000_000);
+    for (a, b) in [(online, silent), (gone, online)] {
+        let rows = [(relays[0], a), (missing, a), (relays[1], b)];
+        connect().await.keep_relay_standings(&rows).await.unwrap();
+        let mut read = connect().await.relay_standings().await.unwrap();
+        read.sort_by_key(|(r, _)| r.0);
+        assert_eq!(read, [rows[0], rows[2]]);
+    }
+}

@@ -26,7 +26,7 @@ use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen, known};
 use bigbrotr_store::presence::{self, Copy};
-use bigbrotr_store::writer::{Ack, CheckRow, ColdBytes, Lane, Lanes};
+use bigbrotr_store::writer::{Ack, CheckRow, ColdBytes, Lane, Lanes, RelayCheck};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -35,6 +35,7 @@ pub(super) use self::readings::Told;
 use self::readings::{Asks, Readings};
 use super::evidence::Evidence;
 use super::flow::{New, Shares, changed};
+use super::heard::Heard;
 use super::metrics::AdmitMetrics;
 use super::reading::{How, Read as Copies};
 use super::rows::Board;
@@ -140,6 +141,7 @@ pub(super) struct Admission {
     pub(super) tally: stages::Tally,
     /// `None`: the connections of collect give no `checks` rows.
     pub(super) evidence: Option<Evidence>,
+    pub(super) heard: Heard,
     /// The time of the seal of an epoch and of W.
     pub(super) clock: Arc<dyn Clock>,
     /// The cold rows of each lane, with the `pinned` time of each relay.
@@ -365,6 +367,7 @@ pub(super) async fn stage(
     // The `live` row of each bucket in progress: every actor reported its own at its end.
     let last = s.last_end_ms;
     let rest = s.evidence.as_mut().map(Evidence::rest);
+    s.stood();
     if s.checks(rest.into_iter().flatten()).is_ok() {
         let _ = s.advance(last);
     }
@@ -484,6 +487,7 @@ struct Stage {
     board: Board,
     tally: stages::Tally,
     evidence: Option<Evidence>,
+    heard: Heard,
     clock: Arc<dyn Clock>,
 }
 
@@ -518,6 +522,7 @@ impl Stage {
             board: admission.board,
             tally: admission.tally,
             evidence: admission.evidence,
+            heard: admission.heard,
             clock: admission.clock,
         }
     }
@@ -588,6 +593,8 @@ impl Stage {
                         !relays.is_empty()
                     });
                 }
+                let rows = self.heard.ended(&e, self.clock.now_ms());
+                self.relay_checks(rows)?;
                 self.tally.ended(e.end);
                 self.readings.ended(e);
             }
@@ -613,6 +620,10 @@ impl Stage {
                 }
                 let row = self.host(d.relay).map(|(e, host)| e.dial(&d, host));
                 self.checks(row)?;
+                if let Some(place) = self.board.place(d.relay) {
+                    let rows = self.heard.dialled(&d, place, self.clock.now_ms());
+                    self.relay_checks(rows)?;
+                }
             }
             Report::Answered {
                 relay, ms, answer, ..
@@ -620,11 +631,15 @@ impl Stage {
                 let row = self.host(relay);
                 let row = row.and_then(|(e, host)| e.answered(relay, host, ms, &answer));
                 self.checks(row)?;
+                let rows = self.heard.answered(relay, ms, &answer, self.clock.now_ms());
+                self.relay_checks(rows)?;
             }
             Report::Delivered(d) => {
                 if let Some((e, host)) = self.host(d.relay) {
                     e.delivered(&d, host);
                 }
+                let rows = self.heard.delivered(&d, self.clock.now_ms());
+                self.relay_checks(rows)?;
             }
             // The actor paused the host in its table already; the rows share that pause.
             Report::Refused { relay, .. } => {
@@ -1017,6 +1032,8 @@ impl Stage {
     fn tick(&mut self, now: i64) -> Result<(), Closed> {
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due.into_iter().flatten())?;
+        self.heard.tick(now);
+        self.stood();
         self.advance(now - GRACE_MS)
     }
 
@@ -1039,6 +1056,17 @@ impl Stage {
     fn checks(&self, rows: impl IntoIterator<Item = CheckRow>) -> Result<(), Closed> {
         let mut rows = rows.into_iter();
         rows.try_for_each(|row| self.send(Item::Check(Box::new(row))))
+    }
+
+    /// How the relays stand now, for the next tick of the rows.
+    fn stood(&mut self) {
+        let changed = self.heard.changed();
+        self.board.standings().extend(changed);
+    }
+
+    fn relay_checks(&self, rows: Vec<RelayCheck>) -> Result<(), Closed> {
+        let mut rows = rows.into_iter();
+        rows.try_for_each(|row| self.send(Item::RelayCheck(Box::new(row))))
     }
 
     fn send(&self, item: Item) -> Result<(), Closed> {

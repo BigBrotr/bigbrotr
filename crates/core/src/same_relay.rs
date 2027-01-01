@@ -12,7 +12,7 @@ const DAY_MS: i64 = 86_400_000;
 /// From this many events on each side, their share in common decides; under it, they and the documents must be the same.
 const ENOUGH: usize = 10;
 /// New events come while two connections ask one after the other.
-const SHARE: f64 = 0.9;
+const SHARE_IN_10: usize = 9;
 
 /// The document (NIP-11) of an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +69,7 @@ pub fn compare(address: &Shown, other: &Shown) -> Option<Seen> {
     if a.events.len() >= ENOUGH && o.events.len() >= ENOUGH {
         let both = a.events.intersection(&o.events).count();
         let all = a.events.len() + o.events.len() - both;
-        #[allow(clippy::cast_precision_loss)]
-        let is_same = both as f64 >= SHARE * all as f64;
+        let is_same = both * 10 >= all * SHARE_IN_10;
         return Some(if is_same { Seen::Same } else { Seen::Different });
     }
     let are_documents_known = a.document != Document::Unknown && o.document != Document::Unknown;

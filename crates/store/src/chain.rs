@@ -23,7 +23,8 @@ pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::Seen;
 use crate::writer::{
-    Ack, Acked, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows, Writer,
+    Ack, Acked, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows, RelayCheck,
+    Writer,
 };
 
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
@@ -50,6 +51,8 @@ pub enum Item {
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
     /// Boxed: a row is about ten times the size of the other items.
     Check(Box<CheckRow>),
+    /// What a connection saw of its relay. Boxed as `Check`.
+    RelayCheck(Box<RelayCheck>),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer
     /// (`ColdBytes::pinned`). Each lane has a W of its own rows; that of the
@@ -238,6 +241,7 @@ pub async fn lane(
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
+                    Some(Item::RelayCheck(c)) => open.push_relay_check(*c),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }

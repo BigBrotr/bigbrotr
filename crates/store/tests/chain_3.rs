@@ -30,18 +30,20 @@ mod chain {
     // and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
+    use bigbrotr_core::relay_check::{Answer, State};
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::locator::Locator as Loc;
-    use bigbrotr_store::writer::{CheckKind, CheckRow, Hot, UnsureBodies};
+    use bigbrotr_store::writer::{CheckKind, CheckRow, Hot, OpenedFor, RelayCheck, UnsureBodies};
 
     /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
-    const CHAIN_STEPS: [&str; 12] = [
+    const CHAIN_STEPS: [&str; 13] = [
         "hosts",
         "relay_urls",
         "by_arrival",
         "events",
         "copy_changes",
         "checks",
+        "relay_checks",
         "ids",
         "tags",
         "by_time",
@@ -77,6 +79,27 @@ mod chain {
         c
     }
 
+    /// What a connection to `relay` saw: every column has a value.
+    fn relay_check(relay: RelayId, at_ms: i64) -> RelayCheck {
+        RelayCheck {
+            relay,
+            at_ms,
+            opened_for: OpenedFor::Reading,
+            answer: Answer::Refuses,
+            detail: "restricted".into(),
+            text: "restricted: members only".into(),
+            state: State::NoAnswer,
+            since_ms: at_ms - 60_000,
+            until_ms: at_ms + 7_200_000,
+            dns_ms: Some(1),
+            tcp_ms: Some(2),
+            tls_ms: Some(3),
+            upgrade_ms: Some(4),
+            answer_ms: Some(5),
+            ip: Some([203, 0, 113, 9].into()),
+        }
+    }
+
     /// `walk` with two `checks` rows of collect per relay: the same row twice, a plain `MergeTree` keeps both.
     fn walk_v03(
         number: u64,
@@ -98,6 +121,7 @@ mod chain {
             let at = 1_796_860_100_000 + i64::try_from(k).unwrap();
             epoch.push_check(collect_check(host, r, at)).unwrap();
             epoch.push_check(collect_check(host, r, at)).unwrap();
+            epoch.push_relay_check(relay_check(r, at));
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         epoch
@@ -108,7 +132,7 @@ mod chain {
     /// neither is compared.
     async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
         let mut out = Vec::new();
-        for table in &CHAIN_STEPS[..11] {
+        for table in &CHAIN_STEPS[..12] {
             let columns = if *table == "relay_urls" {
                 "* EXCEPT (discovered_at)"
             } else {
@@ -176,7 +200,7 @@ mod chain {
         const RELAYS: usize = 3;
         let (db, twin) = tokio::join!(TempDb::without_fsync(), TempDb::without_fsync());
         for pair in [&db, &twin] {
-            for table in &CHAIN_STEPS[..11] {
+            for table in &CHAIN_STEPS[..12] {
                 let sql = format!("SYSTEM STOP MERGES {table}");
                 pair.clickhouse().query(&sql).execute().await.unwrap();
             }
@@ -211,7 +235,7 @@ mod chain {
             }
             allow(&db, step).await;
             let ack = w.commit(&epoch).await.unwrap();
-            let rows = u64::try_from(EVENTS + (EVENTS + 1 + 2) * RELAYS).unwrap();
+            let rows = u64::try_from(EVENTS + (EVENTS + 1 + 2 + 1) * RELAYS).unwrap();
             t.eq((ack.epoch, ack.w_ms, ack.rows), (n, W_MS, rows));
             t.eq((clean.epoch, clean.w_ms, clean.rows), (n, W_MS, rows));
 

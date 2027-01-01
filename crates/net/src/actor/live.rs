@@ -237,6 +237,8 @@ struct Live {
     stored: Stored,
     /// With `Shared::evidence`: the last `REQ` has no first answer yet (`Report::Answered`).
     awaits: bool,
+    /// An `AUTH` challenge was reported while it waits.
+    was_challenged: bool,
     filter: Filter,
     /// Which filter it is, and its list of kinds (`Actor::filter`).
     asks: ReqFilter,
@@ -553,6 +555,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 unread: Duration::ZERO,
                 stored: Stored::default(),
                 awaits: false,
+                was_challenged: false,
                 filter: Filter::default(),
                 asks: ReqFilter::All,
                 listed: None,
