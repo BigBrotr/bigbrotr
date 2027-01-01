@@ -349,6 +349,22 @@ mod tests {
         assert_eq!(read.epoch.relay_facts(), [fact]);
     }
 
+    #[test]
+    fn long_documents_fill_an_epoch() {
+        let mut epoch = Epoch::new(1);
+        for _ in 0..3 {
+            assert!(!epoch.is_over(3_000, 100));
+            epoch.push_relay_fact(Fact {
+                relay: RelayId(1),
+                name: FactName::Document,
+                value: "x".repeat(1_000),
+                seen_ms: 1,
+                is_new: true,
+            });
+        }
+        assert!(epoch.is_over(3_000, 100));
+    }
+
     // Property: one transaction deletes the oldest epochs up to `FREED` bytes, one that is larger alone, and none of
     // none. Source of truth: docs/spec/flow.md#one-sync, the cases by hand.
     #[test]

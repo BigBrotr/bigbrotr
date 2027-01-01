@@ -114,6 +114,8 @@ pub struct Epoch {
     /// What was seen to stay at the relays. The transaction of the epoch writes it to `relay_fact`, so nothing stands there
     /// that the history could still lose.
     relay_facts: Vec<Fact>,
+    #[serde(skip)]
+    fact_bytes: usize,
     readings: Vec<ReadingRow>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
@@ -161,6 +163,7 @@ impl Epoch {
             bodies: Vec::new(),
             body_at: HashMap::new(),
             body_bytes: 0,
+            fact_bytes: 0,
             changes: HashMap::new(),
             checks: Vec::new(),
             relay_checks: Vec::new(),
@@ -372,6 +375,7 @@ impl Epoch {
     }
 
     pub fn push_relay_fact(&mut self, f: Fact) {
+        self.fact_bytes += f.value.len();
         self.relay_facts.push(f);
     }
 
@@ -384,9 +388,10 @@ impl Epoch {
         self.relay_facts.iter().filter(|f| f.is_new)
     }
 
-    /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
+    /// It has `bytes` of `events` rows and of facts, or `rows` of one table (`Cold::is_full`). A relay decides how long its
+    /// document is, and an epoch that is longer than PostgreSQL takes at once would stop the chain for good.
     fn is_over(&self, bytes: u64, rows: usize) -> bool {
-        count(self.body_bytes) >= bytes
+        count(self.body_bytes + self.fact_bytes) >= bytes
             || self.bodies.len() >= rows
             || self.changes.len() >= rows
             || self.readings.len() >= rows
