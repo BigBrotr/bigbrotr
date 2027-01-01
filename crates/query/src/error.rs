@@ -178,9 +178,8 @@ impl ReadError {
                          and that day is not on it any more; the record still holds these events"
                     ),
                     vec![
-                        "bigbrotr export --out ./exports/all".to_owned(),
-                        "then sort=arrived_ms with no cursor, and arrived_since = the day after as_of in the \
-                         MANIFEST.json of that folder"
+                        "bigbrotr export --to ./exports/all".to_owned(),
+                        "then sort=arrived_ms with no cursor, and arrived_since = the time up to which that export is whole"
                             .to_owned(),
                     ],
                 )

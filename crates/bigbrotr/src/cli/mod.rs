@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::csv;
 use bigbrotr_core::doc::ProblemDoc;
-use bigbrotr_jobs::JobsCmd;
 
+use crate::export::ExportArgs;
 use crate::import::ImportArgs;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::place::{Form, Screen};
@@ -39,7 +39,8 @@ pub(crate) use args::{
     RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
-    Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
+    Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST,
+    out_of_sight, relay_url,
 };
 use read::{CoverageArgs, RankArgs};
 pub(crate) use reference::{relay_named, relay_reference};
@@ -99,8 +100,8 @@ pub(crate) enum Command {
     Store(StoreCmd),
     #[command(flatten)]
     Census(CensusCmd),
-    #[command(flatten)]
-    Jobs(JobsCmd),
+    /// The events of a question as lines on standard output, or --to a folder the tables as Parquet
+    Export(ExportArgs),
     /// Bring files of signed events into the record
     Import(ImportArgs),
     /// Read the relays and write the record

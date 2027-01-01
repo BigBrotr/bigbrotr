@@ -384,8 +384,11 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "export",
         &[
-            ("export --out exports/2027-05 --month 2027-05", ""),
-            ("export --out notes --kinds 1 --format jsonl --dry-run", ""),
+            (
+                "export --kind 1 --since 30d > notes.jsonl",
+                "signed events, one on a line",
+            ),
+            ("export --to data", "every table as Parquet, by month"),
         ],
     ),
     (
@@ -901,7 +904,10 @@ pub(crate) mod tests {
             let (own, rest) = help.split_once("\nGlobal options:\n").unwrap();
             for option in global {
                 assert!(rest.contains(option), "{path} lacks {option}");
-                let listed = |l: &str| l.starts_with("  ") && l.trim_start().starts_with(option);
+                // `--jsonl` is another option than `--json`
+                let is_it = |rest: &str| !rest.starts_with(char::is_alphanumeric);
+                let of_line = |l: &str| l.trim_start().strip_prefix(option).is_some_and(is_it);
+                let listed = |l: &str| l.starts_with("  ") && of_line(l);
                 assert!(!own.lines().any(listed), "{path}: {option} among its own");
             }
             assert!(

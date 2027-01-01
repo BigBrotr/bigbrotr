@@ -5,6 +5,9 @@
     <default>
       <log_queries_min_type>QUERY_FINISH</log_queries_min_type>
       <log_queries_cut_to_length>2000</log_queries_cut_to_length>
+      <!-- Seconds without a byte taken before it ends an answer, 30 by default: the lines of an export go to a program that
+           can be slow, as one that sends them to a relay. ClickHouse reads this at its start alone. -->
+      <http_send_timeout>3600</http_send_timeout>
     </default>
     <!-- What the inserts of admin (an import, a restore, a rebuild) leave out: the text index with [search] off. -->
     <admin>{search_off}</admin>

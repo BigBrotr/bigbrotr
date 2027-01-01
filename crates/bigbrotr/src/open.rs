@@ -6,10 +6,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::host::in_cli_service;
 use bigbrotr_core::doc::{ProblemType, Sought};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
-use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};

@@ -20,7 +20,6 @@ mod kinds;
 mod level;
 mod lists;
 mod marked;
-mod past;
 mod room;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +58,6 @@ pub use self::import::ImportDoc;
 use self::import::Undo;
 pub use self::kinds::{KindList, named_kinds};
 pub use self::marked::MarkedDoc;
-pub use self::past::{Past, Took, past};
 pub use crate::calendar::Month;
 
 /// The first and the last month that `--before` takes: the partition expression of `events` and `COPIES` puts every

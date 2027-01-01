@@ -186,33 +186,6 @@ counts() {
   done
 }
 
-# day_window: an export holds closed insert days only (docs/spec/data.md#export), so a script that exports collects at
-# the end of a UTC day and exports after the job of 00:15 UTC. Outside this window it stops at once.
-day_window() {
-  hm=$(date -u +%H%M)
-  { [ "$hm" -ge 2220 ] && [ "$hm" -lt 2315 ]; } || acc_fail "starts only between 22:20 and 23:15 UTC (now $(date -u +%H:%M)): it exports the insert day of its collect after the job of 00:15 UTC"
-}
-
-# day_closed DIR DAY HOURS [TABLE]: wait until maintain has done the insert day DAY (days since 1970-01-01) for TABLE,
-# or for each table of the day job, by their names in the code under test. A table with no row in `derived` is not
-# waited for, but `current` is.
-day_closed() {
-  stop=$(($(date -u +%s) + $3 * 3600))
-  if [ -n "${4:-}" ]; then
-    tables="'$4'"
-  else
-    s=$(sha) || exit 1
-    tables=$(git show "$s:crates/jobs/src/stats/day/step.rs" | sed -n "s/^ *table: \"\([a-z0-9_]*\)\",\$/'\1'/p" | sort -u | paste -sd, -)
-    case $tables in *"'current'"*) ;; *) acc_fail "crates/jobs/src/stats/day/step.rs of $s names no table 'current': day_closed must learn where the day job lists its tables" ;; esac
-  fi
-  until [ "$(pg "$1" "SELECT count(*) FILTER (WHERE state != 'ok' OR done_insert_day < $2), count(*) FILTER (WHERE tbl = '${4:-current}')
-                      FROM derived WHERE tbl IN ($tables)")" = "0 1" ]; do
-    [ "$(date -u +%s)" -lt "$stop" ] \
-      || acc_fail "maintain has not closed the insert day $(date -u -d "@$(($2 * 86400))" +%F) on $(basename "$1") after $3 h (a derived row not ok or behind)"
-    sleep 30
-  done
-}
-
 # room FOLDER GB: fail when the disk of FOLDER has less free space.
 room() {
   [ "$(df -B1000000000 --output=avail "$1" | tail -n 1)" -ge "$2" ] || acc_fail "$1 has less than $2 GB free for the backup"

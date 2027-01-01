@@ -10,6 +10,7 @@ mod config;
 mod date;
 mod deploy;
 mod doc;
+mod export;
 mod heartbeat;
 mod host;
 mod https;
@@ -40,7 +41,6 @@ mod serve;
 mod site;
 mod status;
 mod token;
-mod transfer;
 #[cfg(test)]
 mod turns;
 mod upgrade;
@@ -50,7 +50,6 @@ use std::process::ExitCode;
 
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemType;
-use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
@@ -176,10 +175,7 @@ fn commands_of_group(e: &clap::Error) -> Option<String> {
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
-    let typed = || {
-        let typed = transfer::typed(std::env::args_os().skip(1));
-        typed.unwrap_or_else(|_| "bigbrotr".to_owned())
-    };
+    let typed = || caller::typed().unwrap_or_else(|_| "bigbrotr".to_owned());
     if let Some(left_out) = config::left_out(&command, &global.config) {
         return left_out.refuses(&typed()).print(out);
     }
@@ -263,7 +259,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Rank(args) => read::rank(&args, global, out),
         Command::Import(args) => import::command(&args, global, out),
-        Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
+        Command::Export(args) => export::command(&args, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
@@ -921,8 +917,6 @@ mod tests {
     // docs/spec/api.md#errors, read from the file.
     #[test]
     fn exit_of_each_type_is_the_table() {
-        use bigbrotr_jobs::io::Error as Io;
-
         let api = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md"),
         )
@@ -1036,12 +1030,9 @@ mod tests {
             },
         ];
         let mut failures: Vec<Failure> = store.iter().map(Failure::store).collect();
-        let e = Io::Refused {
-            reason: text(),
-            fix: text(),
-        };
-        failures.push(Failure::exit(e.problem(), e.exit_code()));
         for (class, kind) in [
+            (Class::Usage, ProblemType::ExportRefused),
+            (Class::Runtime, ProblemType::ExportFailed),
             (Class::Usage, ProblemType::ImportRefused),
             (Class::Runtime, ProblemType::ImportStopped),
         ] {

@@ -3,8 +3,6 @@
 
 use std::path::Path;
 
-use bigbrotr_jobs::JobsCmd;
-use bigbrotr_jobs::io::IoCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::backup::BackupCmd;
@@ -138,9 +136,7 @@ fn needs(command: &Command) -> &'static [&'static str] {
         },
         Command::Rank(_) => &["rank.seeds", "resources.memory"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
-        Command::Jobs(JobsCmd::Io(IoCmd::Export(_))) => {
-            &["identity.licence", "rank.seeds", "resources.disk_free_min"]
-        }
+        Command::Export(_) => &["identity.licence", "resources.disk_free_min"],
         Command::Import(_) => &["collect.max_event_size", "resources.disk_free_min"],
         // The probe judges the processor by the events that history brings at `bandwidth`, and the memory by the text index.
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor { probe: true, .. })) => &[
@@ -385,7 +381,7 @@ mod tests {
         "config env",
         "rank",
         "rebuild ids",
-        "export --out folder",
+        "export --to folder",
         "import folder",
         "doctor",
         "backup run",

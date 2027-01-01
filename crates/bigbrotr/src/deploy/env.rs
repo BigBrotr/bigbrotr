@@ -10,10 +10,10 @@ use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use crate::host::INSTALL;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::Network;
-use bigbrotr_jobs::io::INSTALL;
 use bigbrotr_store::Error;
 use bigbrotr_store::applied::{self, SETTING};
 use bigbrotr_store::disk::Volume;

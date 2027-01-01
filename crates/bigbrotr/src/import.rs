@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use self::lines::{Admission, Batch, Input, Mark};
-use crate::cli::{Class, Failure, Global, Out};
+use crate::cli::{Class, Failure, Global, LIVE_COMES_FIRST, Out};
 use crate::login::User;
 
 /// A line of progress comes so often.
@@ -224,9 +224,6 @@ impl<'a> Work<'a> {
         let missing = disk::missing(store, disk_free_min, need).await;
         if let Some(missing) = missing.map_err(store_failed)? {
             return Err(no_room(need, missing));
-        }
-        if governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
-            out.step(|_| "waits: collecting needs the machine now\n".to_owned());
         }
         if earlier.is_some_and(|earlier| !earlier.is_done) {
             out.step(|_| "goes on: first it makes whole the block that the stop cut\n".to_owned());
@@ -593,10 +590,10 @@ impl<'a> Screen<'a> {
     fn waits_for_its_turn(&self, bulk: Bulk) {
         if self.is_time() {
             let why = match bulk {
-                Bulk::Stop | Bulk::Days => "the disk has less free than disk_free_min keeps",
-                Bulk::Pause | Bulk::MayStart => "collecting or the merges of ClickHouse are late, and come first",
+                Bulk::Stop | Bulk::Days => "waits: the disk has less free than disk_free_min keeps",
+                Bulk::Pause | Bulk::MayStart => LIVE_COMES_FIRST,
             };
-            self.out.step(|_| format!("waits: {why}\n"));
+            self.out.step(|_| format!("{why}\n"));
         }
     }
 

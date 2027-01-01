@@ -1,30 +1,8 @@
-//! The jobs (docs/spec/code.md#workspace): `stats` and `graph` (lane data) and `io` (lane data-io). Each lane adds its
-//! tables and commands in its own module, so the two never meet in this file.
-
-use bigbrotr_core::doc::{Document, schema_of};
+//! The jobs (docs/spec/code.md#workspace): the statistics, the graph of the follows and the assertions of NIP-85.
 
 pub mod graph;
-pub mod io;
 pub mod nip85;
 pub mod stats;
-
-/// The commands of this crate, which the binary flattens into its own.
-#[derive(clap::Subcommand, Debug)]
-pub enum JobsCmd {
-    #[command(flatten)]
-    Io(io::IoCmd),
-}
-
-impl JobsCmd {
-    /// The document types of these commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
-    pub fn documents() -> Vec<Document> {
-        vec![Document {
-            name: "export.plan",
-            major: 1,
-            schema: schema_of::<io::export::PlanDoc>,
-        }]
-    }
-}
 
 #[derive(Debug)]
 pub enum Error {
@@ -106,42 +84,5 @@ impl std::error::Error for Error {
 impl From<bigbrotr_store::Error> for Error {
     fn from(e: bigbrotr_store::Error) -> Error {
         Error::Store(e)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use clap::{CommandFactory, Parser};
-
-    use super::{JobsCmd, io::IoCmd};
-
-    #[derive(Parser, Debug)]
-    struct Jobs {
-        #[command(subcommand)]
-        cmd: JobsCmd,
-    }
-
-    #[derive(Parser, Debug)]
-    struct Io {
-        #[command(subcommand)]
-        cmd: IoCmd,
-    }
-
-    // Property: `JobsCmd` offers exactly the commands of `IoCmd`, at the top level of the binary (`bigbrotr export`,
-    // never `bigbrotr io export`), so a command of lane data-io is a change of `io` alone; a word that is none of them
-    // is refused. Source of truth: docs/spec/code.md#lanes ("`JobsCmd` with an empty `IoCmd`") and the tree of
-    // docs/spec/cli.md#command-tree, which has no word `io`.
-    #[test]
-    fn io_commands_are_top_level() {
-        fn names<P: CommandFactory>() -> Vec<String> {
-            P::command()
-                .get_subcommands()
-                .map(|c| c.get_name().to_owned())
-                .collect()
-        }
-        assert_eq!(names::<Jobs>(), names::<Io>());
-        assert!(Jobs::try_parse_from(["bigbrotr", "io"]).is_err());
     }
 }

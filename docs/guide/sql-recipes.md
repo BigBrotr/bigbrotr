@@ -4,10 +4,9 @@ Each recipe answers one question with the `bb.*` views. Run it as the read-only 
 `./bigbrotr sql "…"`, and put your own ids, public keys, tag values and times in the place of the examples. A time of an
 event (`created_at`) is in seconds since 1970: `date -ud 2026-11-01 +%s` gives one.
 
-**They run on an export folder too.** A folder that `./bigbrotr export` wrote has the same views for
-[DuckDB](https://duckdb.org): type `duckdb -init views.sql` in it. Between the brackets of a view, write `:=` in the place of
-`=` there: `bb.events_of(author := '…', kinds := [])`. A recipe whose first line says "ClickHouse only" needs a view or a
-function that a folder does not have. A test runs all the others on both and compares the rows.
+**Most run on an export folder too.** In a folder that `./bigbrotr export --to DIR` wrote, type `duckdb -init views.sql`
+([DuckDB](https://duckdb.org)): each table has the name that it has here. Not there is a view with brackets, as
+`bb.events_of(…)`, and a recipe whose first line says "ClickHouse only" needs a function that DuckDB does not have.
 
 A page and a command name a recipe by its number, which stays the same: "SQL recipe 13". Three groups, by what a read costs:
 

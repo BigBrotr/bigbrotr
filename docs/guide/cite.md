@@ -39,16 +39,17 @@ document today (`--json`). Two of them can also be counted from the record: the
 
 ## A folder of data
 
-`./bigbrotr export` writes its line into `README.md` of the folder, and into `MANIFEST.json` as `cite`:
+`./bigbrotr export --to DIR` writes the line to cite into `README.md` of the folder:
 
-<!-- cite: export -->
+```text
+observatory (npub16277…af3ram) · bigbrotr 0.4.0 · export of kind=1,7 since=2026-11 until=2026-11 · 2026-12-09
+```
 
-The folder can prove itself. `MANIFEST.json` has the SHA-256 of each file, and `MANIFEST.sig` is signed with the key of the
-installation, the `npub` of the line. So publish the whole folder, and cite the line with the place where the folder is.
+The folder can prove itself. `checksums.txt` has the SHA-256 of each file, and `checksums.signed.json` is a Nostr event of your
+installation over it, signed with the key of the `npub` of the line. So publish the whole folder, and cite the line with the
+place where the folder is. The secret paths of paid relays are never in it.
 
-On its first day an installation has no whole day to export: the command says so, and from when on it has one.
-
-A folder that leaves your machine: write it with `--public`, which takes the secret paths of paid relays out.
+Do not give the command again for a folder that you published: it writes what changed since.
 
 ## Events of others
 

@@ -2,7 +2,10 @@
 //! the addresses of the engines that no relay may have.
 
 use std::collections::HashMap;
+use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::clock;
@@ -17,13 +20,52 @@ use bigbrotr_store::pg::rows::role_status::Role;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::Instant;
 
-use crate::cli::Failure;
+use crate::cli::{Class, Failure};
 use crate::config::Config;
 use crate::login::User;
 
 /// The SOCKS5 proxy of Tor relays (docs/spec/census.md#networks), and its value with none set: the `tor` service.
 const TOR_PROXY: &str = "BIGBROTR_TOR_PROXY";
 const TOR_SERVICE: &str = "socks5h://tor:9050";
+
+/// The working folder of the `cli` service of `compose.yaml`, where the install folder is. A data folder of the host below this
+/// path cannot be mounted at its own path; a host empties `/run` at each start, so no person has one there.
+pub(crate) const INSTALL: &str = "/run/bigbrotr";
+/// The file systems of the container itself.
+const OF_THE_CONTAINER: [&str; 4] = ["/", "/tmp", "/dev", "/dev/shm"];
+
+/// The command runs in the `cli` service, which sees the install folder alone: its working folder is `INSTALL`, that of
+/// a static binary or a CI runner is not.
+pub(crate) fn in_cli_service() -> bool {
+    std::env::current_dir().is_ok_and(|here| here == Path::new(INSTALL))
+}
+
+/// Refuses a folder that would end with the container of the command: in the `cli` service, and on a file system of the
+/// container. `typed`: the command as it was typed.
+pub(crate) fn outlives(folder: &Path, typed: &str) -> Result<(), Failure> {
+    let device = |path: &Path| fs::metadata(path).ok().map(|meta| meta.dev());
+    let path = Path::new(INSTALL).join(folder);
+    // The place where it is, or would be made.
+    let on = path.ancestors().find_map(device);
+    let own = |path: &&str| device(Path::new(path)) == on;
+    if !in_cli_service() || !OF_THE_CONTAINER.iter().any(own) {
+        return Ok(());
+    }
+    let shown = path.display();
+    Err(Failure::new(
+        Class::Usage,
+        ProblemType::ExportRefused,
+        format!("{shown} is not on a disk that this command sees"),
+        "this command runs in a container that sees only the install folder".to_owned(),
+        vec![
+            "give a folder below the install folder".to_owned(),
+            format!(
+                "or open its disk: in compose.override.yaml\n  services: {{cli: {{volumes: [\"{shown}:{shown}\"]}}}}"
+            ),
+            format!("then: bigbrotr config env\n{typed}"),
+        ],
+    ))
+}
 
 /// The wait before an engine that does not answer, or whose host has no address, is asked again.
 pub(crate) const ENGINES_RETRY: Duration = Duration::from_secs(2);

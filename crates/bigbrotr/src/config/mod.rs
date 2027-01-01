@@ -33,6 +33,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use crate::host::in_cli_service;
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::keep::{self, Events, Stored};
 use bigbrotr_core::pace::OwnHosts;
@@ -41,7 +42,6 @@ use bigbrotr_core::policy::{EPHEMERAL, Selector};
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Kind, Level, PubKey};
-use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;

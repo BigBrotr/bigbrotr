@@ -1,4 +1,5 @@
-//! `bigbrotr import` through the binary on the engines of compose.yaml (docs/spec/cli.md#import).
+//! `bigbrotr import` and `bigbrotr export` through the binary on the engines of compose.yaml (docs/spec/cli.md#import,
+//! #export).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
@@ -6,6 +7,7 @@ mod common;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -13,12 +15,14 @@ use std::time::{Duration, Instant};
 use bigbrotr_core::clock;
 use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::fixtures::{keys, signed};
-use bigbrotr_replay::{Handle, Rate};
+use bigbrotr_replay::{At, Handle, Rate};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use common::role::{
-    Collect, DEADLINE, clickhouse_admin_url, live_open, postgres_url, replay, urls, wait_until,
+    Collect, DEADLINE, clickhouse_admin_url, env, live_open, postgres_url, recent, replay,
+    replay_at, urls, wait_until,
 };
 
 /// The commands of an installation: its folder, and its file.
@@ -39,11 +43,18 @@ impl Installation {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.plain(args);
+        command.arg("--json");
+        command
+    }
+
+    fn plain(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
         command
-            .args(["-c", "bigbrotr.toml", "--json"])
+            .args(["-c", "bigbrotr.toml"])
             .args(args)
             .current_dir(&self.folder)
+            .env("BIGBROTR_SECRETS_DIR", "secrets")
             .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
             .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&self.db))
             .env("BIGBROTR_POSTGRES_URL", postgres_url(&self.db));
@@ -90,6 +101,65 @@ impl Installation {
     async fn count(&self, sql: &str) -> u64 {
         self.db.clickhouse().query(sql).fetch_one().await.unwrap()
     }
+
+    /// What `export` writes to standard output, in the order of the ids, and what it says beside it.
+    fn lines(&self, args: &[&str]) -> (Vec<Value>, String) {
+        let out = self.plain(&[&["export"], args].concat()).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{args:?}: {said}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+        (by_id(lines.collect()), said)
+    }
+
+    /// The rows of `from`, each as JSON.
+    async fn rows(&self, from: &str) -> Vec<String> {
+        let sql = format!("SELECT * FROM {from}");
+        let mut answer = self
+            .db
+            .clickhouse()
+            .query(&sql)
+            .fetch_bytes("JSONEachRow")
+            .unwrap();
+        let text = String::from_utf8(answer.collect().await.unwrap().to_vec()).unwrap();
+        let mut rows: Vec<String> = text.lines().map(str::to_owned).collect();
+        rows.sort();
+        rows
+    }
+
+    /// The rows of the Parquet files of the table `name` in the folder `of`, each as JSON.
+    async fn parquet(&self, of: &str, name: &str) -> Vec<String> {
+        let mut files = vec![self.folder.join(of).join(format!("{name}.parquet"))];
+        if !files[0].exists() {
+            let months = fs::read_dir(self.folder.join(of).join(name)).unwrap();
+            files = months.map(|file| file.unwrap().path()).collect();
+        }
+        let ch = self.db.clickhouse();
+        let table = format!("out_{name}");
+        let sql =
+            format!("CREATE TABLE {table} ENGINE = Memory AS SELECT * FROM bb_{name} LIMIT 0");
+        ch.query(&sql).execute().await.unwrap();
+        for file in files {
+            let sql = format!("INSERT INTO {table} FORMAT Parquet");
+            let mut insert = ch.insert_formatted_with(sql);
+            insert.send(fs::read(file).unwrap().into()).await.unwrap();
+            insert.end().await.unwrap();
+        }
+        self.rows(&table).await
+    }
+}
+
+fn by_id(mut lines: Vec<Value>) -> Vec<Value> {
+    lines.sort_by_key(|line| line["id"].as_str().unwrap().to_owned());
+    lines
+}
+
+/// The lines that `events` are in an export.
+fn lines_of<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<Value> {
+    let lines = events
+        .into_iter()
+        .map(|e| serde_json::from_slice(&e.to_json()).unwrap());
+    by_id(lines.collect())
 }
 
 /// A row of `copy_changes`: the id, the relay, the change, when it was noticed, and the import.
@@ -384,7 +454,7 @@ async fn collecting_goes_on_beside_an_import() {
     let mixed = |n: u64| {
         let of_both = usize::try_from(n / 2).unwrap();
         both.get(of_both)
-            .filter(|_| n % 2 == 0)
+            .filter(|_| n.is_multiple_of(2))
             .cloned()
             .unwrap_or_else(|| fresh(n))
     };
@@ -435,4 +505,289 @@ async fn collecting_goes_on_beside_an_import() {
     let of_import = "SELECT count() FROM copy_changes FINAL WHERE import_id = 1";
     assert_eq!(here.count(of_import).await, 300);
     assert!(c.term().await.0.success());
+}
+
+/// The path of a relay that is a secret (docs/spec/data.md#url-rules, R11).
+const SECRET: &str = "/0123456789abcdef0123456789abcdef";
+
+// Property: an export is what the record says, and nothing more. Lines are the signed events as their authors wrote them,
+// of the question alone; an event whose text was removed is in none, also by a tag that it once had, and is counted. The
+// tables are those of `bb`, row by row. Nowhere stands the secret path of a relay or the address of a host of the user. The
+// same command writes the months that changed, and deletes one that the record has no more. Another installation has the
+// same events after it read the lines.
+// Source of truth: what the made relays sent, the lines of a file, and the tables of `bb`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_export_is_the_record() {
+    let here = Installation::new().await;
+    let now = u64::try_from(clock::now_ms() / 1_000).unwrap();
+    let tags = |value: &str| vec![vec!["t".to_owned(), value.to_owned()]];
+    let odd = "a/b \\/ \"c\" \n\t\r\u{1}\u{8}\u{7f}\u{2028} \u{1f6a2}";
+    let mut sent = recent(40);
+    sent.push(signed(
+        &keys()[2],
+        now - 90,
+        Kind(1),
+        tags(odd),
+        odd.to_owned(),
+    ));
+    let quoted = "it's \\ a? question";
+    sent.push(signed(
+        &keys()[2],
+        now - 80,
+        Kind(1),
+        tags(quoted),
+        String::new(),
+    ));
+    let net = replay_at(
+        3,
+        sent.clone(),
+        Rate::off(),
+        vec![vec![(At::Exact(SECRET.to_owned()), 0)]],
+    );
+    let net = net.await;
+    let relays = urls(&net);
+    assert!(relays[0].ends_with(SECRET), "{relays:?}");
+    let env = env(&here.db, &relays);
+    let file = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let text = fs::read_to_string(&file.1).unwrap();
+    fs::write(&file.1, text + "own_hosts = [\"r1.replay.test\"]\n").unwrap();
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    let copies = "SELECT uniqExact(id, relay_url_id) FROM copy_changes";
+    let all = 3 * u64::try_from(sent.len()).unwrap();
+    wait_until("each copy, and a row of each relay", &c, || async {
+        here.count(copies).await == all
+            && here
+                .count("SELECT uniqExact(relay_url_id) FROM relay_checks")
+                .await
+                == 3
+    })
+    .await;
+    assert!(c.term().await.0.success());
+
+    // What others say of two events of older months.
+    let old = [
+        note(0),
+        signed(
+            &keys()[3],
+            1_530_000_000,
+            Kind(1),
+            Vec::new(),
+            "old".to_owned(),
+        ),
+    ];
+    let said = json!([{"url": "wss://near.example.com", "first_seen_ms": 1_750_000_000_000_i64}]);
+    let lines: Vec<String> = old.iter().map(|e| line(e, &said)).collect();
+    here.file("old.jsonl", &lines, 0);
+    assert_eq!(here.doc(&["import", "old.jsonl"]).0["new"], 2);
+    // The text of one was removed, and a relay wrote its own address.
+    let removed = sent.iter().find(|e| !e.tags.is_empty()).unwrap().id;
+    here.db.lower(&removed).await;
+    let sql = format!(
+        "INSERT INTO relay_checks SELECT * REPLACE(now64(3) AS at, 'see r0.replay.test{SECRET}' AS text) \
+         FROM relay_checks WHERE relay_url_id IN (SELECT id FROM relay_urls WHERE secret_path = 1) LIMIT 1"
+    );
+    here.db.clickhouse().query(&sql).execute().await.unwrap();
+    let sql = format!(
+        "INSERT INTO relay_facts SELECT DISTINCT id, 'document', now64(3), \
+         '{{\"doc\":{{\"icon\":\"http://r0.replay.test{SECRET}/icon.png\"}}}}' FROM relay_urls WHERE secret_path = 1"
+    );
+    here.db.clickhouse().query(&sql).execute().await.unwrap();
+
+    let kept = || sent.iter().chain(&old).filter(|e| e.id != removed);
+    let (got, beside) = here.lines(&[]);
+    assert_eq!(got, lines_of(kept()));
+    assert!(beside.contains("1 event is not in it"), "{beside}");
+    assert!(beside.contains("all that the record held at "), "{beside}");
+    let (since, until) = (now - 30, now - 10);
+    let asked = [since, until].map(|t| t.to_string());
+    let author = hex::encode(keys()[2].x_only_public_key().0.to_byte_array());
+    type Of<'a> = &'a dyn Fn(&&Event) -> bool;
+    let tag = format!("t={quoted}");
+    let questions: [(&[&str], Of); 7] = [
+        (&["--tag", "t=replay"], &|e| e.tags == tags("replay")),
+        (&["--tag", &tag], &|e| e.tags == tags(quoted)),
+        (&["--kind", "0,1"], &|e| e.kind.0 < 2),
+        (&["--since", &asked[0], "--until", &asked[1]], &|e| {
+            (since..=until).contains(&e.created_at)
+        }),
+        (&["--author", &author], &|e| {
+            hex::encode(e.pubkey.0) == author
+        }),
+        (&["--relay", &relays[0]], &|e| e.created_at > now - 1_000),
+        (
+            &["--relay", "wss://near.example.com", "--kind", "1"],
+            &|e| e.created_at < now - 1_000,
+        ),
+    ];
+    for (question, is_asked) in questions {
+        let want = lines_of(kept().filter(is_asked));
+        assert!(!want.is_empty(), "{question:?}");
+        assert_eq!(here.lines(question).0, want, "{question:?}");
+    }
+
+    fs::create_dir(here.folder.join("secrets")).unwrap();
+    let key = here.folder.join("secrets/identity_key");
+    fs::write(&key, format!("{:064x}\n", 3)).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let began = clock::now_ms();
+    let (first, code) = here.doc(&["export", "--to", "tables"]);
+    let whole_to = first["whole_to_ms"].as_i64().unwrap();
+    assert!((began..clock::now_ms()).contains(&whole_to), "{first}");
+    assert_eq!(
+        (code, &first["files_written"]),
+        (Some(0), &first["files"]),
+        "{first}"
+    );
+    let shown = |rows: Vec<String>| {
+        let rows = rows.iter().map(|row| row.replace(SECRET, "/\u{2026}"));
+        let mut rows: Vec<String> = rows.collect();
+        rows.sort();
+        rows
+    };
+    for name in [
+        "events",
+        "copy_changes",
+        "readings",
+        "relay_checks",
+        "relay_facts",
+        "relay_urls",
+        "current_follows",
+    ] {
+        let want = here.rows(&format!("bb_{name}")).await;
+        assert_eq!(here.parquet("tables", name).await, shown(want), "{name}");
+    }
+    here.doc(&["export", "--to", "asked", "--tag", &tag]);
+    let of_tag = hex::encode(sent.last().unwrap().id.0);
+    for name in ["events", "copy_changes"] {
+        let drop = format!("DROP TABLE out_{name}");
+        here.db.clickhouse().query(&drop).execute().await.unwrap();
+        let mut want = here.rows(&format!("bb_{name}")).await;
+        want.retain(|row| row.contains(&of_tag));
+        assert_eq!(here.parquet("asked", name).await, shown(want), "{name}");
+    }
+    let of_checks = "SELECT count() FROM out_relay_checks WHERE ";
+    for (of, want) in [
+        ("url LIKE '%r1.replay.test%' AND ip IS NOT NULL", false),
+        ("url LIKE '%r2.replay.test%' AND ip IS NOT NULL", true),
+        ("text = 'see r0.replay.test/\u{2026}'", true),
+    ] {
+        assert_eq!(
+            here.count(&format!("{of_checks}{of}")).await > 0,
+            want,
+            "{of}"
+        );
+    }
+    let sums = fs::read_to_string(here.folder.join("tables/checksums.txt")).unwrap();
+    assert!(sums.lines().count() > 10, "{sums}");
+    for line in sums.lines() {
+        let (sum, name) = line.split_once("  ").unwrap();
+        let bytes = fs::read(here.folder.join("tables").join(name)).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(bytes)), sum, "{name}");
+    }
+    let signed = fs::read(here.folder.join("tables/checksums.signed.json")).unwrap();
+    let event: Value = serde_json::from_slice(&signed).unwrap();
+    assert_eq!(
+        event["tags"][1],
+        json!(["x", hex::encode(Sha256::digest(&sums))])
+    );
+    fs::write(here.folder.join("signed.jsonl"), &signed).unwrap();
+
+    let (again, _) = here.doc(&["export", "--to", "tables"]);
+    let months = ["events", "copy_changes", "readings", "relay_checks"].map(|name| {
+        let files = fs::read_dir(here.folder.join("tables").join(name));
+        u64::try_from(files.unwrap().count()).unwrap()
+    });
+    let anew = first["files"].as_u64().unwrap() - months.iter().sum::<u64>();
+    assert_eq!(again["files_written"], anew, "{again}");
+    for table in ["events", "copy_changes"] {
+        let sql = format!("ALTER TABLE {table} DROP PARTITION 202311");
+        here.db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let (less, _) = here.doc(&["export", "--to", "tables"]);
+    assert_eq!(
+        (&less["files_written"], &less["files_removed"]),
+        (&json!(anew), &json!(2))
+    );
+    assert!(!here.folder.join("tables/events/2023-11.parquet").exists());
+
+    let args = [
+        "export",
+        "--relay",
+        &relays[0],
+        "--jsonl",
+        "--with-relays",
+        "--to",
+        "lines",
+    ];
+    let (doc, _) = here.doc(&args);
+    assert_eq!(
+        (&doc["events"], &doc["left_out"]),
+        (&json!(sent.len() - 1), &json!(1))
+    );
+    for name in ["README.md", ".export.json"] {
+        let text = fs::read_to_string(here.folder.join("lines").join(name)).unwrap();
+        assert!(!text.contains(&SECRET[1..]), "{text}");
+        assert!(!text.contains(env!("CARGO_TARGET_TMPDIR")), "{text}");
+    }
+    let there = Installation::new().await;
+    let lines = here.folder.join("lines");
+    let (doc, code) = there.doc(&["import", lines.to_str().unwrap()]);
+    assert_eq!(
+        (&doc["new"], code),
+        (&json!(sent.len() - 1), Some(0)),
+        "{doc}"
+    );
+    // The relay with the secret path has no address in the lines.
+    assert_eq!(doc["no_relay"], json!(sent.len() - 1), "{doc}");
+    let of_sent = sent.iter().filter(|e| e.id != removed);
+    assert_eq!(there.lines(&[]).0, lines_of(of_sent));
+    let first_seen = "SELECT lower(hex(c.id)), r.url, toUnixTimestamp64Milli(min(c.noticed_at)) FROM copy_changes AS c \
+         JOIN (SELECT DISTINCT id, url FROM relay_urls) AS r ON r.id = c.relay_url_id \
+         WHERE c.change_number = 0 AND r.url LIKE 'ws://%' AND lower(hex(c.id)) != ? AND r.url NOT LIKE ? GROUP BY ALL ORDER BY ALL";
+    let mut seen = Vec::new();
+    for of in [&here, &there] {
+        let rows = of.db.clickhouse().query(first_seen);
+        let rows = rows.bind(hex::encode(removed.0)).bind(format!("%{SECRET}"));
+        let rows: Vec<(String, String, i64)> = rows.fetch_all().await.unwrap();
+        seen.push(rows);
+    }
+    assert_eq!(seen[0].len(), 2 * (sent.len() - 1));
+    assert_eq!(seen[0], seen[1]);
+    // The signature of the checksums is an event as any other.
+    let (doc, _) = there.doc(&["import", here.folder.join("signed.jsonl").to_str().unwrap()]);
+    assert_eq!(doc["new"], 1, "{doc}");
+}
+
+// Property: what an export cannot do is refused before it writes anything, with words that say why.
+#[tokio::test]
+async fn an_export_is_refused() {
+    let here = Installation::new().await;
+    fs::create_dir(here.folder.join("other")).unwrap();
+    fs::write(here.folder.join("other/mine.txt"), "mine").unwrap();
+    for (args, said) in [
+        (&["--limit", "3"][..], "unexpected argument"),
+        (&["{\"kinds\":[1],\"limit\":3}"], "limit"),
+        (
+            &["--with-relays", "--to", "out"],
+            "the tables have the relays",
+        ),
+        (&["--jsonl"], "--to"),
+        (&["--json"], "--json has no place"),
+        (&["--to", "other"], "this folder holds something else"),
+        (
+            &["--to", "out", "--table", "sheep"],
+            "bb has no table sheep",
+        ),
+        (
+            &["--to", "out", "--table", "rank", "--kind", "1"],
+            "chooses no rows of rank",
+        ),
+    ] {
+        let out = here.plain(&[&["export"], args].concat()).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {text}");
+        assert!(text.contains(said), "{args:?}: {text}");
+    }
+    assert!(here.folder.join("other/mine.txt").exists());
 }

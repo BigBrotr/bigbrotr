@@ -174,6 +174,11 @@ pub(crate) fn documents() -> Vec<Document> {
         },
         bigbrotr_query::config::DOCUMENT,
         Document {
+            name: "export",
+            major: 1,
+            schema: schema_of::<crate::export::ExportDoc>,
+        },
+        Document {
             name: "import",
             major: 1,
             schema: schema_of::<crate::import::ImportDoc>,
@@ -189,7 +194,6 @@ pub(crate) fn documents() -> Vec<Document> {
         .copied()
         .chain(StoreCmd::documents())
         .chain(bigbrotr_census::CensusCmd::documents())
-        .chain(bigbrotr_jobs::JobsCmd::documents())
         .chain(own)
         .collect()
 }

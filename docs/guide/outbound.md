@@ -30,7 +30,7 @@ Docker gets the images of a version by itself, from where they are published.
 |---|---|---|---|
 | The command line | a user of the host who can use Docker | | on |
 | SQL, to read | a program on the host with the password of `reader` | | on |
-| A folder of data (Parquet, JSONL), signed with the identity key | whoever you give it to | `./bigbrotr export` | on request |
+| A folder of data (Parquet, or events as lines), signed with the identity key | whoever you give it to | `./bigbrotr export` | on request |
 | The HTTP API | somebody with a token; everybody with `access = "public"` under `[serve]` | `"api"` in `surfaces` | on, with a token |
 | The pages | the same | `"web"` in `surfaces` | on, with a token |
 | The relay: the events that are stored whole, and what the installation itself published | the same, and a person who logs in with a key that stands in `secrets/serve_tokens` | `"relay"` in `surfaces` | on, with a token |

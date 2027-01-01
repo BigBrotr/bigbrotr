@@ -643,6 +643,39 @@ SELECT looks_at, outcome, reason, count() AS readings FROM bb.readings WHERE rel
 | copies_unanswered | UInt32 | Copies known before that did not come, and the relay gave no answer when it was asked for them by id: nothing changes for them. |
 | bytes_received | UInt64 | Bytes received. |
 
+## bb.relay_checks
+
+Scan view.
+
+One row for each connection to a relay, with what it saw. How a relay stood at a moment is in its newest row before that, up to until.
+
+Answers: What did each connection to a relay see, and how did the relay stand after it?
+
+Cost: seconds: give a relay or a range of checked_at.
+
+```sql
+SELECT checked_at, answer, detail, state, answer_ms FROM bb.relay_checks WHERE relay = 'wss://relay.damus.io' ORDER BY checked_at DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay, by its main URL (relay map). |
+| url | String | The URL that was connected to. |
+| checked_at | DateTime64(3) | When the connection was opened, or when a live reading last heard the relay, UTC milliseconds. |
+| opened_for | String | check, reading or live. live: also a row for each hour in which the relay was heard. |
+| answer | String | online, auth_required, refuses, error, later or silent. error: its host answered, and not as a relay. |
+| detail | String | The word of NIP-01, the HTTP status, or where the connection failed. |
+| text | String | What the relay wrote, URLs and addresses replaced. |
+| state | String | How the relay stood after it: online, auth_required, refuses, error, no_answer or not_checked. |
+| since | DateTime64(3) | Since when it stands so, UTC milliseconds. |
+| until | DateTime64(3) | Until when this says how it stands: after it nobody looked, when no later row says more. |
+| dns_ms | Nullable(UInt32) | The steps of the connection, milliseconds: the name; NULL when not reached, or none was needed. |
+| tcp_ms | Nullable(UInt32) | TCP. |
+| tls_ms | Nullable(UInt32) | TLS. |
+| upgrade_ms | Nullable(UInt32) | WebSocket. |
+| answer_ms | Nullable(UInt32) | From the first question to the first answer. |
+| ip | Nullable(String) | The address that was reached; NULL through a proxy, and for a host of own_hosts. |
+
 ## bb.relay_checks_latest
 
 Scan view.
@@ -666,6 +699,28 @@ SELECT type, status, reason, checked_at FROM bb.relay_checks_latest WHERE relay 
 | reason | Nullable(String) | Why it failed or was skipped, from a closed list; NULL when ok. |
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
 | health | Nullable(Enum8('up' = 1, 'down' = 2, 'unknown' = 3)) | Health of the relay after its latest check; NULL when only its host was checked. |
+
+## bb.relay_facts
+
+Scan view.
+
+What stays for days at a relay: a row for each value that was another one than the last. It stood until the next row of the same name.
+
+Answers: Which document, certificate, addresses, network, country and server did a relay have, and since when?
+
+Cost: ms: a few rows per relay.
+
+```sql
+SELECT name, since, value FROM bb.relay_facts WHERE relay = 'wss://relay.damus.io' ORDER BY since DESC LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The relay, by its main URL (relay map). |
+| url | String | The URL that was asked. |
+| name | String | document (NIP-11), certificate, addresses, network, country or server. |
+| since | DateTime64(3) | When it was first seen so, UTC milliseconds. |
+| value | String | What was seen, as JSON. Nothing of the address of a host of own_hosts. |
 
 ## bb.relay_health_day
 

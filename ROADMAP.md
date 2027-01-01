@@ -44,7 +44,7 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes |
 | census | `crates/census/`, `deploy/census.yaml` | relay state, checks, NIP-66 format | no |
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes |
-| data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep` (`IoCmd`) | yes |
+| data-io | `crates/query/src/export.rs`, `crates/bigbrotr/src/{export,import}*` | `export`, `import` | yes |
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no |
 | web | `crates/pages/`, `crates/serve/src/place/`, `crates/serve/src/web/` | the pages, their HTML and their text | no |
 

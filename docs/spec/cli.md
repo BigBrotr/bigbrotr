@@ -91,7 +91,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `rank [<pubkey>] [--min-rank N]` · `rank --from <key>` | the newest converged ranking run and its keys; the ranking from one key ([rank](#rank)) | v0.10 |
 | **Data in and out** | | |
 | `import <path> [--name <name>] [--again]` | read files of signed events into the record: a file, a folder, or `-` ([import](#import)) | v0.4 |
-| `export --out <dir> [--kinds] [--since] [--until] [--month] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--graph] [--public] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
+| `export [filter] [--to <dir>] [--table <names>] [--jsonl] [--with-relays]` | the events of a question as lines on standard output, or a folder with the tables of `bb` as Parquet ([export](#export)) | v0.4 |
 | **Maintenance** | | |
 | `backup run [--tag T] [--take-over]` · `backup list [--from URL]` · `backup verify [<id>] [--all]` | backup to `BIGBROTR_BACKUP_URL`; list the backups at a target; prove one ([backup and restore](#backup)) | v0.3 |
 | `restore <id> [--from URL] [--dry-run]` | restore into empty engines | v0.3 |
@@ -138,7 +138,7 @@ The first help has the commands in the groups `Start`, `Configure`, `Relays`, `R
 
 One command has an exception to the row of the pipe: `migrate` prints the same lines as on a terminal, with the words of its marks and bare counts, because its plan is a text to keep in a file and to read ([migrate](#migrate)).
 
-By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `export`, `restore`, `backup verify`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on the line `stop`, the last one before the first line of progress: `safe: it writes nothing`, or `do not stop: a restore starts again at zero: run it in tmux`. The key `stop` of its document says the same: `state`, `safe` or `not_safe`, and `detail`, the sentence. Ctrl-C ends such a command with exit 130 and the text of what it wrote. So a lost SSH session is no guess. `-q` prints the result only; `-v` adds detail, and what an answer cost: the rows that ClickHouse read for it and its time. `-vv` adds each statement that a read sent to ClickHouse, with its own rows and time: the names of its parameters and not their values. They are lines of the log on stderr, so a result in a pipe stays as it is.
+By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `restore`, `backup verify`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on the line `stop`, the last one before the first line of progress: `safe: it writes nothing`, or `do not stop: a restore starts again at zero: run it in tmux`. The key `stop` of its document says the same: `state`, `safe` or `not_safe`, and `detail`, the sentence. Ctrl-C ends such a command with exit 130 and the text of what it wrote. So a lost SSH session is no guess. `-q` prints the result only; `-v` adds detail, and what an answer cost: the rows that ClickHouse read for it and its time. `-vv` adds each statement that a read sent to ClickHouse, with its own rows and time: the names of its parameters and not their values. They are lines of the log on stderr, so a result in a pipe stays as it is.
 
 **Every page of a list.** With `--all` a command reads its list page after page, `--limit` items each (default 100), until `next` is `null`, and prints each page as it reads it, so the memory holds one page: on a terminal one table with one header, and the footer after the last page; in a pipe the rows; with `--json` one page document per line, each with its own `next` (`bigbrotr relay list --json --all | jq -c '.items[]'`). `--all` and `--cursor` exclude each other. A row that enters while the command runs is in the list when its place is after the last page read; a row whose place does not change is there once. A page that fails ends the command with its error, after the pages before it.
 
@@ -275,7 +275,7 @@ With `--json`, `init` prints `bigbrotr.init/1` after it writes the files. `machi
 
 `init` runs with `--user "$(id -u):$(id -g)"` in the documented command, so every file belongs to the operator, and it writes that uid and gid into `.env`. As root it gives what it made to uid and gid 65532, the user of the image, writes those into `.env` and says so in one line; the `next:` block then starts with `chown 65532:65532 .` ([deploy.md#root](deploy.md#root)), and after the short line with the `cd` and the whole path ([deploy.md#one-line](deploy.md#one-line)). It never overwrites a file: in a folder that holds one of its files it exits 2, names the files it found (an engine folder with files in it counts: its passwords are not the new ones) and says how to start again (`found bigbrotr.toml, .env, secrets/. init never overwrites. To start again: mkdir ../bigbrotr-new && cd ../bigbrotr-new`). Outside a terminal it asks nothing and needs `--yes`; without it, it exits 2 and prints the command with `--yes`. A run that cannot end takes away the files that it made, so the next one finds the folder as it was.
 
-The secret path of a relay URL (never published, [data.md#export](data.md#export)) stands only in the list of `bigbrotr.toml`, which then has mode 0600. Every other line shows it as `/…`, and in place of the command that gives the same result `init` says that no command shows the answers.
+The secret path of a relay URL (never published) stands only in the list of `bigbrotr.toml`, which then has mode 0600. Every other line shows it as `/…`, and in place of the command that gives the same result `init` says that no command shows the answers.
 
 The `next:` block has three commands, and they work as pasted in the install folder: `docker compose up -d`, `./bigbrotr status` and `./bigbrotr open` (after the short line, a `cd` into it comes first of all, [deploy.md#one-line](deploy.md#one-line); after a run as root, the `chown` comes first; after `--restore`, the commands of the restore are there). `config check` is not a step of the install, because `init` has checked the file that it wrote; it is the line `after an edit of bigbrotr.toml`. `init` cannot see the Docker version from inside its container, so the script of the short line checks it ([deploy.md#one-line](deploy.md#one-line)), and by hand the first command is `docker version --format '{{.Server.Version}}'` (27 or newer, [deploy.md#compose](deploy.md#compose)).
 
@@ -704,7 +704,7 @@ Agents read through the official ClickHouse MCP server with the `reader` user; t
 <a id="import"></a>
 ## import
 
-`import <path>` reads signed events, one JSON object on a line as relays send them, into the record. The path is a file (`.jsonl`, plain or packed with Zstandard), a folder of such files, or `-` for standard input. Each event passes the admission of collection: its id is computed again, its signature is verified, and `[collect.kinds]` says whether and how it is kept. An event that the record has already counts once.
+`import <path>` reads signed events, one JSON object on a line as relays send them, into the record. The path is a file (`.jsonl`, plain or packed with Zstandard), a folder with such files in it or below it (`.jsonl`, `.ndjson`), or `-` for standard input. Each event passes the admission of collection: its id is computed again, its signature is verified, and `[collect.kinds]` says whether and how it is kept. An event that the record has already counts once.
 
 An import is a source of its own, and says so: each event gets a copy on the relay `import:<name>`, and every copy that it writes carries its number N ([data.md#import](data.md#import)). `prune --import N` takes one import out again ([prune](#prune)).
 
@@ -749,65 +749,41 @@ Such a copy is kept as the word of the import, with its number, and never as wha
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, requests, sightings, sessions, transitions, retention, samples, checks, relays, and the statistics by period of the whole installation, `stats`) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst`, and `requests` and `sightings` the same way). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. With an identity key `MANIFEST.sig` signs it ([data.md#export](data.md#export)). A folder also has the table `requests`: the deletion and vanish requests that its marks rest on and its filter leaves out, so an import computes the same marks ([data.md#export-requests](data.md#export-requests)). The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` gives the events of a question, all of them when it asks nothing. The question is that of `events`: a filter of NIP-01, or `--id`, `--author`, `--kind`, `--tag`, `--since`, `--until`, `--search`, `--relay`.
+
+**Lines.** Without `--to` the signed events go to standard output, one on a line, as [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md) writes an event: what `bigbrotr import`, a relay and other tools of Nostr take. The months come from the first to the last; kinds 0, 3, 5, 62 and 10002 of every time are at the end.
 
 ```
-$ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · all relays
-          created_at 2027-05-01 → 2027-05-31 (UTC), both days included
-          levels as stored (an export never adds content)
-          kinds 5 and 62 left out: read with a later folder,
-          an event of this one shows no deletion or vanish request that
-          entered after the cut
-          with the requests to delete or to vanish that name these
-          events, of any kind and time: their marks rest on them
-          format parquet
-          cut rows inserted up to insert day 2027-06-20
-          412,330 rows entered after it and are in no folder:
-          export --after this manifest once 2027-06-21 is closed
-          size at most 4,190,277 stats
-                       100 relays
-                       5,016 sessions
-                       1,912 samples
-                       24,410 checks
-                       10,411,520 events
-                       68,214,784 sightings
-          about 3.0 GB (from the indexes, estimate)
-stop      safe: the manifest is written last, so a folder with no
-          manifest is not complete; run the command again
-stats     3,902,114 rows · 10 files
-relays    100 rows · 1 file
-sessions  4,212 rows · 1 file
-samples   1,740 rows · 1 file
-checks    24,410 rows · 1 file
-events    10,088,104 rows · 48 files
-requests  3,911 rows · 14 files
-sightings 67,590,297 rows · 101 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 180 files
-next time:
-  bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
-      --out <DIR> --kinds 1,6,7 --month 2027-05
+$ ./bigbrotr export --kind 1,30023 --tag t=nostr --since 2026-11 | zstd > nostr.jsonl.zst
+ 41.8 %  1.2 GB, 1,904,332 events, 118 MB a second
+4,551,208 events, 2.9 GB
+312 events are not in it: their text was not kept, so nobody could check them
+it has all that the record held at 1 Dec 2026, 09:12:40 UTC, and can have a part of what came later
 ```
 
+What a person reads goes to standard error. The program that takes the lines can be as slow as it wants: only when it takes nothing for an hour does the export end. `--with-relays` adds the key `relays` to each line: the relays on which this installation found the event, when first and when last, in the form that [`import`](#import) reads. What an import said of an event is not among them.
+
+**A folder.** `--to DIR` writes the tables of `bb` as Parquet ([data.md#export](data.md#export)), `--table follows,rank` some of them alone, and `--jsonl` the lines in place of the tables.
+
 ```
-$ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
-...
-events    3,412,077 rows · 18 files
-requests  1,204 rows · 6 files
-sightings 4,620,411 rows · 9 files
-left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
-          verify; Parquet keeps them, with their level
-✓ ./exports/nos-lol · 1.1 GB · 50 files
-next time:
-  bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
-      --out <DIR> --relay wss://nos.lol --format jsonl
+$ ./bigbrotr export --to ./exports/all
+  3.1 %  812 MB, 92 MB a second
+the export is complete: ./exports/all, 214 files, 61.4 GB
+written   214 files, 61.4 GB
+signed    checksums.txt, by npub16277…af3ram
+up to     1 Dec 2026, 09:14:02 UTC: what came later can be in it in part
+again     the same command brings what came since
 ```
 
-`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The size counts the months of the window only. A line `removed` of the plan names what `prune` or `keep` took from these rows ([data.md#export-removed](data.md#export-removed)). The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. The follow graph and the ranking are of the whole installation, so they are in a folder with no filter, and with a filter only when `--graph` asks for them ([data.md#graph-files](data.md#graph-files)); the plan says their size. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. `--json` prints the manifest with the key `stop`; with `--dry-run` it prints the plan, `bigbrotr.export.plan/1`. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
+- With a question a folder has the tables that the question chooses rows of: `events` and their `copy_changes`, and with a time or a relay alone also the `readings` and the `relay_checks` of that time and relay. Without one it has every table.
+- **Again, and after a stop.** The same command writes the files whose rows changed since, and no other: a stopped export goes on, and the export of each month brings the new month. A file is deleted when the record has nothing more for it, so what was removed from the record goes from the folder at the next run. A folder is of one question and one form; any other folder that is not empty is refused, with exit 2.
+- **Up to when.** An export can run while the record is written. It has all that the record held when it began, and its last lines, `whole_to_ms` and the `README.md` name that moment. What comes later can be in it in part: an event and not yet the relay that had it. The next run brings the rest.
 
-An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export: exit 2, with the first day and from when it can be exported. A folder that is not empty or cannot be made is exit 2 too. A relay that the registry does not hold is exit 4, and the text does not repeat the URL, which can hold a secret. An export that stops after its start (a full disk, an engine that is down) is exit 1: the folder has no `MANIFEST.json`; delete it and run again. So is a `prune` or `keep` action that begins while the export runs, and one that has not ended when it starts, before a folder is made: the text names the action and the command to run again ([data.md#export-prune](data.md#export-prune)).
+**What is not in it.** An event whose text was not kept proves nothing, so it is in no line: the last line counts these, and `events.parquet` has them with their `level`. The secret path of a relay is `/…` in every form ([census.md#url-rules](census.md#url-rules)).
 
-Export then `import` on an empty installation gives the same rows (`tests/acceptance/import.sh`). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
+**Its cost.** One month is read at a time, so an export needs the memory of its largest month and not of the record. It runs under the limits of a job and waits while live collection is late ([flow.md#governor](flow.md#governor)). When a month needs more than a statement may have, the command ends with exit 1, and says so and what to ask for in its place; the files that are written stay.
+
+A folder inside the container of the `cli` service, which ends with the command, is refused, and the text has the line that gives the service a folder. A terminal as the place of the lines is refused too. `--json` prints for a folder the document `bigbrotr.export/1`: `to`, `files`, `bytes`, `files_written`, `bytes_written`, `files_removed`, `whole_to_ms`, `events` (of the lines; `null` for tables), `left_out` and `signed_by`.
 
 <a id="doctor"></a>
 ## doctor
@@ -1012,7 +988,7 @@ A rewrite (`--import`, `--kinds`, `--marked`, `--author`, `--id`) with no room f
 
 ## key
 
-The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it signs each folder of `export` from v0.4, [data.md#export](data.md#export), answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
+The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it signs each folder of `export`, [data.md#export](data.md#export), answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
 On a terminal `key new identity` first shows the npub that it replaces and says who must be told, and asks to type `identity`. `key show` says what uses a key and what for: `export` for the identity key with every configuration, and the roles by the values of the file; and has a line for a key that does not exist, with the command that makes it.
 
@@ -1152,4 +1128,4 @@ $ echo $?
 
 Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the live sessions at the instant reading stopped, so coverage never claims the gap; when ClickHouse answers, each relay asks its gap as `req` from that instant minus 120 s, or from the start of an older gap that no recovery answered ([collect.md#live](collect.md#live)). No acknowledged epoch is lost.
 
-The exact texts of TOML syntax errors come from the `toml` crate, and those of usage errors from `clap`; the examples in this file fix the content of each message, not its wording. The speeds and durations in the import, export, backup and restore examples are examples; the load test (v0.2) and the restore test (v0.3) give the measured values for the documentation.
+The exact texts of TOML syntax errors come from the `toml` crate, and those of usage errors from `clap`; the examples in this file fix the content of each message, not its wording. The speeds, sizes and durations in the import, export, backup and restore examples are examples; the load test (v0.2) and the restore test (v0.3) give the measured values for the documentation.

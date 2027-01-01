@@ -12,9 +12,9 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::host::in_cli_service;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_store::Error;
 use bigbrotr_store::ops::backup::{BackupCmd, Report as BackupReport, RunDoc};
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};

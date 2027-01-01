@@ -53,7 +53,7 @@ Every version mark is 1 until `1.0.0`. Before it a change edits the definition o
 
 | Mark | What it names | Pattern that the test reads |
 |---|---|---|
-| document name | each `--json` and API document, the export manifest, the reports of the load test and the crash drill ([api.md#documents](api.md#documents), [code.md#load-report](code.md#load-report)) | `bigbrotr\.[a-z0-9_.]+/(\d+)`, `loadtest/(\d+)(?:[^\d-]\|$)`, `crash-drill/(\d+)(?:[^\d-]\|$)` |
+| document name | each `--json` and API document, the reports of the load test and the crash drill ([api.md#documents](api.md#documents), [code.md#load-report](code.md#load-report)) | `bigbrotr\.[a-z0-9_.]+/(\d+)`, `loadtest/(\d+)(?:[^\d-]\|$)`, `crash-drill/(\d+)(?:[^\d-]\|$)` |
 | committed schema file | the JSON Schema of a document ([code.md#migrations](code.md#migrations)) | `schemas/[a-z0-9_.]+-(\d+)\.json` |
 | API path prefix | `/v1` ([api.md#versioning](api.md#versioning)) | ``(?:^\|[\s"'`(])/v(\d+)\b`` |
 | URL rules | `norm_version` ([census.md#url-rules](census.md#url-rules)) | `norm_version\s*=\s*(\d+)`, `URL rules v(\d+)` |
@@ -128,7 +128,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | `bb.*` views | The documented, exact public views. Public counts go through them, never through `count()` on a record table. | the database `bb` | — | `sql`, `schema docs` | S X | "public tables" |
 | query core | The one code path that turns a request into engine queries, used by the CLI reads (v0.4), the API and the web interface (v0.6) and the archive relay (v0.9). | — | — | — | D | "API layer" |
 | the test corpus | The data set that the project measures and tests on: 167,425,709 events (about 167 M) with their relay observations (3,864,316,584 address sightings), 2026-03-15 to 2026-06-15, collected by an earlier crawler written in Python and kept read-only on the development host (`/work/archive/bigbrotr-python-2026`). It is not part of the product and is not distributed. A number marked "measured on the test corpus" comes from it; it is also the data of the studies, bulk data for load tests and the source of fixtures, through the project tool `gates/corpus/` ([code.md#corpus-tool](code.md#corpus-tool)). | — | "measured on the test corpus" | — | D | "the old database", "the Python data" as a product path |
-| export | a folder of files with a manifest, cut by insert day | `bigbrotr.export/1` (`MANIFEST.json`) | — | `export` | X C | "dump", "backup" (it is not one) |
+| export | the events of a question as lines, or a folder with the tables of `bb` as Parquet | `bigbrotr.export/1` | "the export is complete: …" | `export` | X C | "dump", "backup" (it is not one) |
 | import run | one import, with its number | `bigbrotr.import/1`, `import_id` | "import 3" | `import <path>`, `prune --import N` | A C S X | "source" as its number |
 | backup | An incremental save of the record, the statistics tables and the coordination tables to `BIGBROTR_BACKUP_URL`, with a manifest. | `bigbrotr.backup/1`, `bigbrotr.backups/1` | "last ok 3 h ago" | `backup run`, `list`, `verify` | C A | "snapshot" |
 | proven · proven in part · damaged · not proven yet | What is known of a backup: every part of it passed its last proof · some did · a part failed its proof or lacks a file at the target · none has a proof. "The backup works" is said of a proven one alone ([deploy.md#proofs](deploy.md#proofs)). | `items[].trust`: `proven`, `in_part`, `damaged`, `not_proven`; `bigbrotr.backup.proof/1` | "proven in part: 12 of 112" | `backup list`, `status backup` | C | "ok", "verified" of a whole backup |
@@ -204,7 +204,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | latency | the time of a check from this installation | `open_p50_ms`, `read_p50_ms`; `ms` of one check | "Open, median 24 h"; "Read, median" | head `OPEN P50` | A C W | "RTT" (not a round trip), "ping", "speed" |
 | reachable share | reachable seconds over measured seconds, from the census of this installation | `reachable_share`, `reachable_s`, `unreachable_s` | "Reachable, 30 d" | `stats relay-reach`; `--sort reachable_share` | A C W S | `availability`, "uptime" (a property of the relay for every reader) |
 | measured | the seconds with a result, reachable or unreachable | `measured_s`; `unknown_s` for the rest | "of 696 h measured · 24 h unknown" | the same | A C W | `judged_s` (not plain; it reads as a verdict) |
-| NIP-11 document | one version of what a relay declares about itself | `bigbrotr.nip11/1`, `bigbrotr.nip11_doc/1`; `latest.nip11`; the export folder `nip11/` | "NIP-11 document" | `relay show --nip11` | A C X W | `docs` (the documentation has the word) |
+| NIP-11 document | one version of what a relay declares about itself | `bigbrotr.nip11/1`, `bigbrotr.nip11_doc/1`; `latest.nip11` | "NIP-11 document" | `relay show --nip11` | A C X W | `docs` (the documentation has the word) |
 | declared NIPs · tested NIPs | what NIP-11 states · what this installation saw work | `declared_nips`, `tested_nips` | "declares", "tested here" | `--nip` | A C W | "supported" (it claims that they work) |
 | software | the `software` and `version` of the NIP-11 document, as written | `software`, `version` | "strfry 1.0.4, as declared" | `--software` | A C W S | "implementation" |
 | declared name | the `name` of the current profile of a key, as its holder wrote it; nobody checked it, so it stands beside the key ([api.md#declared-name](api.md#declared-name)) | `name`, `seed_names` | the name beside the key | head `NAME` | A C W | "username", "verified name" |
@@ -387,10 +387,7 @@ A name of this section is the name that a surface takes. Where a built document,
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
-| manifest | the last file of an export folder; it says what the folder is | `MANIFEST.json`, `bigbrotr.export/1` | — | `export` | X C | "index", "metadata" |
 | source | where data came from: the installation that made a cut or a folder; the name of an import; how a URL entered the registry | `cut.source`, `source {name, npub, …}`; `imports[].source`; `discovered.source` | "imported from <source> on <day>"; "declared by <source>" | `import <path> --name <name>` | A X C W | `src`; "origin" (a CORS word); "the only relay that gave an event" |
-| public export | a folder that may leave the machine: the path of each secret relay is replaced, and every event is as it is stored, with its marks | `"access_mode": "public"`, `left_out` | — | `export --public` | X C | "anonymized", "sanitized" (they promise more) |
-| delta | an export of the rows that entered after the cut of another manifest | `cut.after`, `cut.base_sha256` | "next time: bigbrotr export --after …" | `export --after <manifest>` | X C | "incremental backup", "diff" |
 | data dictionary | the list of every table and column with its meaning | `SCHEMA.md`; `tables.<t>.columns`; `bb.help` | — | `schema docs` | X S D | "codebook" |
 | licence | one optional SPDX word for the observations of this installation; events belong to their authors | `licence`; `[identity] licence` | "no licence stated" | — | X F | "terms", "copyright" |
 | placeholder relay | `import:<name>`, the relay on which each event of an import has a copy; network `import`; never connected | `network` `import` | "imported" | — | A S C | "pseudo relay", "virtual relay" |
@@ -469,7 +466,7 @@ client accepts a value that it does not know.
 | access mode | `access_mode` | `private`, `public` | no |
 | token scope | the fourth field of a line of the tokens file | `read`, `ops` | yes |
 | rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `unknown`, `no_converged_run`, `failed`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
-| export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
+| form of a list | `--format` | `parquet`, `jsonl`, `csv` | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
 | problem type | `type` | the list of `api.md#errors`, kebab-case, after `/guide#` | yes |
 | exit code | — | `0`, `1`, `2`, `3`, `4`, `130` | no |

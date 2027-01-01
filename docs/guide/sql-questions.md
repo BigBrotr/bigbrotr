@@ -17,7 +17,7 @@ runs. The recipes with a number are in [SQL recipes](sql-recipes.md).
 | Who followed a key, from when to when; who mutes it in public | `bb.follow_spans`; `bb.mutes` | seconds for `bb.follow_spans`, which reads every row: one key in ms is `bigbrotr.list_span` by `kind` and `target`; ms for `bb.mutes` |
 | How many notes and replies a key signed, how many reactions and reports it got (no one-time key) | `bb.author_counts` | seconds: it reads every row. One key in ms: `bigbrotr.author_counts` by `pubkey` |
 | Which keys are closest to the seeds of this installation, with their followers and counts; every run, with its seeds and its graph | `bb.rank` (`position`); `bb.rank_runs` | under 1 s |
-| Checks of one relay over time | `bb.relay_checks_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms |
+| Checks of one relay over time | `bb.relay_checks`, one row for each connection; `bb.relay_checks_latest` (latest) | seconds |
 | One event by id | `bb.event_by_id(id)` | ms |
 | On which relays an event appeared, how and when, and where it vanished | `bb.copy_changes_of(id)` | ms |
 | Did relay R have event E at instant T; which relays had it then | `bb.copy_at(relay, id, at)`; `bb.copies_at(id, at)` | under 1 s |

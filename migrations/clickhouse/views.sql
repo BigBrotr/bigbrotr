@@ -198,6 +198,45 @@ LEFT JOIN (SELECT id AS relay_url_id, argMax(url, discovered_at) AS url FROM big
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
 COMMENT 'One row per reading of a relay: what was asked, how far it got, and why it ended. A time that no reading got to says nothing of what the relay has. Slow: give a relay_url_id. Exact: rows merged with FINAL.';
 
+CREATE OR REPLACE VIEW bb.relay_checks (
+  relay      String           COMMENT 'The relay, by its main URL (relay map).',
+  url        String           COMMENT 'The URL that was connected to.',
+  checked_at DateTime64(3)    COMMENT 'When the connection was opened, or when a live reading last heard the relay, UTC milliseconds.',
+  opened_for String           COMMENT 'check, reading or live. live: also a row for each hour in which the relay was heard.',
+  answer     String           COMMENT 'online, auth_required, refuses, error, later or silent. error: its host answered, and not as a relay.',
+  detail     String           COMMENT 'The word of NIP-01, the HTTP status, or where the connection failed.',
+  text       String           COMMENT 'What the relay wrote, URLs and addresses replaced.',
+  state      String           COMMENT 'How the relay stood after it: online, auth_required, refuses, error, no_answer or not_checked.',
+  since      DateTime64(3)    COMMENT 'Since when it stands so, UTC milliseconds.',
+  until      DateTime64(3)    COMMENT 'Until when this says how it stands: after it nobody looked, when no later row says more.',
+  dns_ms     Nullable(UInt32) COMMENT 'The steps of the connection, milliseconds: the name; NULL when not reached, or none was needed.',
+  tcp_ms     Nullable(UInt32) COMMENT 'TCP.',
+  tls_ms     Nullable(UInt32) COMMENT 'TLS.',
+  upgrade_ms Nullable(UInt32) COMMENT 'WebSocket.',
+  answer_ms  Nullable(UInt32) COMMENT 'From the first question to the first answer.',
+  ip         Nullable(String) COMMENT 'The address that was reached; NULL through a proxy, and for a host of own_hosts.'
+) AS
+SELECT r.relay AS relay, r.url AS url, c.at AS checked_at, toString(c.opened_for) AS opened_for, toString(c.answer) AS answer,
+       toString(c.detail) AS detail, c.text AS text, toString(c.state) AS state, c.since AS since, c.until AS until,
+       c.dns_ms AS dns_ms, c.tcp_ms AS tcp_ms, c.tls_ms AS tls_ms, c.upgrade_ms AS upgrade_ms, c.answer_ms AS answer_ms,
+       replaceRegexpOne(toString(c.ip), '^::ffff:', '') AS ip
+FROM bigbrotr.relay_checks AS c FINAL
+INNER JOIN bigbrotr.relay_names AS r ON r.relay_url_id = c.relay_url_id
+SETTINGS do_not_merge_across_partitions_select_final = 1
+COMMENT 'One row for each connection to a relay, with what it saw. How a relay stood at a moment is in its newest row before that, up to until.';
+
+CREATE OR REPLACE VIEW bb.relay_facts (
+  relay String        COMMENT 'The relay, by its main URL (relay map).',
+  url   String        COMMENT 'The URL that was asked.',
+  name  String        COMMENT 'document (NIP-11), certificate, addresses, network, country or server.',
+  since DateTime64(3) COMMENT 'When it was first seen so, UTC milliseconds.',
+  value String        COMMENT 'What was seen, as JSON. Nothing of the address of a host of own_hosts.'
+) AS
+SELECT r.relay AS relay, r.url AS url, toString(f.name) AS name, f.at AS since, f.value AS value
+FROM bigbrotr.relay_facts AS f FINAL
+INNER JOIN bigbrotr.relay_names AS r ON r.relay_url_id = f.relay_url_id
+COMMENT 'What stays for days at a relay: a row for each value that was another one than the last. It stood until the next row of the same name.';
+
 CREATE OR REPLACE VIEW bb.relay_checks_latest (
   relay      String        COMMENT 'The relay, by its main URL (relay map).',
   type       Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8,
@@ -1225,6 +1264,14 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which relay URLs are known, and in which state is each?',
    'ms: one row per URL',
    'SELECT state, count() AS relays FROM bb.relay_urls GROUP BY state ORDER BY relays DESC'),
+  ('bb.relay_checks', 'scan', NULL,
+   'What did each connection to a relay see, and how did the relay stand after it?',
+   'seconds: give a relay or a range of checked_at',
+   'SELECT checked_at, answer, detail, state, answer_ms FROM bb.relay_checks WHERE relay = ''wss://relay.damus.io'' ORDER BY checked_at DESC LIMIT 20'),
+  ('bb.relay_facts', 'scan', NULL,
+   'Which document, certificate, addresses, network, country and server did a relay have, and since when?',
+   'ms: a few rows per relay',
+   'SELECT name, since, value FROM bb.relay_facts WHERE relay = ''wss://relay.damus.io'' ORDER BY since DESC LIMIT 20'),
   ('bb.relay_checks_latest', 'scan', NULL,
    'What did the latest check of each type say of a relay?',
    'ms: a few rows per relay',

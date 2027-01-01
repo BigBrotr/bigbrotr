@@ -107,6 +107,26 @@ fn is_in_reader() -> bool {
     std::env::var_os(TERMINALS).is_some()
 }
 
+/// The command as it was typed: the steps after a stop or a refusal name it. A word that is no UTF-8 has no text to name.
+pub(crate) fn typed() -> Result<String, Failure> {
+    let mut line = "bigbrotr".to_owned();
+    for word in std::env::args_os().skip(1) {
+        let Some(word) = word.to_str() else {
+            return Err(Failure::usage(
+                format!("{} is not UTF-8", word.display()),
+                "a command names its files in UTF-8".to_owned(),
+                vec![
+                    "give the file or the folder a name in UTF-8, and run the command again"
+                        .to_owned(),
+                ],
+            ));
+        };
+        line.push(' ');
+        line.push_str(&shell_word(word));
+    }
+    Ok(line)
+}
+
 pub(crate) fn stdout_is_terminal() -> bool {
     std::io::stdout().is_terminal() || of_caller('1')
 }

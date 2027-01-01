@@ -329,9 +329,13 @@ enum Lead {
 }
 
 impl Query {
-    /// The copies of the relay of `f`, as a condition of `copy_changes`. `None`: `f` names no relay.
-    pub async fn relay_of(&self, f: &Filter, budget: Budget) -> Result<Option<String>, ReadError> {
-        Reader::new(self, Sought::Event, budget).relay_of(f).await
+    /// The URLs of the relay of `f`, as a condition of a table with `relay_url_id`. `None`: `f` names no relay.
+    pub(crate) async fn urls_of(
+        &self,
+        f: &Filter,
+        budget: Budget,
+    ) -> Result<Option<String>, ReadError> {
+        Reader::new(self, Sought::Event, budget).urls_of(f).await
     }
 }
 
@@ -611,6 +615,11 @@ impl Reader<'_> {
 
     /// The copies of the relay of `f`, as a condition of `copy_changes`.
     pub(crate) async fn relay_of(self, f: &Filter) -> Result<Option<String>, ReadError> {
+        let urls = self.urls_of(f).await?;
+        Ok(urls.map(|urls| format!("change_number = 0 AND {urls}")))
+    }
+
+    async fn urls_of(self, f: &Filter) -> Result<Option<String>, ReadError> {
         let Some(relay) = &f.relay else {
             return Ok(None);
         };
@@ -622,10 +631,7 @@ impl Reader<'_> {
         );
         let urls: Vec<u32> = self.rows("URLs of the relay", &sql).await?;
         let urls: Vec<String> = urls.iter().map(u32::to_string).collect();
-        Ok(Some(format!(
-            "change_number = 0 AND relay_url_id IN ({})",
-            urls.join(", ")
-        )))
+        Ok(Some(format!("relay_url_id IN ({})", urls.join(", "))))
     }
 
     /// How many events `f` has, by `by`. The lists say it and no event is read, so a pubkey is known there by its first 8

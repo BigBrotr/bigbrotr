@@ -61,6 +61,30 @@ Save it as `lines.sql`, run `duckdb < lines.sql`, then `bigbrotr import my-archi
 - `tags` is a list of lists. Is it a list already, and no text? Leave `::JSON` out.
 - `created_at` is in seconds, and `first_seen_ms` in milliseconds.
 
+## From an export of another installation
+
+The lines of `bigbrotr export` are such a file, and `--with-relays` gives them the relays with their times:
+
+```text
+./bigbrotr export --jsonl --with-relays --to lines     # there
+./bigbrotr import lines --name their-archive           # here
+```
+
+You have only the tables of its folder, `events` and `copy_changes`? They make the same lines. In the folder:
+
+```sql
+COPY (
+  SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig, c.relays
+  FROM 'events/*.parquet' AS e
+  JOIN (
+    SELECT id, list({url: url, first_seen_ms: first, last_seen_ms: last}) AS relays
+    FROM (SELECT id, url, epoch_ms(min(noticed_at)) AS first, epoch_ms(max(noticed_at)) AS last
+          FROM 'copy_changes/*.parquet' WHERE import_id IS NULL AND change_number % 2 = 0 GROUP BY id, url)
+    GROUP BY id) AS c USING (id)
+  WHERE e.level = 'full'
+) TO 'lines.jsonl.zst' (FORMAT json, COMPRESSION zstd);
+```
+
 ## Read the end
 
 ```

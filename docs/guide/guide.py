@@ -120,16 +120,11 @@ def commands(lang, body):
 # What the build puts in the place of a line of a page: a text that the binary has, so that no page holds a second copy of
 # it: the definition of a statistic, the line to cite one with, and the example answer of the API at an address.
 FILL = re.compile(r"^<!-- (meaning|cite|answer): (\S+) -->$", re.M)
-# A manifest that `bigbrotr export` wrote.
-EXPORT = "crates/jobs/tests/io/golden/jsonl/MANIFEST.json"
 
 
 def filling(root, document, what, name):
-    """The text for one such line, from the OpenAPI document of the binary, or for `cite: export` from a folder of the tree;
-    None when there is none."""
+    """The text for one such line, from the OpenAPI document of the binary; None when there is none."""
     schemas = document["components"]["schemas"]
-    if (what, name) == ("cite", "export"):
-        return "```text\n%s\n```" % json.loads((root / EXPORT).read_text(encoding="utf-8"))["cite"]
     if what == "meaning":
         # one word alone: the sentence is the same in every answer of a release
         meaning = schemas.get(name, {}).get("properties", {}).get("meaning", {}).get("$ref")

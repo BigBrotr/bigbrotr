@@ -12,12 +12,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::host::in_cli_service;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey, Signer};
-use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_store::migrations::secret::{Refused, most, read_secret};
 use rustix::fs::OFlags;
 use schemars::JsonSchema;

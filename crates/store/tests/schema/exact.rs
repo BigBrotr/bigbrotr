@@ -346,7 +346,7 @@ type Read = (&'static str, &'static str, usize);
 
 /// The reads that the form of their select does not clear, by the reason why a second equal row changes nothing. A
 /// new one is judged, then written here.
-const JUDGED: [(&str, &[Read]); 6] = [
+const JUDGED: [(&str, &[Read]); 5] = [
     (
         "the select around it takes the newest one, a set, or each once",
         &[
@@ -370,10 +370,6 @@ const JUDGED: [(&str, &[Read]); 6] = [
         &[("crates/store/src/lookup/check.rs", "checks", 1)],
     ),
     (
-        "the rows as they are stored, as the specification says of an export",
-        &[("crates/jobs/src/io/export/sql/checks.sql", "checks", 1)],
-    ),
-    (
         "the table of PostgreSQL with this name, which has a key",
         &[
             ("crates/store/src/census/day.rs", "relay_state_log", 1),
@@ -386,11 +382,8 @@ const JUDGED: [(&str, &[Read]); 6] = [
         ],
     ),
     (
-        "which rows are there: a set of keys, and the newest check of the rows of a folder",
-        &[
-            ("crates/jobs/src/io/views/tables.sql", "checks", 2),
-            ("crates/store/src/census/copies.rs", "relay_state_log", 1),
-        ],
+        "which rows are there: a set of keys",
+        &[("crates/store/src/census/copies.rs", "relay_state_log", 1)],
     ),
 ];
 

@@ -73,7 +73,7 @@ problem_types! {
         "Ask for a day of `available`, or leave out `as_of`.";
     ArrivalNotKept = "arrival-not-kept", 422,
         "The walk by arrival no longer goes back to the position of the cursor or of `arrived_since`; the record still holds these events.",
-        "Run `bigbrotr export`, then walk with no cursor from the day after `as_of` in its `MANIFEST.json`.";
+        "Run `bigbrotr export`, then walk with no cursor from the time up to which it is whole.";
     SearchUnavailable = "search-unavailable", 422,
         "The text search is off here, or the search text gives no word.",
         "Search by author, kind or tag.";

@@ -5,7 +5,9 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use bigbrotr_query::{Installation, Shown};
+use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::filter::Filter;
+use bigbrotr_query::{Installation, ReadError, Shown, invalid};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::App;
 use bigbrotr_serve::place::{self, Asked, Form, Known, Said, Section};
@@ -92,6 +94,96 @@ fn parameters(word: &str) -> Vec<(String, String)> {
     all
 }
 
+/// The parameters of `word` that a whole filter of NIP-01 stands for.
+fn of_a_filter(word: &str) -> Vec<&'static str> {
+    let known = of(word).flat_map(|known| known.of_a_filter);
+    known.copied().collect()
+}
+
+/// The whole filter in place of the options `same`.
+fn filter_argument(same: &[&str]) -> Arg {
+    let filter = Arg::new("filter").value_name("FILTER").help(
+        "A whole filter of NIP-01, one JSON object in quotes, in place of the options that say the same",
+    );
+    filter.conflicts_with_all(same.iter().map(|name| format!("given.{name}")))
+}
+
+fn option(name: &str, says: String) -> Arg {
+    let option = Arg::new(format!("given.{name}")).long(name.replace('_', "-"));
+    // some can be given again: the place says which
+    let option = option.action(ArgAction::Append);
+    let option = option.value_name(name.to_uppercase()).help(says);
+    option.allow_hyphen_values(true)
+}
+
+/// Which events: the options of `events` that choose them, for a command that does something else with these events.
+#[derive(Clone, Debug)]
+pub(crate) struct Question {
+    /// Each option as it was typed, and `filter` for a whole one.
+    pub(crate) given: Vec<(String, String)>,
+}
+
+impl Question {
+    fn options() -> Vec<(String, String)> {
+        let of_a_filter = of_a_filter("events");
+        let mut all = parameters("events");
+        all.retain(|(name, _)| of_a_filter.contains(&name.as_str()) || name == "relay");
+        all
+    }
+
+    /// Its filter at `now_ms`.
+    pub(crate) fn filter(&self, now_ms: i64) -> Result<Filter, ReadError> {
+        let given = self.given.iter();
+        let given = given.map(|(name, value)| (name.as_str(), value.as_str()));
+        let (whole, options): (Vec<_>, Vec<_>) = given.partition(|(name, _)| *name == "filter");
+        let options = Filter::asked(options, now_ms).map_err(invalid)?;
+        let Some((_, json)) = whole.first() else {
+            return Ok(options);
+        };
+        let wrong = || {
+            let reason = "not one JSON object, a filter of NIP-01".to_owned();
+            invalid(vec![ProblemField::new("filter", reason)])
+        };
+        let whole = serde_json::from_str(json).map_err(|_| wrong())?;
+        Ok(Filter {
+            relay: options.relay,
+            ..Filter::nostr(&whole).map_err(invalid)?
+        })
+    }
+}
+
+impl Args for Question {
+    fn augment_args(command: Command) -> Command {
+        let command = command.arg(filter_argument(&of_a_filter("events")));
+        let options = Question::options().into_iter();
+        command.args(options.map(|(name, says)| option(&name, says)))
+    }
+
+    fn augment_args_for_update(command: Command) -> Command {
+        Question::augment_args(command)
+    }
+}
+
+impl FromArgMatches for Question {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Question, clap::Error> {
+        let whole = matches.get_one::<String>("filter").into_iter();
+        let whole = whole.map(|filter| ("filter".to_owned(), filter.clone()));
+        let options = Question::options().into_iter().flat_map(|(name, _)| {
+            let values = matches.get_many::<String>(&format!("given.{name}"));
+            let values = values.into_iter().flatten();
+            values.map(move |value| (name.clone(), value.clone()))
+        });
+        Ok(Question {
+            given: whole.chain(options).collect(),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Question::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
 /// `command` with what the places of `word` take.
 fn arguments(mut command: Command, word: &str) -> Command {
     let mut names: &[(&str, &str)] = &[];
@@ -120,25 +212,14 @@ fn arguments(mut command: Command, word: &str) -> Command {
         let argument = Arg::new(format!("given.{name}")).value_name(name.to_uppercase());
         command = command.arg(argument.help(says));
     }
-    let of_a_filter: Vec<&str> = of(word)
-        .flat_map(|known| known.of_a_filter)
-        .copied()
-        .collect();
+    let of_a_filter = of_a_filter(word);
     let is_by_filter = !of_a_filter.is_empty();
     if is_by_filter {
-        let filter = Arg::new("filter").value_name("FILTER").help(
-            "A whole filter of NIP-01, one JSON object in quotes, in place of the options that say the same",
-        );
-        let same = of_a_filter.iter().map(|name| format!("given.{name}"));
-        command = command.arg(filter.conflicts_with_all(same));
+        command = command.arg(filter_argument(&of_a_filter));
     }
     let has_pages = options.iter().any(|(name, _)| name == "after");
     for (name, says) in options {
-        let option = Arg::new(format!("given.{name}")).long(name.replace('_', "-"));
-        // some can be given again: the place says which
-        let option = option.action(ArgAction::Append);
-        let option = option.value_name(name.to_uppercase()).help(says);
-        command = command.arg(option.allow_hyphen_values(true));
+        command = command.arg(option(&name, says));
     }
     let parts = parts(word);
     for part in &parts {

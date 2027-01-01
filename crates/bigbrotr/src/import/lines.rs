@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::host::in_cli_service;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::{self, HIDDEN_PATH, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{Access, Kind, Method, Received, RelayId};
-use bigbrotr_jobs::io::in_cli_service;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -358,7 +358,7 @@ impl Input {
         record / 3 * 4
     }
 
-    fn of_file(path: PathBuf) -> io::Result<Input> {
+    fn of_file(name: String, path: PathBuf) -> io::Result<Input> {
         /// Of each end of the file, for its key.
         const END: u64 = 1 << 16;
         let mut file = File::open(&path)?;
@@ -370,11 +370,7 @@ impl Input {
         file.take(END).read_to_end(&mut ends)?;
         let sum = hex::encode(Sha256::digest(&ends));
         Ok(Input {
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            name,
             path: Some(path),
             bytes,
             packed,
@@ -384,14 +380,14 @@ impl Input {
 }
 
 /// The endings of a file of lines, with and without that of Zstandard.
-const LINES: [&str; 3] = [".jsonl", ".ndjson", ".json"];
+const LINES: [&str; 2] = [".jsonl", ".ndjson"];
 
 pub(super) fn stem(name: &str) -> Option<&str> {
     let name = name.strip_suffix(".zst").unwrap_or(name);
     LINES.iter().find_map(|end| name.strip_suffix(end))
 }
 
-/// The files of `path`, in the order of their names.
+/// The file `path`, or the files of lines in and below the folder `path`, in the order of their names; no hidden one.
 pub(super) fn inputs(path: &Path) -> Result<Vec<Input>, Failure> {
     let shown = path.display();
     if path == Path::new("-") {
@@ -405,14 +401,26 @@ pub(super) fn inputs(path: &Path) -> Result<Vec<Input>, Failure> {
     }
     let of_path = || {
         if !fs::metadata(path)?.is_dir() {
-            return Ok(vec![Input::of_file(path.to_owned())?]);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            return Ok(vec![Input::of_file(name.into_owned(), path.to_owned())?]);
         }
         let mut files = Vec::new();
-        for entry in fs::read_dir(path)? {
-            let file = entry?.path();
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            if stem(&name).is_some() && file.is_file() {
-                files.push(Input::of_file(file)?);
+        let mut folders = vec![path.to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder)? {
+                let entry = entry?;
+                let file = entry.path();
+                if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                    continue;
+                }
+                if entry.file_type()?.is_dir() {
+                    folders.push(file);
+                    continue;
+                }
+                let name = file.strip_prefix(path).unwrap_or(&file).to_string_lossy();
+                if stem(&name).is_some() && file.is_file() {
+                    files.push(Input::of_file(name.into_owned(), file.clone())?);
+                }
             }
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));

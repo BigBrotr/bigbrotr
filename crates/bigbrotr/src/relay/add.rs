@@ -15,13 +15,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::host::in_cli_service;
 use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::path::census_gap;
 use bigbrotr_core::url::{Network, RelayUrl, reference};
-use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;

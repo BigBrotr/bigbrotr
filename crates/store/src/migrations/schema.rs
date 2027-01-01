@@ -335,17 +335,19 @@ pub fn render(views: &[View]) -> String {
             out.push_str("No column list: the view declares none, or the engine wrote it in a form that this does not read.\n");
             continue;
         }
-        out.push_str("| Column | Type | Comment |\n|---|---|---|\n");
-        for c in &v.columns {
-            out.push_str(&format!(
-                "| {} | {} | {} |\n",
-                inline(&c.name),
-                inline(&c.ty),
-                text_or_none(&c.comment)
-            ));
-        }
+        out.push_str(&columns(v));
     }
     out
+}
+
+/// The columns of a view as a table of Markdown.
+pub fn columns(v: &View) -> String {
+    let row = |c: &ViewColumn| {
+        let (name, ty) = (inline(&c.name), inline(&c.ty));
+        format!("| {name} | {ty} | {} |\n", text_or_none(&c.comment))
+    };
+    let rows: String = v.columns.iter().map(row).collect();
+    format!("| Column | Type | Comment |\n|---|---|---|\n{rows}")
 }
 
 /// A comment, or the words that say it is missing: every view and column has one (docs/spec/data.md#views), and the

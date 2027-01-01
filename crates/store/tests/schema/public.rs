@@ -305,12 +305,14 @@ const OF_THE_OPERATOR: [(&str, &str); 1] = [(
 )];
 
 /// The code of the Rust files under `at`, with no comment and no unit test, and the statements that they take from files.
+/// Not that of an export: it is a job of the operator under limits of its own, and no visitor asks for one.
 fn code_under(at: &Path) -> String {
     if at.is_dir() {
         let files = std::fs::read_dir(at).unwrap();
         return files.map(|f| code_under(&f.unwrap().path())).collect();
     }
-    if at.extension().is_none_or(|e| e != "rs") || at.ends_with("tests.rs") {
+    let is_no_answer = at.ends_with("tests.rs") || at.ends_with("query/src/export.rs");
+    if at.extension().is_none_or(|e| e != "rs") || is_no_answer {
         return String::new();
     }
     let text = std::fs::read_to_string(at).unwrap();

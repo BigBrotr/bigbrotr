@@ -3124,11 +3124,11 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-89 | NIP-50 full-text search | text index ([api.md](api.md)) | v0.9 |
 | q-90 | Profile search by name or NIP-05 | text index over `current` kind 0 | v0.9 |
 | q-91 | Daily rebuild of an analysis | read-only SQL with `ins > last` | v0.3 |
-| q-92 | Export of a month | `bigbrotr export` with a month filter ([data.md#export](data.md#export)) | v0.4 |
-| q-93 | Daily delta by insert day | `bigbrotr export --after` | v0.4 |
-| q-94 | Custom slice, JSONL | `bigbrotr export` | v0.4 |
-| q-95 | Provenance of a relay in a file | `bigbrotr export` of `sightings` for one relay | v0.4 |
-| q-97 | Graph and ranking in Parquet | export of `bb.follows` and `bb.follow_span`, and of `rank` and `rank_runs` ([data.md#export](data.md#export)) | v0.10 |
+| q-92 | Export of a month | `bigbrotr export --since 2026-11 --until 2026-11` ([data.md#export](data.md#export)) | v0.4 |
+| q-93 | What came since the last export | the same `bigbrotr export --to <DIR>` again | v0.4 |
+| q-94 | The events of a question, as lines | `bigbrotr export --kind 1 --tag t=nostr > FILE` | v0.4 |
+| q-95 | Provenance of a relay in a file | `bigbrotr export --relay <URL> --to <DIR>` | v0.4 |
+| q-97 | Graph and ranking in Parquet | `bigbrotr export --table follows,follow_spans,rank,rank_runs --to <DIR>` ([data.md#export](data.md#export)) | v0.10 |
 | q-102 | Lifetime classes of authors | `author_dist` (`lifetime`); SQL only for another cut: `author_kind` (first, last) without the kinds of one-time keys | v0.4 |
 | q-103 | Events per author; authors with one event | `author_dist` (`events`: the row 1 is the authors with one event), per month `author_volume_month` (`b` = 1); SQL only for another cut: direct on `author_kind` without the kinds of one-time keys (0.82 s, measured with kind 1059); on the test corpus 20,845,965 keys have one event, 8,572,499 of them gift-wrap keys (measured with DuckDB) | v0.4 |
 | q-104 | Coverage of the top N relays | `holder_month` (`cover`): q-112 | v0.4 |

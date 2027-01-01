@@ -165,6 +165,10 @@ impl Failure {
     }
 }
 
+/// What an import and an export say while they wait.
+pub(crate) const LIVE_COMES_FIRST: &str =
+    "waits: collecting or the merges of ClickHouse are late, and come first";
+
 /// The way forward for what is on the host and not in the install folder: a file, one that a command also reads as
 /// `-`, and a folder.
 pub(crate) const COPY_FILE: &str = "copy the file into it";

@@ -277,18 +277,14 @@ dependencies = [
  "bigbrotr-query",
  "bigbrotr-replay",
  "bigbrotr-store",
- "clap",
  "clickhouse",
  "futures-util",
  "hex",
- "nostr",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-postgres",
- "zstd",
 ]
 
 [[package]]
