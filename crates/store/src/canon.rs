@@ -443,9 +443,8 @@ async fn load_state(store: &Store) -> Result<Option<(String, String)>, Error> {
 /// The daily step of `maintain` at the hour for heavy jobs. It first writes the checkpoint when it finds the dictionary
 /// loaded with the newest written version that the checkpoint does not name: a load outside `reload` (ClickHouse loads
 /// the dictionary at its start, also a version whose reload failed or whose answer was lost). Then it computes the map
-/// and reloads it on trigger 1, the checkpoint at least `RELOAD_AGE` before `now` (or none yet), or on trigger 4, an
-/// alias decision of the user newer than the loaded version. Triggers 2 and 3 (an import, `rebuild`) belong
-/// to their callers.
+/// and reloads it on trigger 1, the checkpoint at least `RELOAD_AGE` before `now` (or none yet), or on trigger 3, an
+/// alias decision of the user newer than the loaded version. Trigger 2 (`rebuild`) belongs to its caller.
 pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
     let now_ms = unix_ms(now);
     // `max(version)` first, then the written map up to it: a version that another writer adds between the two reads
@@ -493,7 +492,7 @@ pub async fn daily(store: &Store, now: SystemTime) -> Result<Daily, Error> {
 }
 
 /// Whether a reload is due at `now_ms` after the load `last`: trigger 1, `last` at least `RELOAD_AGE` old; or
-/// trigger 4, an alias decision of the user after the time at which the loaded version was computed, so a decision
+/// trigger 3, an alias decision of the user after the time at which the loaded version was computed, so a decision
 /// that the version does not hold takes effect at the next day pass, also when a step that found a load outside
 /// `reload` wrote `last` after it.
 async fn due(store: &Store, last: Checkpoint, now_ms: i64) -> Result<bool, Error> {
@@ -589,7 +588,7 @@ const DECIDE: &str = "write an alias decision of the user";
 /// `relay alias <url> --of <target>` (docs/spec/census.md#life-cycle): an `active` or `dormant` relay becomes an alias
 /// of `target`, a relay of the registry that is not an alias, inside the scope of an alias: `alias_of` the target,
 /// `alias_method = operator`, `alias_at` and `state_at` the time, health `unknown`, and one log row with the reason
-/// `operator`. The registry alone: the next daily step writes the map version (trigger 4). One transaction: the URL
+/// `operator`. The registry alone: the next daily step writes the map version (trigger 3). One transaction: the URL
 /// lock of the address, then both rows locked in the order of their URLs and read again, then the time from `clock`,
 /// so a target that another decision made an alias meanwhile is refused. A transaction whose answer was lost is not
 /// sent again: its error is the answer (`pg::Again::Unless`).
@@ -610,7 +609,7 @@ pub async fn alias(
 /// `alias_of` cleared and `recheck_at` the time, so the census gives it its first round as soon as possible, with one
 /// log row with the reason `operator`. The row keeps `alias_method = operator` with `alias_at` the time: the latest
 /// alias decision of the row is the user's, which the census leaves as it is (docs/spec/census.md#alias-retest) and
-/// trigger 4 of the daily step reads. One transaction, as `alias`.
+/// trigger 3 of the daily step reads. One transaction, as `alias`.
 pub async fn unalias(
     co: &Coordination,
     url: &RelayUrl,

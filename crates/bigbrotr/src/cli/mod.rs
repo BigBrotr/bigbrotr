@@ -10,6 +10,8 @@ use bigbrotr_census::CensusCmd;
 use bigbrotr_core::csv;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
+
+use crate::import::ImportArgs;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::OpsCmd;
@@ -99,6 +101,8 @@ pub(crate) enum Command {
     Census(CensusCmd),
     #[command(flatten)]
     Jobs(JobsCmd),
+    /// Bring files of signed events into the record
+    Import(ImportArgs),
     /// Read the relays and write the record
     Collect,
     /// Compaction, backups, verify, alerts, statistics, repairs

@@ -146,8 +146,12 @@ impl Removed {
 
     /// `event` is one of them.
     pub fn names(&self, event: &Event) -> bool {
-        self.ids.contains(&event.id)
-            || (self.authors.get(&event.pubkey)).is_some_and(|until| event.created_at <= *until)
+        self.has(&event.id, &event.pubkey, event.created_at)
+    }
+
+    pub fn has(&self, id: &EventId, author: &PubKey, created_at: u64) -> bool {
+        self.ids.contains(id)
+            || (self.authors.get(author)).is_some_and(|until| created_at <= *until)
     }
 }
 

@@ -18,7 +18,7 @@ clap.workspace = true
 clickhouse.workspace = true
 # The ids of a part of one second, as parameters; the manifest of an export folder, and the SHA-256 of each file of it.
 hex.workspace = true
-# The JSON Schema of the documents of `import` and `export`.
+# The JSON Schema of the document of `export`.
 schemars.workspace = true
 serde.workspace = true
 # The values of the named parameters of a statement, and its inline rows.

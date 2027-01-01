@@ -426,7 +426,7 @@ pub struct LastImport {
     pub ended: Option<SystemTime>,
     /// The new events that it has stored.
     pub events: u64,
-    /// The `ok` of its report.
+    /// No line of it was wrong.
     pub ok: Option<bool>,
 }
 
@@ -437,8 +437,8 @@ pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, E
         .query_opt(
             "SELECT substring(name FROM '^import:([0-9]+)$')::integer, checkpoint -> 'source' ->> 'name', \
                (checkpoint ->> 'started_ms')::bigint AS started_ms, CASE WHEN state = 'done' THEN ended END, \
-               (checkpoint -> 'events' ->> 'new')::bigint, \
-               CASE WHEN state = 'done' THEN (checkpoint -> 'report' ->> 'ok')::boolean END \
+               (checkpoint ->> 'new')::bigint, \
+               CASE WHEN state = 'done' THEN coalesce((checkpoint ->> 'ok')::boolean, true) END \
              FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms' \
              ORDER BY started_ms DESC, id DESC LIMIT 1",
             &[],
@@ -467,9 +467,7 @@ pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, E
 pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> Result<(), Error> {
     c.execute(
         "WITH gone AS (DELETE FROM job WHERE name = $1 RETURNING checkpoint), \
-           counted AS (SELECT coalesce(sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
-             + coalesce((checkpoint ->> 'new_before')::bigint, 0)), 0)::bigint AS n \
-             FROM gone WHERE checkpoint ? 'started_ms') \
+           counted AS (SELECT coalesce(sum((checkpoint ->> 'new')::bigint), 0)::bigint AS n FROM gone) \
          INSERT INTO job (name, args, state, started, ended) \
          SELECT $2, jsonb_build_object('events', n, 'prune', $3::text), 'done', $4::timestamptz, $4::timestamptz FROM counted \
          WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $2 AND args ->> 'prune' = $3::text)",

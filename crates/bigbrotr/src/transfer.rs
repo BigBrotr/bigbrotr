@@ -1,14 +1,13 @@
-//! `bigbrotr export`, `import` and `refetch` (docs/spec/cli.md#export, #import, #refetch): what the commands of
+//! `bigbrotr export` and `refetch` (docs/spec/cli.md#export, #refetch): what the commands of
 //! `crates/jobs` take from the file of `-c`, the engines, Ctrl-C and the printed result.
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::path::Path;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_jobs::io::{self, IoCmd, Name, export, import, refetch};
+use bigbrotr_jobs::io::{self, IoCmd, Name, export, refetch};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::ops::Facts;
 use bigbrotr_store::{Error, Store, interrupt};
@@ -30,9 +29,6 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
     }
     let without = match name {
         Name::Export => "export does not start: it needs disk_free_min of [resources]",
-        Name::Import => {
-            "import does not start: it needs [collect] and disk_free_min of [resources]"
-        }
         Name::Refetch => "refetch does not start: it needs the levels of [collect.kinds]",
     };
     let (config, _) = match crate::checked_file(global, out, without) {
@@ -44,7 +40,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             Ok(signer) => signer,
             Err(e) => return failed(&e, name, out),
         },
-        Name::Import | Name::Refetch => None,
+        Name::Refetch => None,
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
@@ -53,7 +49,9 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
     runtime.block_on(async {
         let connected = async {
             let store = Store::connect(&ch, &pg).await?;
-            store.with_disk(crate::machine::disk_folder().as_deref()).await
+            store
+                .with_disk(crate::machine::disk_folder().as_deref())
+                .await
         };
         let store = match connected.await {
             Ok(store) => store,
@@ -114,7 +112,9 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                 };
                 let work = Box::pin(cmd.run(run));
                 match interrupt::until(interrupt::ctrl_c(), work).await {
-                    Some(Ok(doc)) => out.document(&doc, |style| render::refetch::refetch(&doc, style)),
+                    Some(Ok(doc)) => {
+                        out.document(&doc, |style| render::refetch::refetch(&doc, style))
+                    }
                     Some(Err(e)) => failed(&e, name, out),
                     None => interrupted(
                         if cmd.cancel {
@@ -123,42 +123,6 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                             "refetch stopped: no refetch was started".to_owned()
                         },
                         typed,
-                        out,
-                    ),
-                }
-            }
-            IoCmd::Import(cmd) => {
-                let writing = import::Writing::default();
-                let run = import::Run {
-                    job,
-                    policy: config.kinds.policy(),
-                    max_event_size: u32::try_from(config.max_event_size).unwrap_or(u32::MAX),
-                    home: Path::new("."),
-                    command: &typed,
-                    now_ms,
-                    writing: &writing,
-                };
-                let mut done = String::new();
-                let mut said = |said: import::Said<'_>| match said {
-                    import::Said::Done(_) | import::Said::NothingToDo(_) => done = text(&said),
-                    _ => out.step(|_| text(&said)),
-                };
-                let work = Box::pin(cmd.run(run, &mut said));
-                let stop = writing.stop(
-                    interrupt::ctrl_c(),
-                    || out.step(|_| text(&import::Said::Stops)),
-                    interrupt::ctrl_c(),
-                );
-                match interrupt::until(stop, work).await {
-                    Some(Ok(report)) => match out.document(&report, |_| done) {
-                        0 => report.exit_code(),
-                        code => code,
-                    },
-                    Some(Err(e)) => failed(&e, name, out),
-                    None => interrupted(
-                        "import stopped: each block that it wrote whole stays, under the number of the import"
-                            .to_owned(),
-                        format!("{typed}: it goes on after the last whole block"),
                         out,
                     ),
                 }

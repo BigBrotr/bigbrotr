@@ -2,7 +2,6 @@
 
 pub mod export;
 pub mod folder;
-pub mod import;
 pub mod keep;
 mod place;
 pub mod refetch;
@@ -22,8 +21,6 @@ pub use place::{INSTALL, in_cli_service};
 pub enum IoCmd {
     /// Write Parquet or JSONL into a folder, with a manifest
     Export(export::ExportCmd),
-    /// Import an export folder, or a JSONL file with --source
-    Import(import::ImportCmd),
     /// Fetch richer bodies of kinds after a level raise
     Refetch(refetch::RefetchCmd),
 }
@@ -32,7 +29,6 @@ pub enum IoCmd {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Name {
     Export,
-    Import,
     Refetch,
 }
 
@@ -40,7 +36,6 @@ impl IoCmd {
     pub fn name(&self) -> Name {
         match self {
             IoCmd::Export(_) => Name::Export,
-            IoCmd::Import(_) => Name::Import,
             IoCmd::Refetch(_) => Name::Refetch,
         }
     }
@@ -50,7 +45,6 @@ impl IoCmd {
     pub fn check_place(&self, command: &str) -> Result<(), Error> {
         let path: &Path = match self {
             IoCmd::Export(cmd) => &cmd.out,
-            IoCmd::Import(cmd) => &cmd.path,
             IoCmd::Refetch(_) => return Ok(()),
         };
         place::check(path, command)
@@ -110,12 +104,6 @@ impl Error {
                 ProblemType::ExportFailed,
                 "nothing was exported",
                 "the export is not complete",
-            ),
-            Name::Import => (
-                ProblemType::ImportRefused,
-                ProblemType::ImportStopped,
-                "nothing was imported",
-                "the import is not complete",
             ),
             Name::Refetch => (
                 ProblemType::RefetchRefused,

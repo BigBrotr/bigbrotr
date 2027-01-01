@@ -771,10 +771,10 @@ fn pg_id(r: RelayId) -> i32 {
 // Property: `alias(A, B)` writes the registry alone: A is `alias` of B with `alias_method = operator`, `alias_at` and
 // `state_at` at the time of the clock, health `unknown`, and one log row `operator` from `active` beside the row of
 // its entry; `relay_of_url` does not change. The next `daily`, one day after the last reload, writes version 2 with A
-// -> B in one row (trigger 4), version 1 stays, the dictionary applies it, and the step after it finds the map equal.
+// -> B in one row (trigger 3), version 1 stays, the dictionary applies it, and the step after it finds the map equal.
 // A later import decision within the 7 days waits: only a decision of the user newer than the loaded version reloads
 // early. Source of truth: the rows read by SQL and through the dictionary, docs/spec/census.md#life-cycle (the row of
-// `relay alias --of`) and docs/spec/data.md#canonical (trigger 4; every version stays).
+// `relay alias --of`) and docs/spec/data.md#canonical (trigger 3; every version stays).
 #[tokio::test]
 async fn alias_writes_version() {
     let db = TempDb::new().await;
@@ -1052,7 +1052,7 @@ async fn copies_sums(db: &TempDb) -> ((u64, u64), Vec<(String, String)>) {
 // an alias of A, `alias(A, B)` maps C -> B and C keeps `alias_of = A`; `unalias(A)` makes A `active` with health
 // `unknown` and `recheck_at` at the time of the decision, and maps C -> A again. Two steps deep: after o -> r, r -> t,
 // t -> u, o counts under u; `unalias(r)` makes o count under r. Each map comes from the next `daily` inside the 7 days
-// (trigger 4), and `copy_changes` keeps the same rows and the same part checksums through it all. The entry row of each
+// (trigger 3), and `copy_changes` keeps the same rows and the same part checksums through it all. The entry row of each
 // relay is later than every decision here (`entry`): the map follows the decisions alone. Source of truth: the
 // expected maps written here from the rule of docs/spec/data.md#canonical (follow `alias_of` to the first relay that
 // is not an alias), the example of docs/spec/census.md#alias-test, the cases of `cycle::operator_alias_pair`, and the
@@ -1208,7 +1208,7 @@ async fn cycle_maps_to_self() {
 // newer than the time at which the loaded version was computed. Here a reload refused by `canon_loader` writes version
 // 2 for a first decision; a second decision follows; ClickHouse loads version 2 (as at its start); the next `daily`
 // writes the checkpoint 2 and reloads the second decision as version 3. Source of truth: the decisions and the
-// dictionary read here, trigger 4 of docs/spec/data.md#canonical (an operator decision takes effect at the next day
+// dictionary read here, trigger 3 of docs/spec/data.md#canonical (an operator decision takes effect at the next day
 // pass).
 #[tokio::test]
 async fn decision_after_the_loaded_version() {

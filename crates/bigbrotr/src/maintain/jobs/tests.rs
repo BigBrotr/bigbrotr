@@ -24,7 +24,7 @@ use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options};
 use bigbrotr_store::ops::backup::read_by_backup;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::prune::{self, Action, Poorer};
+use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::ops::{Hooks, restore};
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
@@ -1876,13 +1876,10 @@ async fn starts_end_with_their_work() {
 async fn a_wrong_row_raises_scrub_failed() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    // A source can state a `lean` event: with no content its id cannot be checked. These three have no signature.
-    let mut unsigned = Block::default();
-    for mut e in synthetic_at(3, JANUARY) {
-        e.sig = [0; 64];
-        unsigned.push_stated(&e, Poorer::Lean, 0);
-    }
-    Box::pin(import(&db, [unsigned])).await;
+    Box::pin(import(&db, [block(&synthetic_at(3, JANUARY))])).await;
+    let damage =
+        "ALTER TABLE events UPDATE sig = toFixedString('', 64) WHERE 1 SETTINGS mutations_sync = 2";
+    db.clickhouse().query(damage).execute().await.unwrap();
     let mut m = working(&db, no_target()).await;
     let (_, after) = until_idle(&mut m, NOW).await;
     let fires = async || {

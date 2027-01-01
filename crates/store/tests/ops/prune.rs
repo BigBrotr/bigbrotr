@@ -27,9 +27,7 @@ use bigbrotr_store::ops::prune::{
 };
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{
-    Block, BlockAck, Checkpoint, Epoch, ImportWriter, PresenceChange, Writer,
-};
+use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportWriter, PresenceChange, Writer};
 use bigbrotr_store::{Error, Store};
 
 mod counts;
@@ -1876,19 +1874,14 @@ const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
 /// The writer of `run` through `store`, as `bigbrotr import` starts it: the id is taken from the sequence `import_id`,
 /// and the job row names the source `jsonl:<run>`.
 pub(crate) async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
-    import_of(db, store, run, "jsonl").await
-}
-
-/// `import` of a source `<form>:<run>`.
-async fn import_of(db: &TempDb, store: &Store, run: NonZeroU16, form: &str) -> ImportWriter {
     let given = format!("SELECT setval('import_id', greatest(last_value, {run})) FROM import_id");
     db.postgres().batch_execute(&given).await.unwrap();
-    let source = serde_json::json!({ "name": format!("{form}:{run}"), "sha256": "ab" });
+    let source = serde_json::json!({ "name": format!("jsonl:{run}") });
     let first = Checkpoint::from_iter([("source".to_owned(), source)]);
     store.import(run, &first).await.unwrap()
 }
 
-/// A block with the bodies alone, as an export folder writes them before the first copy.
+/// A block with the bodies alone, as a cut one leaves them.
 fn bodies_alone(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
@@ -2057,8 +2050,8 @@ async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
 /// The `imports` row of `run`, of the source `jsonl:<run>`, started on 2026-12-12.
 async fn imports_row(db: &TempDb, run: NonZeroU16) {
     let row = format!(
-        "INSERT INTO imports SELECT {run}, 1, 'jsonl:{run}', 'jsonl', 0, '', toDateTime64('2026-12-12 10:00:00', 3, 'UTC'), \
-         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0, []"
+        "INSERT INTO imports SELECT {run}, 1, 'jsonl:{run}', 0, toDateTime64('2026-12-12 10:00:00', 3, 'UTC'), \
+         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, []"
     );
     db.clickhouse().query(&row).execute().await.unwrap();
 }
@@ -2456,105 +2449,6 @@ async fn import_cut_in_a_block() {
         }
         doctor_clean(&db).await;
     }
-}
-
-// Property (race): `prune --import 1` beside import 2, an export folder that brought the same four events and two of its
-// own and has no copy yet. While a process writes import 2 the prune is refused. Once it is stopped, the plan says
-// that import 2 reads its source again, and the four events go. Import 2 starts at its first checkpoint, also when the
-// prune stopped after step 1 and import 2 went on before the next start finished it: that process ends at its next turn,
-// and the next one stores the four events again. A file of events that did not end keeps its checkpoint. Source of truth:
-// docs/spec/data.md#prune-import, the rows of the same record by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn import_sets_a_stopped_folder_back() {
-    let (db, _, relays) = setup().await;
-    let all = synthetic_at(6, month("2024-12").start_s() + 70_000);
-    imported(&db, ONE, import_block(&all[..4], relays[0])).await;
-    let file = another_store(&db).await;
-    let mut writer = import(&db, &file, RUN).await;
-    let seen = import_block(&all[..1], relays[0]);
-    let ack = writer.block(seen, |_| Checkpoint::new()).await.unwrap();
-    assert_eq!((ack.new, ack.known), (0, 1));
-    stopped(&db, RUN, writer, file).await;
-    let folder = async || {
-        let importing = another_store(&db).await;
-        let writer = import_of(&db, &importing, TWO, "export").await;
-        (writer, importing)
-    };
-    let done = |_: &BlockAck| Checkpoint::from_iter([("done".to_owned(), 1.into())]);
-
-    let (mut writer, importing) = folder().await;
-    let ack = writer
-        .block(bodies_alone(&all, relays[1]), done)
-        .await
-        .unwrap();
-    assert_eq!((ack.new, ack.known), (2, 4));
-    let stored = checksums(&db).await;
-    for dry_run in [true, false] {
-        let e = prune::apply(db.store(), Action::Import(ONE), Some("1"), dry_run)
-            .await
-            .unwrap_err();
-        assert_eq!(e.exit_code(), 1, "{e}");
-        assert!(e.to_string().contains("import 2 runs now"), "{e}");
-    }
-    assert_eq!(checksums(&db).await, stored);
-    assert!(log(&db).await.is_empty());
-    stopped(&db, TWO, writer, importing).await;
-
-    let plan = prune::apply(db.store(), Action::Import(ONE), None, true)
-        .await
-        .unwrap();
-    assert_eq!(
-        (plan.events, plan.import.unwrap().start_over),
-        (Some(3), vec![2])
-    );
-    let running = ["import:1 done", "import:2 running", "import:7 running"];
-    assert_eq!(import_jobs(&db).await, running);
-
-    prune::apply_with(db.store(), Action::Import(ONE), Hooks::killed(1))
-        .await
-        .unwrap();
-    assert_eq!(
-        import_jobs(&db).await,
-        ["import:2 failed", "import:7 running"]
-    );
-    let (mut writer, importing) = folder().await;
-    assert!(!writer.checkpoint().contains_key("done"));
-    let ack = writer
-        .block(bodies_alone(&all, relays[1]), done)
-        .await
-        .unwrap();
-    assert_eq!((ack.new, ack.known), (0, 6));
-    let paused = async {
-        within("the prune holds prune_pause", async {
-            while !prune::pause_held(db.store()).await.unwrap() {}
-        })
-        .await;
-        writer.turn().await.map(drop)
-    };
-    let (finished, turn) = tokio::join!(prune::finish_running(db.store()), paused);
-    assert_eq!(finished.unwrap(), [1]);
-    let e = turn.unwrap_err().to_string();
-    assert!(e.contains("reads its source again from the start"), "{e}");
-    assert_eq!(
-        ids_in(&db, "events", "1")
-            .await
-            .intersection(&ids(&all))
-            .count(),
-        3
-    );
-    stopped(&db, TWO, writer, importing).await;
-
-    let (mut writer, _importing) = folder().await;
-    assert!(!writer.checkpoint().contains_key("done"));
-    let block = import_block(&all, relays[1]);
-    let ack = writer.block(block, done).await.unwrap();
-    assert_eq!((ack.new, ack.known), (3, 3));
-    writer.finish().await.unwrap();
-    assert_eq!(
-        import_jobs(&db).await,
-        ["import:2 done", "import:7 running"]
-    );
-    doctor_clean(&db).await;
 }
 
 // Property (restricted): `doctor` finds a lost copy of collect after a `prune --import` as before it: with the copies of an

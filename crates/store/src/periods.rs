@@ -152,7 +152,7 @@ impl Periods {
         toUInt64(toUnixTimestamp64Milli(at)) FROM bigbrotr.prune_log FINAL WHERE what IN ('import', 'level')";
 
     /// The periods of `rows`, those of `SQL`, before the raises (`undecided`, `raised`). The kinds at `meta` of an import
-    /// are in its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are
+    /// are in its `imports` row; those that the imports removed by a prune left are
     /// in the last `prune_log` row that names them, and a prune to `meta` names its kinds. The prune of the marked events
     /// is none of them: it took the tags of events that their authors deleted or let expire, and the counts are those of
     /// the others.

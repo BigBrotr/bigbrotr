@@ -31,6 +31,8 @@ impl Key {
     /// "bbepochn": a take of an epoch number holds it to the end of its transaction (docs/spec/flow.md#epoch-number). No
     /// hash, as a job lock has: a job of the same hash would stop the chain of collect while it runs.
     pub(crate) const EPOCH_NUMBER: Key = Key::new("epoch_number", "x'626265706f63686e'::bigint");
+    /// Who looks up the import of a name, or gives a new one its number.
+    pub(crate) const IMPORT_NAME: Key = Key::new("import_name", "hashtext('import_name')::bigint");
     /// One compaction at a time.
     pub(crate) const COMPACT: Key = Key::new("compact", "hashtext('compact')::bigint");
     /// One discovery pass at a time, of the census or of `relay discover` (`discover::Queue`).

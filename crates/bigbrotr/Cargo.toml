@@ -38,6 +38,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# An import reads packed files.
+zstd.workspace = true
 
 [dev-dependencies]
 # Test builds only: the time that a test tells to the roles.
@@ -51,8 +53,6 @@ tokio-tungstenite = { workspace = true, features = ["handshake"] }
 proptest.workspace = true
 # test-util: the retry of the engine hosts runs on a paused tokio clock (docs/spec/code.md#tests: no sleep).
 tokio = { workspace = true, features = ["test-util"] }
-# The PostgreSQL copies of a backup, unpacked by the test that no URL of an alert target is in them.
-zstd.workspace = true
 
 [lints]
 workspace = true

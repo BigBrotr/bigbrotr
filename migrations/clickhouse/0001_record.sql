@@ -391,15 +391,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The import_id of its copies: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
   job       UInt64 COMMENT 'The PostgreSQL job id (job name import:<id>).' CODEC(LZ4),
-  source    String COMMENT 'What was imported, such as jsonl:v0l-2026-03 or export:<name>.' CODEC(LZ4),
-  format    Enum8('jsonl' = 1, 'export' = 2) COMMENT 'Format of the source.' CODEC(LZ4),
-  relay_url_id UInt32 COMMENT 'relay_urls.id of the pseudo relay of the source; 0 when every row names a real URL.' CODEC(LZ4),
-  alias_map String COMMENT 'Name of the alias decisions the import brought, such as export:<name>:canon-14; empty: none.' CODEC(LZ4),
+  source    String COMMENT 'The name of the import, such as jsonl:v0l-2026-03.' CODEC(LZ4),
+  relay_url_id UInt32 COMMENT 'relay_urls.id of its own relay, import:<name>.' CODEC(LZ4),
   started   DateTime64(3) COMMENT 'Start of the run.' CODEC(LZ4),
   ended     DateTime64(3) COMMENT 'End of the run; the version of the row.' CODEC(LZ4),
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
   copies    UInt64 COMMENT 'Rows of copy_changes written.' CODEC(LZ4),
-  not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
   rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
   meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
     COMMENT 'Kinds of which the run stored an event at the level meta, written before the first one; NULL in it: not known.' CODEC(LZ4)

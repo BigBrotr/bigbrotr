@@ -94,7 +94,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `stats relay-reach\|zaps` | relay reach, zap receipt amounts ([stats](#stats)) | v0.10 |
 | `rank [<pubkey>] [--min-rank N]` · `rank --from <key>` | the newest converged ranking run and its keys; the ranking from one key ([rank](#rank)) | v0.10 |
 | **Data in and out** | | |
-| `import <path> [--source <name>] [--again]` | import a folder written by `export`, or a JSONL file of signed events with `--source` ([import](#import)) | v0.4 |
+| `import <path> [--name <name>] [--again]` | read files of signed events into the record: a file, a folder, or `-` ([import](#import)) | v0.4 |
 | `export --out <dir> [--kinds] [--since] [--until] [--month] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--graph] [--public] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
 | **Maintenance** | | |
 | `backup run [--tag T] [--take-over]` · `backup list [--from URL]` · `backup verify [<id>] [--all]` | backup to `BIGBROTR_BACKUP_URL`; list the backups at a target; prove one ([backup and restore](#backup)) | v0.3 |
@@ -729,124 +729,47 @@ Agents read through the official ClickHouse MCP server with the `reader` user; t
 <a id="import"></a>
 ## import
 
-One command, `import <path>`, and the path says the form: a folder with a `MANIFEST.json` is an export folder; a file is JSONL (plain or `.zst`) and needs `--source <name>`; any other path exits 2 and names both forms. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). A rejected row goes to `rejects/<N>.jsonl`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams start only when the governor has credit, so live collection never slows down, and each block is on disk before it counts.
+`import <path>` reads signed events, one JSON object on a line as relays send them, into the record. The path is a file (`.jsonl`, plain or packed with Zstandard), a folder of such files, or `-` for standard input. Each event passes the admission of collection: its id is computed again, its signature is verified, and `[collect.kinds]` says whether and how it is kept. An event that the record has already counts once.
 
-| Path | Source | Sightings | From |
-|---|---|---|---|
-| a folder with `MANIFEST.json` | a folder written by `export` on another installation, Parquet or JSON lines, private or `--public` | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
-| a file, with `--source <name>` (1 to 64 lower-case letters, digits, `.`, `_` and `-`, a letter or a digit first) | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
+An import is a source of its own, and says so: each event gets a copy on the relay `import:<name>`, and every copy that it writes carries its number N ([data.md#import](data.md#import)). `prune --import N` takes one import out again ([prune](#prune)).
 
 ```
-/srv/bigbrotr $ ./bigbrotr import ./export-staging
-source    export folder · 27.0 GB · MANIFEST.json ✓
-          from observatory
-          written by bigbrotr 0.4.0 (3f9c2ab)
-          signed ✓ by the key
-          npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
-          events 41,220,318 · sightings 402,881,940 · relay URLs 2,310
-import    number 1 · every row gets src = 1 · shown as imported, never
-          as local
-relays    2,310 URLs through the URL rules:
-          2,071 new here, 239 known here
-          2 conflicts: the registry here wins, the report lists them
-checks    every full event: id computed again, signature verified
-          failures go to rejects/
-          lean and meta rows: imported as the source states them,
-          counted as not verifiable
-stays     in the folder: 5,120,004 sessions, 1,204,331 transitions,
-          41,876 rows of retention, 903,220 samples, 10,442,871 checks,
-          the statistics; to read them there: duckdb -init views.sql
-pace      starts only when governor credit is high;
-          live collection is never slowed
-disk      needs about 30.5 GB in ClickHouse · free 2.3 TB
-          (estimate: record 25.7 GB, indexes and statistics 4.8 GB)
-stop      safe: the same command goes on and writes only missing rows
-relays    2,310 rows
-events    17,312,534 / 41,220,318 · 42 %
-events    41,220,318 rows
-sightings 402,881,940 rows
-no relay  20,108,441 / 41,220,318 · 48 %
-no relay  41,220,318 events looked at
-counts    the sightings of this import
-```
-
-```
-/srv/bigbrotr $ ./bigbrotr import ./export-staging   # again, after it finished
-✓ nothing to do: this folder (manifest sha256 7d1e…09c2) is import 1,
-  finished 2027-05-13 in 2 h 51 min.
-  events 41,220,318 = manifest ✓
-  sightings 402,881,940 = manifest ✓
-  rejected 0 · not verifiable 1,904,227
-  --again reads it all and writes only missing rows
-  (a replay repeats work, never a row)
-  to undo it: bigbrotr prune --import 1
-```
-
-```
-/srv/bigbrotr $ ./bigbrotr import ./archive-2024.jsonl.zst --source archive-2024
-source    archive-2024.jsonl.zst · 2.1 GB compressed
-          one NIP-01 event per line
-import    number 2 · sightings go to import:archive-2024
-          (network import), method import, src = 2
-checks    every event: id computed again, signature verified
-          failures go to rejects/
-levels    [collect.kinds] here keeps no content of kinds 4, 13, 1059; no
-          event of kinds 30078
-pace      starts only when governor credit is high;
-          live collection is never slowed
-disk      needs about 2.7 GB in ClickHouse · free 2.3 TB
-          (estimate: record 2.1 GB, indexes and statistics 674.9 MB)
-stop      safe: the same command goes on and writes only missing rows
-events    9,882,410 lines
-counts    the sightings of this import
-! jsonl:archive-2024 is import 2 · 14 min 2 s
-  not ok    wrong rows were left out
-  new       3,103,208 stored
-            full 2,211,090 · lean 640,118 · meta 252,000
-  known     6,776,751 already in the record
-  skipped   1,018 of a skip kind or pruned by name: counted, not stored
-  invalid   1,433
-            id mismatch 1,201
-            bad signature 232
-            → rejects/2.jsonl
-  sightings 9,879,959 with src = 2
-  levels    1,931,204 events came with a content that [collect.kinds]
-            here does not keep
-  report    imports/2.json
-  to undo it: bigbrotr prune --import 2
+/srv/bigbrotr $ ./bigbrotr import archive-2024.jsonl.zst
+import 2: archive-2024, 1 file, 2.1 GB
+each event is checked, its id and its signature; Ctrl-C stops, the same command goes on
+ 31.2 %  3,083,312 events, 968,190 new, 21,400 a second, 5 min left
+ 64.0 %  6,324,742 events, 1,986,053 new, 21,800 a second, 2 min left
+import 2 is complete: archive-2024, 1 file
+new        3,103,208 events
+there      6,776,751 events before
+not kept   1,018: [collect.kinds] leaves them out, or a person removed them
+refused    1,201: the id is not that of the event: something was changed, or its text is missing
+           232: the signature is wrong
+           the lines are in rejects/2.jsonl
+undo       bigbrotr prune --import 2
 $ echo $?
 3
 ```
 
-Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410); an event over `max_event_size` has a counter of its own, `too large`, whose line stands only when there is one. A command that cannot finish does not start: the disk check runs before the first row.
+**The relays of a line.** A line can have one more key, `relays`: where its maker saw the event, and when it saw it there first and last.
 
-**A stop and a repeat.** Ctrl-C ends the command after the block that it writes at that moment, and a second Ctrl-C ends it at once. A block ends only when the disk has its rows ([flow.md#one-sync](flow.md#one-sync)): from 10 s of that wait on, a line says every 10 s `waits     for the disk of ClickHouse since <time>`. A stop, or an error on the way, leaves the blocks that were written whole. The same command goes on after the last of them, under the same number, and adds its counts to those of the first part; one with `--again` too, which starts at the first row only when the run before it has ended. An import of a folder that stopped before a `prune --import` of another run starts at the first row too, under the same number, with new counts ([data.md#prune-import](data.md#prune-import)). A source is known by the SHA-256 of its manifest, or by that of the file with its `--source`: when the run of that source has ended, the same command reads nothing and prints `nothing to do`, with the exit code of the run. A run whose counts another version of BigBrotr wrote, in a form that this one does not read, is refused with its number, exit 2. When that run has ended there is nothing to do, and the text says so and names its report; when it stopped in the middle, `prune --import` takes out what it wrote, and the import then starts from the beginning. A line of progress comes at the end of each phase, and each 10 s within one; after the rows of a folder the phase `no relay` looks at each of its events for a sighting, and gives one that has none to the relay of the import ([data.md#import-pseudo-relay](data.md#import-pseudo-relay)), and `counts`, the last phase of every import, is one statement with no progress; the relays that are new here enter in groups of 500, each whole or not there. A source over 1 GB has a line `reads` before the plan: the sums and the footers are read once first. `--again` after the end keeps the report and the rejected rows of the run before it: the second reading writes `imports/<N>.2.json` and `rejects/<N>.2.jsonl`, the third `.3`.
-
-**Rejected rows.** A line of `rejects/<N>.jsonl` is a JSON object: `row`, the number of the row or of the line, from 1; `reason`, a word of [collect.md#verification](collect.md#verification), or for a sighting that is wrong in itself one of [data.md#own-folder](data.md#own-folder); `raw`, the row of an event as it was read; and `file` for a folder. A line of a file is at most `max_event_size` + 1 KiB, as a message of a relay ([config.md#event-size](config.md#event-size)): of a longer one, and of one that is no UTF-8, the file has no `raw`. It is the one place that holds a byte of a rejected event: no message, no report and no log line repeats one. The file ends with the line that reaches 1 GB (10^9 bytes), so no source can fill the disk of the engines with it: the rows after that are counted and not written, `rejects_full` of the report is `true`, and the screen says that the file is full. A file of a folder with more rows than its `MANIFEST.json` names ends the import with exit 1 before a row beyond that number goes there. A run with a rejected row or a wrong sighting exits 3, and so does one in which no row of a table came in; its last lines start with `!` and say which of the two it is (`not ok`). An event over `max_event_size` is in the file too, and is no fault of the source: alone it leaves `✓` and exit 0, as a kind at `skip` does, and as an event that a `prune` by author or by id removed ([data.md#stays-removed](data.md#stays-removed)).
-
-**A folder from a stranger** is checked whole before a number is taken: each file of its manifest is in the folder, at a path that `export` can write, once, is no link, and has its bytes and its SHA-256; the rows of a table are the sum of its files; each Parquet file has the columns that an import reads, with values of their kind, and the rows that the manifest names, and each of its pages unpacks to the size that it names, for one that does not can hold a core of ClickHouse for good ([data.md#parquet-pages](data.md#parquet-pages)); and a `MANIFEST.sig` is the signature of the manifest by its `source.npub`. Else exit 2 with the file and what is wrong with it, and nothing is written. The plan says from whom the folder is and whether it is signed. What a folder of your own needs, and the reasons of a row that is left out: [data.md#own-folder](data.md#own-folder); the guide page [Bring your own data](../guide/bring-your-own-data.md) makes one.
-
-**Which path.** In the `cli` service `import` and `export --out` check the place of the path before they read or write anything. They follow its links and take the nearest folder of it that exists. When that folder is on a file system of the container itself (the device of `/`, `/tmp`, `/dev` or `/dev/shm`), the command exits 2: the container ends with the command, and its files go with it. So `/tmp/may`, a disk that is not mounted, and a link of the install folder whose target is outside are refused; `./exports/new` is not. A path inside the install folder with nothing at it is `not found`, exit 2. On every machine a word of the command that is no UTF-8 is exit 2: the steps that the command prints could not name it. The service is known by its working folder `/run/bigbrotr`: outside it (the static binary, a CI runner) no path is refused for its place.
-
-```
-/srv/bigbrotr $ ./bigbrotr import /mnt/big/archive
-error: /mnt/big/archive is not on a disk that this command sees
-this command runs in a container that sees only the install folder
-put the folder there, or open its disk: in compose.override.yaml
-  services: {cli: {volumes: ["/mnt/big:/mnt/big"]}}
-then:
-ways forward:
-    bigbrotr config env
-    bigbrotr import /mnt/big/archive
-$ echo $?
-2
+```json
+{"id":"5c83…","pubkey":"a1b2…","created_at":1794787200,"kind":1,"tags":[],"content":"hello","sig":"9f02…","relays":[{"url":"wss://one.example.com","first_seen_ms":1794787202250,"last_seen_ms":1796000000000},"wss://two.example.com"]}
 ```
 
-The volume is the folder that holds the path, after its links. `config env` stands in the steps because it adds the file to `COMPOSE_FILE` ([deploy.md#compose-override](deploy.md#compose-override)); a file that is there already needs only its new line. For a path in `/tmp`, `/dev` or directly in `/` the text gives the first way only (`put the folder there`).
+Such a copy is kept as the word of the import, with its number, and never as what this installation saw. `last_seen_ms` can be absent. A relay that is a text alone was seen when the import says it. Left out, and counted, are a URL that the URL rules refuse, one whose secret path another installation hid (`/…`), a last time before the first, and a time to come. A relay that is new here enters as `dormant`.
 
-A file whose first line is no JSON object exits 2 with the text that names both forms, with no import number and no file in `rejects/`; an empty file reads 0 events and exits 0. An import writes `events`, `sightings` and the registry rows of addresses new here. The other tables of an export folder (sessions, checks, documents, transitions, retention, samples, the statistics) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)), and `follows`, `follow_span`, `rank` and `rank_runs` are computed here again. The line `stays` of the plan and of the result names each of these tables that has a row, with its rows: the facts with the command that reads them there, the four with the words `computed here again`. The key `not_read` has the same. The line `levels` of the plan says what `[collect.kinds]` and `content_max` here do not keep, before anything is written; that of the result, how many events came with a content that is not kept.
+**The name.** One name is one import. It comes from the file or the folder (`Nostr 2024.jsonl.zst` is `nostr-2024`), or from `--name`: 1 to 64 lower-case letters, digits, `.`, `_` and `-`, a letter or a digit first. Files that come later under the same name join the first ones, under the same number. Standard input needs a `--name`.
 
-**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `name` (`export:<name>` or `jsonl:<name>`), `source` (what the manifest states of its maker, `null` for a file) and `signed`, `report` (the file of this document), `events` (`read`, `new`, `known`, `skipped`, `too_large`, `rejected` with `rejected_by`, `not_verifiable`, `without_content`), `not_read` (what a folder holds and no import takes: `rows` by table, `statistics`, `views`; `null` for a file), `sightings` (`read`; `written`, those of the source that the record holds with `src = N`: one that the source has twice counts once; `left_out`, and `left_out_by` its count by reason ([data.md#own-folder](data.md#own-folder)); `replaced`, those of a URL whose secret path `export --public` replaced by `/…`; `placeholder`, those that the import gave to the events of a folder that had none of this run or of collect, also in an earlier run of N; the sum of `written` and `placeholder` is exact, but each repeat of a sighting on `import:unnamed` in the folder itself, as from two imports into its installation, moves one from `placeholder` to `written`), `relays` (`new`, `known`, `refused`, and `replaced`, the relays whose URL has such a `/…`, two secret paths of one host as two), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names). `stop` is the line `stop` of the plan ([#output](#output)), `rejects` the file of the rejected rows, `null` with none, and `rejects_full` whether it holds only the first of them.
+**A stop and a repeat.** Ctrl-C ends the command after the block that it writes, a second Ctrl-C at once. The same command goes on after the last block that was acknowledged, also after a kill; standard input is read from where it stands. A file that was read to its end is not read again: it is known by its name, its length, and its first and last 64 KiB. `--again` reads all of it once more and writes what is missing. A block is at most 250,000 lines or 64 MiB, and three of them are in memory, whatever the size of the file.
+
+**Beside collection.** An import waits while live collection needs the machine ([flow.md#governor](flow.md#governor)), and for a prune that runs. It does not start when the disk has no room for it above `disk_free_min`; the need is an estimate from the size of the files. From 10 s of waiting for the disk of ClickHouse on, a line says so.
+
+**Refused lines** go to `rejects/<N>.jsonl` in the install folder, each as an object: `file`, `line` (from 1), `reason` (a word of [collect.md#verification](collect.md#verification)) and `raw`, the line as it was read. It is the one place outside the record that holds a byte of an event: no message and no log line repeats one. It ends at 1 GB; the lines after that are counted and not written. A line has at most `max_event_size` + 1 MiB. The command exits 3 when a line was wrong. An event over `max_event_size` is counted and is in the file too, and is no fault of the source: alone it leaves exit 0.
+
+**Which path.** The `cli` service sees the install folder and the folders that the operator gives it. For a path outside them the command exits 2 and says what to do: put the file there, give the folder to the service in `compose.override.yaml`, or send the file by standard input: `./bigbrotr import - --name archive < /mnt/big/archive.jsonl`.
+
+`--json` prints the document `bigbrotr.import/1`: `import_id` (N), `name`, `ok`, `files` and `files_read` (those that this command read), `lines`, `new`, `known`, `not_kept`, `refused` (by reason), `on_relays` (the copies that the lines name), `no_relay` (the relays left out), `copies` (the rows written) and `rejects` (the file, `null` with no refused line). The counts are of the whole import, from its first file on.
 
 <a id="export"></a>
 ## export

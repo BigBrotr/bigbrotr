@@ -90,49 +90,30 @@ pub async fn take(c: &Client, writer: BodyWriter, seal_ms: i64) -> Result<u64, E
     number(&row)
 }
 
-/// `take` of a block of the import `run` that writes the bodies of `keys`, with these keys in `open_body` in the same
-/// transaction: with this commit they are on the disk, and no body has been sent yet. Once the writer has stopped they alone
-/// name each body of the block (`doubt::Blocks`). They go with the number.
+/// Puts the keys of the bodies that the open block `epoch` of an import writes into `open_body`, in place of those that
+/// are there: with this commit they are on the disk, and no body has been sent yet. Once the writer has stopped they alone
+/// name each body of the block. They go with the number.
 ///
-/// They are sent before the lock `epoch_number` is taken, under a place that no epoch has: a block can have a million,
-/// and the takes of every other writer wait for the lock.
-///
-/// After an error the caller ends, and its transaction with the session.
-pub async fn take_block(
-    c: &mut Client,
-    run: NonZeroU16,
-    seal_ms: i64,
-    keys: &[EventKey],
-) -> Result<u64, Error> {
-    let tx = c.transaction().await.map_err(pg_error(AT))?;
-    let place = "SELECT -pg_current_xact_id()::text::bigint";
-    let place: i64 = get(
-        &tx.query_one(place, &[]).await.map_err(pg_error(AT))?,
-        0,
-        AT,
-    )?;
+/// They come after the number and not with it: the block asks what is known, and what was removed, only under its number.
+pub async fn hold(c: &mut Client, epoch: u64, keys: &[EventKey]) -> Result<(), Error> {
+    let at = "store the keys of an open block";
+    let number = i64::try_from(epoch).unwrap_or(i64::MAX);
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    tx.execute("DELETE FROM open_body WHERE epoch = $1", &[&number])
+        .await
+        .map_err(pg_error(at))?;
     for (part, keys) in (0i32..).zip(keys.chunks(KEYS)) {
         let sql = "INSERT INTO open_body (epoch, part, keys) VALUES ($1, $2, $3)";
-        tx.execute(sql, &[&place, &part, &fallback::packed(keys)])
+        tx.execute(sql, &[&number, &part, &fallback::packed(keys)])
             .await
-            .map_err(pg_error(AT))?;
+            .map_err(pg_error(at))?;
     }
-    let lock = format!("SELECT pg_advisory_xact_lock({})", Key::EPOCH_NUMBER.sql());
-    tx.execute(&lock, &[]).await.map_err(pg_error(AT))?;
     let bodies = i32::try_from(keys.len()).unwrap_or(i32::MAX);
-    let sql = format!(
-        "INSERT INTO open_epoch (epoch, writer, bodies) SELECT {NUMBER}, $2, $3 RETURNING epoch"
-    );
-    let writer = BodyWriter::Import(run).to_string();
-    let row = tx.query_one(&sql, &[&seal_ms, &writer, &bodies]).await;
-    let row = row.map_err(pg_error(AT))?;
-    let number = number(&row)?;
-    let sql = "UPDATE open_body SET epoch = $2 WHERE epoch = $1";
-    tx.execute(sql, &[&place, &get::<i64>(&row, 0, AT)?])
+    let sql = "UPDATE open_epoch SET bodies = $2 WHERE epoch = $1";
+    tx.execute(sql, &[&number, &bodies])
         .await
-        .map_err(pg_error(AT))?;
-    tx.commit().await.map_err(pg_error(AT))?;
-    Ok(number)
+        .map_err(pg_error(at))?;
+    tx.commit().await.map_err(pg_error(at))
 }
 
 /// An open block of an import.

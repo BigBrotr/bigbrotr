@@ -48,6 +48,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "bigbrotr-pages",
             "bigbrotr-store",
             "bigbrotr-query",
+            "bigbrotr-pages",
             "bigbrotr-census",
             "bigbrotr-serve",
             "bigbrotr-jobs",

@@ -42,7 +42,7 @@ use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub(crate) use copies::{CopyDoor, RemovalDoor};
-pub use import::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
+pub use import::{Block, BlockAck, Brought, Checkpoint, Earlier, ImportWriter, Turn};
 pub(crate) use lane::Bodies;
 pub use lane::{Lane, Lanes, Most};
 pub(crate) use level::{Lowering, REQUESTS, Rewrite};

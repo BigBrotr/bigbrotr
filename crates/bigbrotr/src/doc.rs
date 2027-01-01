@@ -174,6 +174,11 @@ pub(crate) fn documents() -> Vec<Document> {
         },
         bigbrotr_query::config::DOCUMENT,
         Document {
+            name: "import",
+            major: 1,
+            schema: schema_of::<crate::import::ImportDoc>,
+        },
+        Document {
             name: "status.backup",
             major: 1,
             schema: schema_of::<crate::status::backup::BackupDoc>,

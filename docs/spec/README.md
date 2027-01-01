@@ -389,13 +389,12 @@ A name of this section is the name that a surface takes. Where a built document,
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
 | manifest | the last file of an export folder; it says what the folder is | `MANIFEST.json`, `bigbrotr.export/1` | — | `export` | X C | "index", "metadata" |
-| source | where data came from: the installation that made a cut or a folder; the name of an import; how a URL entered the registry | `cut.source`, `source {name, npub, …}`; `imports[].source`; `discovered.source` | "imported from <source> on <day>"; "declared by <source>" | `import <path> --source <name>` | A X C W | `src`; "origin" (a CORS word); "the only relay that gave an event" |
+| source | where data came from: the installation that made a cut or a folder; the name of an import; how a URL entered the registry | `cut.source`, `source {name, npub, …}`; `imports[].source`; `discovered.source` | "imported from <source> on <day>"; "declared by <source>" | `import <path> --name <name>` | A X C W | `src`; "origin" (a CORS word); "the only relay that gave an event" |
 | public export | a folder that may leave the machine: the path of each secret relay is replaced, and every event is as it is stored, with its marks | `"access_mode": "public"`, `left_out` | — | `export --public` | X C | "anonymized", "sanitized" (they promise more) |
 | delta | an export of the rows that entered after the cut of another manifest | `cut.after`, `cut.base_sha256` | "next time: bigbrotr export --after …" | `export --after <manifest>` | X C | "incremental backup", "diff" |
 | data dictionary | the list of every table and column with its meaning | `SCHEMA.md`; `tables.<t>.columns`; `bb.help` | — | `schema docs` | X S D | "codebook" |
 | licence | one optional SPDX word for the observations of this installation; events belong to their authors | `licence`; `[identity] licence` | "no licence stated" | — | X F | "terms", "copyright" |
-| not verifiable | an imported row at `lean` or `meta`, or one that a public export wrote without content: its id cannot be computed again | `events.not_verifiable` of `bigbrotr.import/1` | "not verifiable" | the result line of `import` | A C | "unverified" (a claim of a publisher has that word), "invalid" |
-| placeholder relay | `import:<name>`, the relay of the sightings of a JSONL import; network `import`; never connected | `network` `import` | "imported" | — | A S C | "pseudo relay", "virtual relay" |
+| placeholder relay | `import:<name>`, the relay on which each event of an import has a copy; network `import`; never connected | `network` `import` | "imported" | — | A S C | "pseudo relay", "virtual relay" |
 
 **Words that only a page prints**
 

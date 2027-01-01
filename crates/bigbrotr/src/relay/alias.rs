@@ -1,6 +1,6 @@
 //! `relay alias` (docs/spec/cli.md#relay): the user makes an address an alias of a relay, or a relay of its own again.
 //! It writes the registry alone; the next day pass writes the version of the relay map that holds the decision
-//! (docs/spec/data.md#canonical, trigger 4).
+//! (docs/spec/data.md#canonical, trigger 3).
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::shell_word;

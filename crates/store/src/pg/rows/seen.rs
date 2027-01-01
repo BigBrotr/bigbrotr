@@ -218,9 +218,7 @@ pub(crate) async fn counted(c: &impl GenericClient) -> Result<Option<i64>, Error
     let row = c
         .query_one(
             "SELECT (SELECT sum(events) FROM seen)::bigint, \
-               (SELECT sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
-                         + coalesce((checkpoint ->> 'new_before')::bigint, 0)) \
-                FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms')::bigint, \
+               (SELECT sum((checkpoint ->> 'new')::bigint) FROM job WHERE name ~ '^import:[0-9]+$')::bigint, \
                (SELECT sum((args ->> 'events')::bigint) FROM job WHERE name = $1)::bigint",
             &[&job::RECOUNT],
         )

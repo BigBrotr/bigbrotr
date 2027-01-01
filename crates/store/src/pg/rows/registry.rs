@@ -224,59 +224,58 @@ pub async fn insert_relay(
     row.map(|r| get(&r, 0, at_step)).transpose()
 }
 
-/// A relay that an import brings.
-#[derive(Clone, Debug)]
-pub struct Brought<'u> {
-    pub url: &'u RelayUrl,
-    pub state: RelayState,
-    /// The relay that it is an alias of, with the state `alias` alone.
-    pub alias_of: Option<i32>,
-}
-
-/// Inserts the `relay` row of each URL of `new` that has none, with health `unknown`, its `host` row and the first row
-/// of its `relay_state_log`, whose reason is `source`; the `candidate` row of the URL goes, and the relay keeps when it
-/// was mentioned last. The caller holds the URL locks.
-pub async fn insert_brought(
-    c: &impl GenericClient,
-    new: &[Brought<'_>],
+/// The ids of the relays of `urls`, in their order. One that has no row enters the registry `dormant` at `at`, with its
+/// `host` row and the first row of its `relay_state_log`, whose reason is `source`; its `candidate` row goes, and the
+/// relay keeps when it was mentioned last. The URLs are locked (docs/spec/census.md#registry-writes), so no other writer
+/// makes a second row of one.
+pub(crate) async fn bring(
+    pg: &mut tokio_postgres::Client,
+    urls: &[RelayUrl],
     at: SystemTime,
     source: &str,
-) -> Result<(), Error> {
-    let urls: Vec<&str> = new.iter().map(|r| r.url.as_str()).collect();
-    let hosts: Vec<&str> = new.iter().map(|r| r.url.host()).collect();
-    let networks: Vec<&str> = new.iter().map(|r| r.url.network().as_str()).collect();
-    let states: Vec<&str> = new.iter().map(|r| state_word(r.state)).collect();
-    let secret: Vec<bool> = new.iter().map(|r| r.url.secret_path()).collect();
-    let alias_of: Vec<Option<i32>> = new.iter().map(|r| r.alias_of).collect();
+) -> Result<Vec<i32>, Error> {
+    let at_step = "enter the relays of an import";
+    let tx = pg.transaction().await.map_err(pg_error(at_step))?;
+    let names: Vec<&str> = urls.iter().map(RelayUrl::as_str).collect();
+    let hosts: Vec<&str> = urls.iter().map(RelayUrl::host).collect();
+    let networks: Vec<&str> = urls.iter().map(|url| url.network().as_str()).collect();
+    let secret: Vec<bool> = urls.iter().map(RelayUrl::secret_path).collect();
+    lock_all(&tx, &names).await?;
     // A statement of its own, in the order of the names: `host` says why, and two writers of many hosts do not wait for
     // each other.
-    c.execute(
+    tx.execute(
         "INSERT INTO host (name, network) SELECT DISTINCT ON (name) name, network \
          FROM unnest($1::text[], $2::text[]) AS h (name, network) ORDER BY name ON CONFLICT (name) DO NOTHING",
         &[&hosts, &networks],
     )
     .await
-    .map_err(pg_error("insert the hosts of new relays"))?;
-    c.execute(
+    .map_err(pg_error(at_step))?;
+    tx.execute(
         "WITH brought AS ( \
-           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::boolean[], $6::integer[]) \
-             AS b (url, host, network, state, secret_path, alias_of) \
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[]) AS b (url, host, network, secret_path) \
            WHERE NOT EXISTS (SELECT 1 FROM relay_url AS r WHERE r.url = b.url)), \
          gone AS (DELETE FROM candidate AS c USING brought AS b WHERE c.url = b.url RETURNING c.url, c.last_mentioned_at), \
-         new AS (INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, alias_of, alias_method, \
-             alias_at, secret_path, discovered_at, discovered_source, last_mentioned_at) \
-           SELECT b.url, 1, h.id, b.network, b.state, 'unknown', $7::timestamptz, b.alias_of, \
-             CASE WHEN b.alias_of IS NOT NULL THEN 'import' END, CASE WHEN b.alias_of IS NOT NULL THEN $7::timestamptz END, \
-             b.secret_path, $7::timestamptz, $8::text, g.last_mentioned_at \
+         new AS (INSERT INTO relay_url (url, norm_version, host, network, state, health, state_at, secret_path, \
+             discovered_at, discovered_source, last_mentioned_at) \
+           SELECT b.url, 1, h.id, b.network, 'dormant', 'unknown', $5::timestamptz, b.secret_path, $5::timestamptz, \
+             $6::text, g.last_mentioned_at \
            FROM brought AS b JOIN host AS h ON h.name = b.host LEFT JOIN gone AS g ON g.url = b.url \
-           ORDER BY b.url ON CONFLICT (url) DO NOTHING RETURNING id, state, health, alias_of) \
-         INSERT INTO relay_state_log (relay_url_id, at, to_state, health, alias_of, reason) \
-         SELECT id, $7::timestamptz, state, health, alias_of, $8::text FROM new",
-        &[&urls, &hosts, &networks, &states, &secret, &alias_of, &at, &source],
+           ORDER BY b.url ON CONFLICT (url) DO NOTHING RETURNING id, state, health) \
+         INSERT INTO relay_state_log (relay_url_id, at, to_state, health, reason) \
+         SELECT id, $5::timestamptz, state, health, $6::text FROM new",
+        &[&names, &hosts, &networks, &secret, &at, &source],
     )
     .await
-    .map_err(pg_error("insert the relays of an import"))?;
-    Ok(())
+    .map_err(pg_error(at_step))?;
+    let ids = tx
+        .query(
+            "SELECT r.id FROM unnest($1::text[]) WITH ORDINALITY AS u (url, n) JOIN relay_url AS r USING (url) ORDER BY n",
+            &[&names],
+        )
+        .await
+        .map_err(pg_error(at_step))?;
+    tx.commit().await.map_err(pg_error(at_step))?;
+    ids.iter().map(|row| get(row, 0, at_step)).collect()
 }
 
 /// Moves `relay` to `state` with health `unknown` and no `alias_of`, `state_at` = `at`; `recheck_at` when given, else

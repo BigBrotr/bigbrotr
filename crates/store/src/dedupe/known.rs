@@ -38,13 +38,8 @@ pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
     row.map(|r| r.get(0)).map_err(pg_error("read the imports"))
 }
 
-/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose partition, which
-/// every one is with `importing`.
-pub(crate) async fn possible(
-    ch: &Client,
-    importing: bool,
-    keys: &[Key],
-) -> Result<(Vec<Key>, Vec<Key>), Error> {
+/// Those of `keys` that have a copy.
+pub(crate) async fn with_copies(ch: &Client, keys: &[Key]) -> Result<Vec<Key>, Error> {
     let mut ids = HashSet::new();
     for batch in keys.chunks(fallback::BATCH) {
         let at: Vec<_> = batch
@@ -53,7 +48,19 @@ pub(crate) async fn possible(
             .collect();
         ids.extend(sighted(ch, &at).await?.into_iter().map(|r| r.id));
     }
-    let (known, mut left): (Vec<Key>, Vec<Key>) = keys.iter().partition(|k| ids.contains(&k.id.0));
+    Ok((keys.iter().filter(|k| ids.contains(&k.id.0)).copied()).collect())
+}
+
+/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose partition, which
+/// every one is with `importing`.
+pub(crate) async fn possible(
+    ch: &Client,
+    importing: bool,
+    keys: &[Key],
+) -> Result<(Vec<Key>, Vec<Key>), Error> {
+    let known = with_copies(ch, keys).await?;
+    let ids: HashSet<EventId> = known.iter().map(|k| k.id).collect();
+    let mut left: Vec<Key> = (keys.iter().filter(|k| !ids.contains(&k.id)).copied()).collect();
     if !importing && !left.is_empty() {
         let loose = loose(ch).await?;
         left.retain(|k| loose.contains(&partition(k.kind, k.created_at)));

@@ -13,6 +13,7 @@ mod doc;
 mod heartbeat;
 mod host;
 mod https;
+mod import;
 mod init;
 mod key;
 mod login;
@@ -287,6 +288,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Rank(args) => read::rank(&args, global, out),
         Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
+        Command::Import(args) => import::command(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
@@ -1060,12 +1062,16 @@ mod tests {
             },
         ];
         let mut failures: Vec<Failure> = store.iter().map(Failure::store).collect();
-        for name in [Name::Export, Name::Import] {
-            let e = Io::Refused {
-                reason: text(),
-                fix: text(),
-            };
-            failures.push(Failure::exit(e.problem(name), e.exit_code()));
+        let e = Io::Refused {
+            reason: text(),
+            fix: text(),
+        };
+        failures.push(Failure::exit(e.problem(Name::Export), e.exit_code()));
+        for (class, kind) in [
+            (Class::Usage, ProblemType::ImportRefused),
+            (Class::Runtime, ProblemType::ImportStopped),
+        ] {
+            failures.push(Failure::new(class, kind, text(), text(), Vec::new()));
         }
         failures.push(Failure::usage(text(), text(), Vec::new()));
         failures.push(Failure::config(text(), text(), Vec::new()));
@@ -1082,7 +1088,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 35);
+        assert_eq!(seen, 36);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

@@ -25,11 +25,6 @@ impl JobsCmd {
                 schema: schema_of::<io::export::PlanDoc>,
             },
             Document {
-                name: "import",
-                major: 1,
-                schema: schema_of::<io::import::report::Report>,
-            },
-            Document {
                 name: "refetch",
                 major: 1,
                 schema: schema_of::<io::refetch::RefetchDoc>,

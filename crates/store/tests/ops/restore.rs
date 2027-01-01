@@ -82,7 +82,7 @@ pub(crate) async fn seeded() -> TempDb {
         "INSERT INTO config_log (at, config_hash, levels) VALUES (now64(3) - 86400 * 400, '', '{}')",
         "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
          VALUES (1, now64(3), 'months', '[]', [], 'done', 3, 0, now64(3))",
-        "INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')",
+        "INSERT INTO imports (id, source) VALUES (3, 'jsonl:early')",
     ] {
         ch.query(sql).execute().await.unwrap();
     }
@@ -632,7 +632,7 @@ async fn rows_written_during_the_backup() {
             "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
             // The backup lists the partitions when it starts: the partition of `imports` is there by the import 3.
-            "INSERT INTO imports (id, source, format) VALUES (41, 'jsonl:late', 'jsonl')",
+            "INSERT INTO imports (id, source) VALUES (41, 'jsonl:late')",
         ] {
             a.clickhouse().query(sql).execute().await.unwrap();
         }
@@ -1037,14 +1037,10 @@ async fn open_numbers_of_both_lanes() {
     );
     let keys: Vec<Key> = events[10..12].iter().map(Key::of).collect();
     let import = NonZeroU16::new(3).unwrap();
-    open_epoch::take_block(
-        &mut super::doctor::pg_session(&a).await,
-        import,
-        W_MS,
-        &keys,
-    )
-    .await
-    .unwrap();
+    let mut pg = super::doctor::pg_session(&a).await;
+    let number = open_epoch::take(&pg, open_epoch::BodyWriter::Import(import), W_MS);
+    let number = number.await.unwrap();
+    open_epoch::hold(&mut pg, number, &keys).await.unwrap();
     // An epoch of bodies that never arrived, as a third writer would leave it.
     let long = Journal {
         epoch: u64::try_from(W_MS + 30_000).unwrap(),

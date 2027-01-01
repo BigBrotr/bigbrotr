@@ -55,7 +55,7 @@ CREATE TABLE open_epoch (                -- one row per epoch number that is tak
   bodies   integer NOT NULL DEFAULT 0    -- of an import: how many bodies its block writes; open_body holds their keys
 );
 CREATE TABLE open_body (                 -- the bodies of each open block of an import, by their whole keys, written before the first of them is sent: nothing else names each of them once the writer has stopped; they go with the number
-  epoch    bigint NOT NULL REFERENCES open_epoch (epoch) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  epoch    bigint NOT NULL REFERENCES open_epoch (epoch) ON DELETE CASCADE,
   part     integer NOT NULL,             -- the place of the row among those of its block, from 0
   keys     bytea STORAGE EXTERNAL NOT NULL, -- at most 10,000 keys of 74 B: kind 2, pubkey 32, created_at 8, id 32; little-endian
   PRIMARY KEY (epoch, part)

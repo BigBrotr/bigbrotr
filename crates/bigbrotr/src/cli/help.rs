@@ -298,8 +298,8 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "import",
         &[
-            ("import exports/2027-05", ""),
-            ("import events.jsonl --source old-relay", ""),
+            ("import events.jsonl.zst", ""),
+            ("import - --name old-relay", "from standard input"),
         ],
     ),
     (
