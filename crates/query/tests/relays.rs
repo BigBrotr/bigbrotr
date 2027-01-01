@@ -318,9 +318,10 @@ async fn a_relay_has_what_its_rows_say() {
     let found = &r.found;
     assert_eq!(
         (found.negentropy, found.ids_listed, found.ids_not_given),
-        (Some(1), Some(70), Some(9))
+        (Some(1), Some(70), Some(12)),
+        "3 of each of its four readings"
     );
-    assert_eq!(found.not_valid.as_ref().unwrap().whole, Some(6));
+    assert_eq!(found.not_valid.as_ref().unwrap().whole, Some(8));
     assert_eq!(found.certificate_until, Some(2_000_000_000));
     let back = r.read_back.as_ref().unwrap();
     assert!(back.is_first_event && back.live_since.is_some() && back.refused_at.is_none());
