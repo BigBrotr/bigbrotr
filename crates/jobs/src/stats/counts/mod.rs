@@ -5,7 +5,8 @@
 //! that month: what is then not zero was wrong, and is mended.
 //!
 //! The rows of a count have a number of their own, and count from the moment when `counted` names it. So a count that
-//! stops at any place leaves rows that nobody reads, and the next run starts it again under another number.
+//! stops at any place leaves rows that nobody reads, and the next run starts it again under another number. A sum of the
+//! numbers up to a day is the state of that day: each day for some months, and then the end of each month.
 //!
 //! A new result is a table in `0001_record.sql`, a file of its name in `sql/` and a line in `RESULTS`.
 
@@ -29,12 +30,13 @@ use crate::Error;
 pub const RESULTS: &[(&str, &[&str])] = &[("copies_per_event", &["events"])];
 
 const LOCK: &str = "counts";
-/// `touched` last: `forget_stopped` finds a count by its rows.
-const WORKING: [&str; 2] = ["changed", "touched"];
+const WORKING: [&str; 2] = ["touched", "changed"];
 /// What removes a month whole, or the copies of it: its numbers stay as they are, for nobody can count them again.
 const CLOSES: &[&str] = &["months", "keep", "provenance"];
 /// Every so many days a month is counted from nothing.
 const MONTH_EVERY: u16 = 7;
+/// So many days after its end, the days of a month have one number, that of its last day.
+const DAYS_KEPT: u16 = 90;
 /// The rows of `touched` that one slice takes at most: about 1 GB of memory.
 const SLICE: u64 = 2_000_000;
 const HOUR: u64 = 3_600;
@@ -45,6 +47,8 @@ pub enum Count {
     Night(u16),
     /// This month of `created_at`, a partition value, from nothing.
     Month(u32),
+    /// No new day: the numbers of the month that ends with this insert day become one.
+    Fold(u16),
 }
 
 /// What a count did.
@@ -68,6 +72,13 @@ struct Last {
     month: Option<u32>,
 }
 
+/// The numbers of a month of days, and its last day.
+#[derive(Clone, Debug, Row, Deserialize)]
+struct Old {
+    numbers: Vec<u32>,
+    day: u16,
+}
+
 /// What the next count starts from.
 #[derive(Clone, Debug, Default)]
 struct Standing {
@@ -79,14 +90,15 @@ struct Standing {
     closed: Option<u16>,
     /// The last removal; `None`: one is at work, and a read could find half of it.
     removal: Option<u64>,
+    old: Option<Old>,
     /// The months that the results hold and that can be counted again, in order.
     months: Vec<u32>,
     closed_months: Vec<u32>,
 }
 
 /// The count that is due: the next closed day, one at a time, because what was true on a day is not what is true some
-/// days later. With none, and a week after the last month, the month after that one; not while a removal waits for the
-/// next night, which would take its copies out of the month a second time.
+/// days later. With none, the old numbers that can be one; then, a week after the last month, the month after that one, but
+/// not while a removal waits for the next night, which would take its copies out of the month a second time.
 fn due_count(s: &Standing) -> Option<Count> {
     let (closed, removal) = (s.closed?, s.removal?);
     let next = match s.last {
@@ -95,6 +107,9 @@ fn due_count(s: &Standing) -> Option<Count> {
     };
     if next <= closed {
         return Some(Count::Night(next));
+    }
+    if let Some(old) = &s.old {
+        return Some(Count::Fold(old.day));
     }
     let last = s.last?;
     let since = last.month_day.unwrap_or(last.first_day);
@@ -160,6 +175,7 @@ pub async fn run(job: Job<'_>, now: SystemTime, most: u64) -> Result<Option<Done
 
 async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Standing, Error> {
     const LAST: &str = "counts_last";
+    const OLD: &str = "counts_old";
     let last: Option<Last> = read(job, sql::load(LAST)?, &[], LAST).await?.pop();
     let first = match last {
         Some(_) => None,
@@ -184,9 +200,11 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         "counts_months",
     )
     .await?;
+    let days = [("days", DAYS_KEPT.into())];
     Ok(Standing {
         last,
         first,
+        old: read(job, sql::load(OLD)?, &days, OLD).await?.pop(),
         closed: last_closed(job.store, session, now)
             .await?
             .and_then(|day| u16::try_from(day).ok()),
@@ -226,8 +244,12 @@ async fn one(
             let month = Partition::new(m).ok_or(Error::NoMonth { month: m })?;
             (last.day, 0, last.map, Some(m), month.seconds())
         }
+        Count::Fold(_) => (last.day, 0, last.map, None, 0..=0),
     };
-    let removal = standing.removal.unwrap_or(last.removal);
+    let (state, replaces, removal) = match (count, &standing.old) {
+        (Count::Fold(end), Some(old)) => (end, old.numbers.clone(), last.removal),
+        _ => (day, Vec::new(), standing.removal.unwrap_or(last.removal)),
+    };
     let params: Vec<(&str, Value)> = vec![
         ("number", number.into()),
         ("day", day.into()),
@@ -236,6 +258,8 @@ async fn one(
         ("map", map.into()),
         ("removal_before", last.removal.into()),
         ("removal", removal.into()),
+        ("state", state.into()),
+        ("replaces", replaces.into()),
         ("closed", standing.closed_months.clone().into()),
         ("month", month.into()),
         ("a", (*time.start()).into()),
@@ -249,8 +273,17 @@ async fn one(
         statement(job, session, sql::load(file)?, &params, file).await
     };
 
-    forget_stopped(job, session).await?;
-    // First of all: `forget_stopped` finds a count by these rows.
+    forget(job, session).await?;
+    if let Count::Fold(_) = count {
+        for (table, _) in RESULTS {
+            statement(job, session, &fold(table), &params, "counts_fold").await?;
+        }
+        run("counts_end", &[("wrong", 0.into())]).await?;
+        return Ok(Some(Done {
+            count,
+            wrong: Vec::new(),
+        }));
+    }
     run("counts_touched", &[]).await?;
     if month.is_some() {
         for (table, sums) in RESULTS {
@@ -299,16 +332,33 @@ async fn one(
     Ok(Some(Done { count, wrong }))
 }
 
-/// Deletes what a count that stopped left: `touched` still names it.
-async fn forget_stopped(job: Job<'_>, session: &Session) -> Result<(), Error> {
-    let sql = "SELECT number, toUInt8(number IN (SELECT number FROM counted_now)) AS counts FROM touched GROUP BY number";
-    for (number, counts) in read::<(u32, u8)>(job, sql, &[], "counts_stopped").await? {
-        let results = RESULTS.iter().filter(|_| counts == 0);
-        for (table, _) in results {
-            let delete = format!("DELETE FROM {table} WHERE number = {number}");
-            statement(job, session, &delete, &[], "counts_forget").await?;
+/// Deletes the rows that do not count: those of a count that stopped, and those that a fold replaced. A fold leaves them to
+/// the next count, for a reader that saw the numbers of before.
+async fn forget(job: Job<'_>, session: &Session) -> Result<(), Error> {
+    let numbers = async |table: &str, which: &str| -> Result<Vec<u32>, Error> {
+        let sql = format!("SELECT DISTINCT number FROM {table} {which}");
+        read(job, &sql, &[], "counts_left").await
+    };
+    for (table, _) in RESULTS {
+        let left = numbers(
+            table,
+            "WHERE number NOT IN (SELECT number FROM counted_now)",
+        )
+        .await?;
+        if !left.is_empty() {
+            let delete = format!("DELETE FROM {table} WHERE number IN {{left:Array(UInt32)}}");
+            statement(
+                job,
+                session,
+                &delete,
+                &[("left", left.into())],
+                "counts_forget",
+            )
+            .await?;
         }
-        for table in WORKING {
+    }
+    for table in WORKING {
+        for number in numbers(table, "").await? {
             empty(job, session, table, number).await?;
         }
     }
@@ -332,6 +382,14 @@ fn minus(table: &str, sums: &[&str]) -> String {
         "INSERT INTO {table} SELECT * REPLACE ({{number:UInt32}} AS number, {}) FROM {table} AS t \
          WHERE t.month = {{month:UInt32}} AND t.number IN (SELECT number FROM counted_now)",
         sums.join(", ")
+    )
+}
+
+/// The rows of the numbers that the count replaces, as its own.
+fn fold(table: &str) -> String {
+    format!(
+        "INSERT INTO {table} SELECT * REPLACE ({{number:UInt32}} AS number) FROM {table} AS t \
+         WHERE t.number IN {{replaces:Array(UInt32)}}"
     )
 }
 

@@ -382,15 +382,25 @@ fn after(day: u16, seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs((u64::from(day) + 1) * DAY + 900 + seconds)
 }
 
-async fn run(db: &TempDb, now: SystemTime) -> Option<Done> {
-    let url = db.postgres_url();
-    let job = Job {
+fn job<'a>(db: &'a TempDb, url: &'a str) -> Job<'a> {
+    Job {
         store: db.store(),
-        postgres_url: &url,
+        postgres_url: url,
         disk_free_min: DiskFreeMin::Bytes(1),
         turns: None,
-    };
-    Box::pin(counts::run(job, now, SLICE)).await.unwrap()
+    }
+}
+
+async fn run(db: &TempDb, now: SystemTime) -> Option<Done> {
+    let url = db.postgres_url();
+    Box::pin(counts::run(job(db, &url), now, SLICE))
+        .await
+        .unwrap()
+}
+
+/// Whether nothing is left to count. A run alone cannot say it: it does nothing too while the lock of a killed one stands.
+async fn rests(db: &TempDb, now: SystemTime) -> bool {
+    !counts::due(job(db, &db.postgres_url()), now).await.unwrap()
 }
 
 /// `run`, killed when it has waited `waits` times. `None`: it was killed.
@@ -433,9 +443,11 @@ async fn last(db: &TempDb) -> Option<(u32, u16, Option<u32>, u64)> {
     db.clickhouse().query(sql).fetch_optional().await.unwrap()
 }
 
-/// Lives the days of a world: on some mornings no count runs, on others one or more are killed. After each run the results
-/// are those of the whole record on the day of the last count.
-async fn live(seed: u64) {
+/// Lives the days of a world: on some mornings no count runs, on others one or more are killed, at any place. With `step`
+/// the last night before the first month, and that month, are killed after so many waits, then after two times as many, and
+/// so on until one ends. After each run the results are those of the whole record
+/// on the day of the last count.
+async fn live(seed: u64, step: Option<u64>) {
     let mut dice = Dice(seed);
     let world = World::new(&mut dice);
     let db = database().await;
@@ -446,18 +458,21 @@ async fn live(seed: u64) {
         if day + 1 < D + DAYS && (dice.one_in(4) || world.early && day == D) {
             continue;
         }
+        let mut kills = 0;
         loop {
             seconds += 1;
-            let waits = if dice.one_in(3) {
-                dice.below(400)
-            } else {
-                u64::MAX
+            kills += 1;
+            let waits = match step {
+                Some(step) if months == 0 && day >= D + 7 => step * kills,
+                Some(_) => u64::MAX,
+                None if dice.one_in(3) => dice.below(400),
+                None => u64::MAX,
             };
-            let ran = killed(&db, after(day, seconds), waits).await;
+            killed(&db, after(day, seconds), waits).await;
             if let Some((newest, counted, month, wrong)) = last(&db).await
                 && newest != number
             {
-                number = newest;
+                (number, kills) = (newest, 0);
                 want = world.results(counted, day + 1);
                 months += u32::from(month.is_some());
                 assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
@@ -473,7 +488,7 @@ async fn live(seed: u64) {
                 "seed {seed}, {:?}: is, wanted: {differs:?}",
                 last(&db).await
             );
-            if matches!(ran, Some(None)) {
+            if rests(&db, after(day, seconds)).await {
                 break;
             }
         }
@@ -492,6 +507,119 @@ async fn a_sum_of_nights_is_the_whole_record() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(4);
     for seed in 1..=seeds {
-        live(seed).await;
+        live(seed, None).await;
+    }
+}
+
+// Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_count_killed_anywhere_says_nothing() {
+    let step = std::env::var("STEP").ok().and_then(|s| s.parse().ok());
+    live(5, step.or(Some(60))).await;
+}
+
+/// What each result says of `day`, by month.
+async fn state(db: &TempDb, day: u16) -> Vec<(u32, String)> {
+    let mut found = Vec::new();
+    for (table, sums) in RESULTS {
+        let sums: Vec<String> = sums.iter().map(|sum| format!("sum({sum})")).collect();
+        let sql = format!(
+            "SELECT month, toString([{}]) AS sums FROM {table} WHERE number IN \
+             (SELECT n.1 FROM (SELECT arrayJoin(numbers) AS n FROM (SELECT numbers FROM counted ORDER BY number DESC LIMIT 1)) \
+              WHERE n.2 <= {day}) GROUP BY month ORDER BY month",
+            sums.join(", ")
+        );
+        found.extend(
+            db.clickhouse()
+                .query(&sql)
+                .fetch_all::<(u32, String)>()
+                .await
+                .unwrap(),
+        );
+    }
+    found
+}
+
+// Property: the days of a month that ended more than 90 days before the last count become one state, that of the end of the
+// month, and every later day and every other month end keeps its own, also when the count is killed anywhere; then nothing is
+// left to do. Source of truth: the states read before, and the calendar.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_days_become_the_end_of_their_month() {
+    // 2026-06-01 and the ends of June, July and August; August ended 90 days before 2026-11-29.
+    const FIRST: u16 = 20_605;
+    const ENDS: [u16; 3] = [20_634, 20_665, 20_696];
+    for (last, folds) in [(ENDS[2] + 90, 2), (ENDS[2] + 91, 3)] {
+        let db = database().await;
+        let days = last - FIRST + 1;
+        for (table, sums) in RESULTS {
+            let values = vec!["toInt64(cityHash64(number) % 9) - 3"; sums.len()].join(", ");
+            let sums = sums.join(", ");
+            let sql = format!(
+                "INSERT INTO {table} (number, month, {sums}) SELECT number + 1, 202606 + number % 3, {values} FROM numbers({days})"
+            );
+            ch(&db, &sql).await;
+        }
+        let counted = format!(
+            "INSERT INTO counted SELECT {days}, {last}, 0, 0, NULL, 0, arrayMap(n -> (n, {FIRST} + n - 1), range(1, {days} + 1)), now64(3)"
+        );
+        ch(&db, &counted).await;
+        // A day is closed in a record that has a copy.
+        let mut world = World::default();
+        world.events.push(Event {
+            id: [1; 32],
+            created_at: 0,
+            kind: 1,
+        });
+        world.rows.push(Row {
+            event: 0,
+            url: 1,
+            change: 0,
+            method: "live",
+            with_auth: false,
+            import: 0,
+            day: last,
+        });
+        arrives(&db, &world, last).await;
+        let kept: Vec<u16> = (ENDS[..folds].iter().copied())
+            .chain(ENDS[folds - 1] + 1..=last)
+            .collect();
+        let mut before = Vec::new();
+        for day in &kept {
+            before.push(state(&db, *day).await);
+        }
+
+        let (mut seconds, mut waits, mut done, mut of) = (0, 0, 0, 0);
+        loop {
+            seconds += 1;
+            let ran = killed(&db, after(last, seconds), waits).await;
+            of = (of + 1) % kept.len();
+            let day = kept[of];
+            assert_eq!(state(&db, day).await, before[of], "{day}, {waits} waits");
+            waits += 9;
+            if let Some(Some(_)) = ran {
+                (done, waits) = (done + 1, 0);
+            }
+            if rests(&db, after(last, seconds)).await {
+                break;
+            }
+        }
+        assert!(done <= folds, "{done}");
+        for (day, before) in kept.iter().zip(&before) {
+            assert_eq!(state(&db, *day).await, *before, "{day}");
+        }
+        let numbers = "SELECT arraySort(numbers.day) FROM counted ORDER BY number DESC LIMIT 1";
+        let numbers: Vec<u16> = db.clickhouse().query(numbers).fetch_one().await.unwrap();
+        assert_eq!(numbers, kept);
+
+        // The next night takes the old rows away.
+        arrives(&db, &world, last + 1).await;
+        assert!(run(&db, after(last + 1, seconds)).await.is_some());
+        for (table, _) in RESULTS {
+            let sql = format!(
+                "SELECT count() FROM {table} WHERE number NOT IN (SELECT number FROM counted_now)"
+            );
+            let left: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+            assert_eq!(left, 0, "{table}");
+        }
     }
 }

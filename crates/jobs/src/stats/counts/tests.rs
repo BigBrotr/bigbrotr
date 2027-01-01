@@ -1,4 +1,4 @@
-use super::{Count, Last, Slice, Standing, due_count, slices};
+use super::{Count, Last, Old, Slice, Standing, due_count, slices};
 
 /// Counted up to the day 100 from the day 90 on, with the removal 7, and two months that can be counted again.
 fn counted() -> Standing {
@@ -12,12 +12,13 @@ fn counted() -> Standing {
         first: None,
         closed: Some(100),
         removal: Some(7),
+        old: None,
         months: vec![0, 202_611, 202_612],
         closed_months: Vec::new(),
     }
 }
 
-// Property: the next count is the next closed day, and a month only when no day waits, a week after the last one, and with no
+// Property: the next count is the next closed day; then old numbers become one; and a month only when no day waits, a week after the last one, and with no
 // removal that the nights do not know. Source of truth: the rule written by hand, case by case.
 #[test]
 fn which_count_is_due() {
@@ -27,6 +28,12 @@ fn which_count_is_due() {
         change(&mut s, &mut last);
         s.last = Some(last);
         due_count(&s)
+    };
+    let old = || {
+        Some(Old {
+            numbers: vec![1, 2],
+            day: 60,
+        })
     };
     let after = |month_day, month| {
         with(&|_, last| (last.month_day, last.month) = (Some(month_day), Some(month)))
@@ -66,6 +73,16 @@ fn which_count_is_due() {
             "a removal is at work",
             with(&|s, _| (s.closed, s.removal) = (Some(101), None)),
             None,
+        ),
+        (
+            "old numbers",
+            with(&|s, _| s.old = old()),
+            Some(Count::Fold(60)),
+        ),
+        (
+            "old numbers, and a day waits",
+            with(&|s, _| (s.old, s.closed) = (old(), Some(101))),
+            Some(Count::Night(101)),
         ),
         ("the first month", with(&|_, _| ()), Some(Count::Month(0))),
         ("the first week", with(&|_, last| last.first_day = 94), None),
