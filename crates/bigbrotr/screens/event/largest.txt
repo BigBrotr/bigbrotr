@@ -18,16 +18,16 @@ marks    no stored request of its author to delete it
 
 on 100 of the author's 120 write relays · 5 unknown
   their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at
-of 6,000,000,000,051 relays, at 2027-05-14 09:41:12 UTC
+of 5,000,000,000,051 relays, at 2027-05-14 09:41:12 UTC
   ● served    40
   ◐ announced 11
   ○ absent    1,000,000,000,000 · at the last check
               gone 1,000,000,000,000: superseded 120,000,000,001, deleted
               130,000,000,002, expired 140,000,000,003, unexplained
               609,999,999,994
-  ◌ unknown   5,000,000,000,000 · not asked 1,000,000,000,000
+  ◌ unknown   4,000,000,000,000 · not asked 1,000,000,000,000
               refused 1,000,000,000,000 · not provable 1,000,000,000,000
-              restricted kind 1,000,000,000,000 · removed 1,000,000,000,000
+              removed 1,000,000,000,000
   relay                           presence     method  first seen (UTC)
   wss://relay.example.org/aaaaa…  ● served     live    2027-05-14 08:58:22.104
   wss://nos.lol                   ● served     live    2027-05-14 08:58:22.231
@@ -40,6 +40,4 @@ absent    a reading of history got through 08:58:21 without it, or noticed that
 unknown   not asked: no reading got to that time yet
           refused: the relay refused that window
           not provable: a reading asked, and cannot prove absence
-          restricted kind: relays serve this kind only to a party, so absence is
-          never claimed: https://bigbrotr.com/docs/0.1/presence
           removed: the window was removed (prune, keep)

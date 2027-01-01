@@ -2449,7 +2449,7 @@ fn the_connections_follow_the_registry() {
     // of collect. One that a limit keeps out of live can be live, so it counts.
     let refuse = "INSERT INTO relay_status (relay_url_id, at, socket, attempts, no_live) \
                   SELECT id, now(), 'revisit', 0, \
-                    CASE n WHEN 1 THEN 'live_budget' WHEN 101 THEN 'excluded' WHEN 102 THEN 'auth_required' \
+                    CASE n WHEN 1 THEN 'live_budget' WHEN 101 THEN 'blocked' WHEN 102 THEN 'auth_required' \
                       ELSE 'broad_filters_refused' END \
                   FROM (SELECT id, substring(url FROM '[0-9]+')::integer AS n FROM relay_url) AS r \
                   WHERE n = 1 OR n > 100";

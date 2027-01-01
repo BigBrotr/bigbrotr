@@ -8,7 +8,7 @@ active    2,183 relays
           up 1,829 · down 345 · refuse 9
 dormant   16,904 relays
           checked once a day · down 16,880 · refuse 24
-blocked   3 relays
+excluded  3 relays
 publish   wss://relay.example.org · 1 taken · 40 refused
           blocked: only members can write here · next try in 12 min
 publish   wss://nos.example.net · 38 taken · 3 wait for the first try

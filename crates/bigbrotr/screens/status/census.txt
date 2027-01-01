@@ -7,5 +7,5 @@ active    2,183 relays
           up 1,829 · down 345 · refuse 9
 dormant   16,904 relays
           checked once a day · down 16,880 · refuse 24
-blocked   3 relays
+excluded  3 relays
 more      bigbrotr status census -v

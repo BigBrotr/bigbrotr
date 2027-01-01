@@ -604,8 +604,8 @@ fn event_references() -> Vec<Reference> {
     // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
     let causes = [120_000_000_001, 130_000_000_002, 140_000_000_003_u64];
-    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
-        "unknown": 5 * n,
+    let counts = json!({ "relays": 5 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
+        "unknown": 4 * n,
         "gone_by_cause": { "superseded": causes[0], "deleted": causes[1], "expired": causes[2],
             "unexplained": n - causes.iter().sum::<u64>() },
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "removed": n } });

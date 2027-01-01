@@ -8,11 +8,9 @@ changes since the last bigbrotr config env
 exposed
   pages, api    to anyone, read-only: the record as it is stored
                 with a token only: the status and configuration pages,
-                the path of a relay with a secret path,
-                direct messages and private app data (kinds 4, 78, 1059, 30078)
+                the path of a relay with a secret path
                 never on this port: SQL, /metrics
   relay         to anyone, read-only:
-                only events that are stored full, each as its author signed it
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d

@@ -9,7 +9,7 @@ active    2,183 relays on 1,186 addresses and 64 CDN addresses
           wait (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
 dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
           checked once a day · down 16,880 · refuse 24
-blocked   3 relays
+excluded  3 relays
 clearnet  up 1,712 · down 331 · dormant 16,612 · median open 188 ms
 tor       up 21 · down 14 · dormant 292 · median open 1,910 ms
 vantage   v4 and v6 · geohash u0 · AS 24940

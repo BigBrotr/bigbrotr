@@ -7,7 +7,7 @@ Options:
       --scope <SCOPE>        collected: the relays that collect reads; known:
                              every relay of the registry [collected, known]
       --state <STATE>        State words, comma-separated [active, dormant,
-                             alias, blocked]
+                             alias, excluded]
       --health <HEALTH>      Health words, comma-separated [up, down, unknown]
       --socket <SOCKET>      Socket states of collect, comma-separated; shows
                              the socket columns [probe, connected, backoff,

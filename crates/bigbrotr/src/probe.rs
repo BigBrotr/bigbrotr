@@ -2045,7 +2045,7 @@ pub(crate) mod tests {
 
         let reads = async |n: usize| {
             let sql = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                       AND query LIKE '%uniqExact(relay) DESC%' AND query NOT LIKE '%query_log%'";
+                       AND query LIKE '%uniqExact(relay_url_id) DESC%' AND query NOT LIKE '%query_log%'";
             db.query_log::<String>(sql, n).await.len()
         };
         assert_eq!(reads(4).await, 4);

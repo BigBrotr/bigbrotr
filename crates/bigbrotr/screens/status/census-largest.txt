@@ -13,7 +13,7 @@ active    29,999,999,999,997 relays
           not checked yet 9,999,999,999,990 · refuse 9
 dormant   9,999,999,999,999 relays
           checked once a day · down 9,999,999,999,975 · refuse 24
-blocked   9,999,999,999,999 relays
+excluded  9,999,999,999,999 relays
 publish   9,999,999,999,999 active relays not announced: not checked every 2 h,
           no live socket
 more      bigbrotr status census -v
