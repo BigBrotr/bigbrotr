@@ -359,8 +359,13 @@ pub struct Looked {
 pub enum LookedAt {
     /// Live heard what came between the two, Unix milliseconds.
     Heard { from_ms: i64, until_ms: i64 },
-    /// A reading that began at `started_ms` read this `created_at`.
-    Read { window: Window, started_ms: i64 },
+    /// A reading that began at `started_ms` read this `created_at`, and the relay listed `not_given` events of it that it was
+    /// asked for and did not give.
+    Read {
+        window: Window,
+        started_ms: i64,
+        not_given: u32,
+    },
 }
 
 impl ReadingRow {
@@ -381,6 +386,7 @@ impl ReadingRow {
                         t_to: self.created_to,
                     },
                     started_ms: self.started_at,
+                    not_given: self.ids_not_given,
                 }
             },
         }

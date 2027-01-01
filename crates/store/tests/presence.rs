@@ -534,6 +534,9 @@ async fn a_start_reads_back_what_was_looked_at() {
     for (n, end) in (1..).zip([short(9_000), short(6_000), short(2_000)]) {
         let mut r = reading(relay, window, end, NOON);
         r.ended_ms = NOON + n * 60_000;
+        if let What::Past { judged, .. } = &mut r.of {
+            judged.unserved = u32::try_from(n).unwrap();
+        }
         let mut epoch = testkit::epoch(0);
         epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
         testkit::commit(&mut writer, &mut seal(epoch, NOON + HOUR))
@@ -568,6 +571,7 @@ async fn a_start_reads_back_what_was_looked_at() {
         LookedAt::Read {
             window: read,
             started_ms: NOON,
+            not_given: 3,
         },
         LookedAt::Heard { from_ms, until_ms },
     ];

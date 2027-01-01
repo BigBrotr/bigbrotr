@@ -323,18 +323,6 @@ impl Readings {
             open.rooms.retain(|(until, _)| *until < from);
             let row = open.row(Stop::Open);
             self.out.items.extend(rows(&row, &gone));
-            self.out.told.push(Told::Looked(Looked {
-                relay,
-                access,
-                kinds: open.past.asked().kinds.clone(),
-                at: LookedAt::Read {
-                    window: Window {
-                        t_from: open.judged,
-                        t_to: open.began.window.t_to,
-                    },
-                    started_ms: open.began.started_ms,
-                },
-            }));
         }
         match step.next {
             Next::Read(read) => {
@@ -387,6 +375,22 @@ impl Readings {
                 reason: why,
             },
         };
+        // Once for a reading, as the record says it after a start.
+        if open.judged < open.began.window.t_to {
+            self.out.told.push(Told::Looked(Looked {
+                relay: open.began.relay,
+                access: open.began.access,
+                kinds: open.past.asked().kinds.clone(),
+                at: LookedAt::Read {
+                    window: Window {
+                        t_from: open.judged,
+                        ..open.began.window
+                    },
+                    started_ms: open.began.started_ms,
+                    not_given: e.unserved,
+                },
+            }));
+        }
         let is_new = open.past.is_new();
         self.out.told.push(Told::Ended { e, is_new });
     }

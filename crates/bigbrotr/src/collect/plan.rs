@@ -128,7 +128,11 @@ impl ReadingPlan {
                 LookedAt::Heard { from_ms, until_ms } => {
                     times.heard(second(from_ms), second(until_ms));
                 }
-                LookedAt::Read { window, started_ms } => times.read(window, second(started_ms)),
+                LookedAt::Read {
+                    window,
+                    started_ms,
+                    not_given,
+                } => times.read(window, second(started_ms), not_given),
             }
         }
     }

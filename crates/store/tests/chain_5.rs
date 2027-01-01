@@ -548,6 +548,7 @@ mod chain {
                 t_to: 1_700_000_010,
             },
             started_ms: from_ms,
+            not_given: 0,
         };
         for (lane, at) in [(Lane::Bulk, read), (Lane::Live, heard)] {
             assert!(both.acked.try_recv().is_err(), "before the {lane:?} epoch");

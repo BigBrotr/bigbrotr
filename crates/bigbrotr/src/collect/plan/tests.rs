@@ -27,6 +27,7 @@ fn read(window: Window, at: u64) -> LookedAt {
     LookedAt::Read {
         window,
         started_ms: i64::try_from(at * 1_000).unwrap(),
+        not_given: 0,
     }
 }
 

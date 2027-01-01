@@ -1,7 +1,7 @@
 //! Which times of a relay are to be read, in their order. One rule for a gap of live, for the past and for reading again: each
 //! second of `created_at` was heard by live as it came, was read at some moment, or neither. What is neither comes first, the
 //! newest first; the rest again when its age doubled, and 30 days later at most, as events come late and vanish: the most
-//! late first. No I/O and no clock.
+//! late first. A time of which the relay listed events that it did not give is as young as that. No I/O and no clock.
 
 #[cfg(test)]
 mod tests;
@@ -31,8 +31,12 @@ struct Part {
 enum At {
     /// Live heard it as it came, in a session that got to this day.
     Heard(u64),
-    /// A reading that began on it.
-    Read(u64),
+    /// A reading that began on `day`.
+    Read {
+        day: u64,
+        /// From this day on the relay lists events of it that it does not give; 0: none.
+        lacks_since: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,12 +66,15 @@ impl Part {
     /// little, so it comes early.
     fn late(&self, second: u64, today: u64) -> Option<u64> {
         let end = second / DAY + 1;
-        let age = match self.at {
-            At::Heard(_) => 0,
-            At::Read(day) => day.saturating_sub(end),
+        let (born, age) = match self.at {
+            At::Heard(_) => (end, 0),
+            At::Read { day, lacks_since } => {
+                let born = end.max(lacks_since);
+                (born, day.saturating_sub(born))
+            }
         };
         let rest = (2 * age).clamp(1, age + LONGEST / DAY) - age;
-        let since = today.checked_sub(end + age)?;
+        let since = today.checked_sub(born + age)?;
         (since >= rest).then(|| since * 100 / rest)
     }
 
@@ -93,7 +100,7 @@ impl Times {
     /// that was wrong wrote.
     pub(crate) fn at(&self, now: u64, hears: Option<u64>) -> Times {
         let is_past = |p: &&Part| match p.at {
-            At::Heard(day) | At::Read(day) => day <= now / DAY,
+            At::Heard(day) | At::Read { day, .. } => day <= now / DAY,
         };
         let mut times = Times(self.0.iter().filter(is_past).copied().collect());
         if let Some(from) = hears {
@@ -124,8 +131,8 @@ impl Times {
     }
 
     /// All of `window` was read, or named as a second that cannot be read, by a reading that began at `at`. Readings come
-    /// in the order of their beginnings.
-    pub(crate) fn read(&mut self, window: Window, at: u64) {
+    /// in the order of their beginnings. The relay listed `not_given` events of it that it did not give.
+    pub(crate) fn read(&mut self, window: Window, at: u64, not_given: u32) {
         // What is dated later than the reading can still come.
         let (from, to) = (window.t_from, window.t_to.min(at));
         if from >= to {
@@ -134,6 +141,16 @@ impl Times {
         let hole = Window {
             t_from: from,
             t_to: to,
+        };
+        let day = at / DAY;
+        let lacked = self.0.iter().filter(|p| p.from < to && from < p.to);
+        let lacked = lacked.filter_map(|p| match p.at {
+            At::Read { lacks_since, .. } if lacks_since > 0 => Some(lacks_since),
+            _ => None,
+        });
+        let lacks_since = match not_given {
+            0 => 0,
+            _ => lacked.max().unwrap_or(day),
         };
         let around = std::mem::take(&mut self.0).into_iter().flat_map(|p| {
             let time = Window {
@@ -147,7 +164,7 @@ impl Times {
             })
         });
         self.0 = around.collect();
-        let at = At::Read(at / DAY);
+        let at = At::Read { day, lacks_since };
         self.0.push(Part { from, to, at });
         self.settle();
     }
@@ -226,7 +243,7 @@ impl Times {
 
     /// The first second from `second` up that a reading read.
     pub(crate) fn read_above(&self, second: u64) -> Option<u64> {
-        let is_read = |p: &&Part| matches!(p.at, At::Read(_)) && p.to > second;
+        let is_read = |p: &&Part| matches!(p.at, At::Read { .. }) && p.to > second;
         self.0.iter().find(is_read).map(|p| p.from.max(second))
     }
 }

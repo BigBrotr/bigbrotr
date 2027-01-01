@@ -314,6 +314,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
         ended_ms: i64,
         read_back_to: u64,
         created_to: u64,
+        not_given: u32,
         kinds: KindRuns,
     }
     // The last row of a reading got furthest: no FINAL.
@@ -321,7 +322,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
                  toUnixTimestamp64Milli(started_at) AS started_ms, \
                  max(toUnixTimestamp64Milli(ended_at)) AS ended_ms, \
                  argMax(r.read_back_to, r.ended_at) AS read_back_to, any(r.created_to) AS created_to, \
-                 any(r.kinds) AS kinds \
+                 argMax(r.ids_not_given, r.ended_at) AS not_given, any(r.kinds) AS kinds \
                FROM readings AS r GROUP BY relay_url_id, started_at, looks_at \
                HAVING if(is_live, started_ms < ended_ms, read_back_to < created_to) ORDER BY relay_url_id, started_at, looks_at \
                SETTINGS optimize_aggregation_in_order = 1, max_threads = 2";
@@ -342,6 +343,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
                     t_to: r.created_to,
                 },
                 started_ms: r.started_ms,
+                not_given: r.not_given,
             }
         },
     };
