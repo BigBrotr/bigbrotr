@@ -4,12 +4,15 @@
 //! `page(&answer)`, a list of parts. `html` and `text` print the same `Page`. Numbers and times are written in `say`,
 //! places in `to`. Text of strangers is made safe in `markup` and in `ink`, and nowhere else. No engine and no clock.
 
+pub mod copies;
 mod draw;
 pub mod event;
 pub mod events;
 pub mod filter;
 pub mod html;
 mod ink;
+pub mod kind;
+pub mod kinds;
 pub mod list;
 mod markup;
 pub mod page;
@@ -20,6 +23,8 @@ pub mod relays;
 pub mod say;
 pub mod shape;
 pub mod style;
+pub mod tag;
+pub mod tags;
 pub mod text;
 pub mod things;
 pub mod to;

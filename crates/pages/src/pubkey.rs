@@ -11,7 +11,7 @@ use crate::page::{
     no_data, pairs, quiet, text, whole,
 };
 use crate::say;
-use crate::shape::{At, Counts, Hours, OverTime, Signed, over_time};
+use crate::shape::{At, Counts, Hours, OverTime, Signed, State, over_time};
 use crate::things::{self, Names, Standing, npub, relay, standing};
 use crate::to::{Place, To};
 
@@ -30,6 +30,7 @@ pub struct Pubkey {
     pub last_event: Option<u64>,
     pub events: Option<u64>,
     /// How much of its events each relay has, always in the same order.
+    #[serde(serialize_with = "crate::shape::numbers")]
     pub on_relays: Option<Vec<Share>>,
     pub on_one_relay_only: Option<u64>,
     pub on_no_relay: Option<u64>,
@@ -69,7 +70,7 @@ pub struct Metadata {
     pub lightning_address: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Share {
     Over90,
@@ -77,6 +78,16 @@ pub enum Share {
     NoLongerFound,
     NotFound,
     NotChecked,
+}
+
+impl State for Share {
+    const ALL: &'static [Share] = &[
+        Share::Over90,
+        Share::APart,
+        Share::NoLongerFound,
+        Share::NotFound,
+        Share::NotChecked,
+    ];
 }
 
 /// The newest relay list (kind 10002).
@@ -430,6 +441,7 @@ fn facts(p: &Pubkey) -> Vec<Fact> {
     facts.extend(stated("Lightning address", |m| &m.lightning_address));
     facts.extend(stated("Website", |m| &m.website));
     facts.extend(stated("Picture", |m| &m.picture));
+    facts.push(Fact::new("Pubkey", code(things::npub_whole(&p.pubkey))));
     facts.push(Fact::new("Pubkey, hex", code(p.pubkey.clone())));
     facts
 }

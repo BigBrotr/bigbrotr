@@ -1,6 +1,8 @@
 //! The forms of data that many answers share: a table of numbers about some things, counts over time, a picture of two
 //! things against each other. Each is one JSON form and one table, so a new count is a line, not a page.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::Kind;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::num;
@@ -9,9 +11,10 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Value as Json, json};
 
+use crate::filter::{Asked, Choice};
 use crate::page::{
-    Cell, Column, Dot, Fact, Grid, Layers, Line, Order, Part, Role, Section, Series, Step, Table,
-    Text, code, no_data, quiet, strong, text, whole,
+    Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series, Sign,
+    Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, Names, Standing};
@@ -51,6 +54,9 @@ impl Count {
 }
 
 /// Counts that stand on several pages.
+pub const SHARE_ONE_RELAY: Count = Count::share("on_one_relay_only", "On one relay only");
+pub const BY_MONTH: Count = Count::new("by_month", "By month");
+pub const IN_BOTH: Count = Count::new("in_both", "In both");
 pub const EVENTS: Count = Count::new("events", "Events");
 pub const PUBKEYS: Count = Count::new("pubkeys", "Pubkeys");
 pub const RELAYS: Count = Count::new("relays", "Relays");
@@ -72,6 +78,8 @@ pub enum Thing {
     Pubkey(String),
     Kind(u16),
     Family(Family),
+    /// Empty for the kinds that no NIP defines.
+    Nip(String),
     Tag(String),
     /// A tag and one of its values.
     Value(String, String),
@@ -95,6 +103,7 @@ impl Thing {
             Thing::Pubkey(key) => vec![("pubkey", json!(key))],
             Thing::Kind(kind) => vec![("kind", json!(kind))],
             Thing::Family(family) => vec![("family", json!(things::family(*family)))],
+            Thing::Nip(nip) => vec![("nip", json!(nip))],
             Thing::Tag(name) => vec![("tag", json!(name))],
             Thing::Value(tag, value) => vec![("tag", json!(tag)), ("value", json!(value))],
             Thing::Day(day) => vec![("day", json!(day.to_string()))],
@@ -120,6 +129,10 @@ impl Thing {
             Thing::Pubkey(key) => things::pubkey(names, key).into(),
             Thing::Kind(kind) => things::kind(*kind).into(),
             Thing::Family(family) => text(say::capital(things::family(*family))).into(),
+            Thing::Nip(nip) if nip.is_empty() => text("no NIP").into(),
+            Thing::Nip(nip) => text(things::nip(nip))
+                .to(To::from(Place::Kinds).with("nip", nip.clone()))
+                .into(),
             Thing::Tag(name) => things::tag(name),
             Thing::Value(tag, value) => things::value(tag, value).into(),
             Thing::Day(day) => text(say::day(*day)).into(),
@@ -153,6 +166,10 @@ pub enum Value {
     Standing(Standing),
     /// Unix seconds.
     At(u64),
+    /// Against a time before: 0.55 is 55 % more.
+    Change(f64),
+    /// By month, from the month of the date; the last month is not over.
+    Months(Date, Vec<Option<u64>>),
     NoData,
 }
 
@@ -186,6 +203,8 @@ impl Value {
             },
             Value::Standing(now) => json!(now),
             Value::At(at) => json!(at),
+            Value::Change(ratio) => json!(ratio),
+            Value::Months(from, values) => json!({"from": month_key(*from), "values": values}),
             Value::NoData => Json::Null,
         }
     }
@@ -196,6 +215,15 @@ impl Value {
             Value::Thing(thing) => thing.line(names).into(),
             Value::Standing(now) => things::standing(now, as_of).into(),
             Value::At(at) => say::near(*at, as_of).into(),
+            Value::Change(ratio) => say::moved(1e6 * (1.0 + ratio), 1e6, Unit::Count).into(),
+            Value::Months(start, values) => Cell::Series(Series {
+                start: *start,
+                step: Step::Month,
+                values: values.iter().map(|n| n.map(num::float)).collect(),
+                unit: Unit::Count,
+                line: false,
+                open: true,
+            }),
             Value::NoData => no_data().into(),
         }
     }
@@ -210,6 +238,8 @@ pub struct Counts {
     pub total: u64,
     /// What the first column adds up to with all rows; its rows are parts of it. `None` when they are not.
     pub whole: Option<u64>,
+    /// The number of the first row that stands here, from 1.
+    pub first: u64,
     pub next: Option<String>,
 }
 
@@ -224,6 +254,7 @@ impl Counts {
                 .map(|(thing, n)| (thing, vec![n.into()]))
                 .collect(),
             whole: Some(all),
+            first: 1,
             next: None,
         }
     }
@@ -235,7 +266,16 @@ impl Counts {
             rows,
             total,
             whole: None,
+            first: 1,
             next: None,
+        }
+    }
+
+    /// The first column has parts of `all`.
+    pub fn of(self, all: u64) -> Counts {
+        Counts {
+            whole: Some(all),
+            ..self
         }
     }
 
@@ -257,15 +297,26 @@ impl Counts {
             cells
         };
         let mut columns = vec![Column::new(name, Role::Words)];
+        let order = (0..self.columns.len()).find(|i| self.is_ordered(*i));
         for (i, count) in self.columns.iter().enumerate() {
             let is_first = i == 0 && self.whole.is_none();
-            let role = if is_first { Role::Main } else { Role::Side };
+            let is_time =
+                |row: &(Thing, Vec<Value>)| matches!(row.1.get(i), Some(Value::Months(..)));
+            let role = match i {
+                _ if self.rows.iter().any(is_time) => Role::Time,
+                0 if is_first => Role::Main,
+                0..3 => Role::Side,
+                _ => Role::Less,
+            };
             let is_number = |row: &(Thing, Vec<Value>)| {
-                matches!(row.1.get(i), Some(Value::Number(_) | Value::At(_)))
+                matches!(
+                    row.1.get(i),
+                    Some(Value::Number(_) | Value::At(_) | Value::Change(_))
+                )
             };
             columns.push(Column {
                 right: self.rows.iter().any(is_number),
-                order: (is_first && self.is_ordered()).then_some(Order::Down),
+                order: (self.whole.is_none() && order == Some(i)).then_some(Order::Down),
                 ..Column::new(count.name, role)
             });
             if i == 0 && self.whole.is_some() {
@@ -289,22 +340,22 @@ impl Counts {
         rows.join(", ")
     }
 
-    /// The first number of each row that has one.
-    fn firsts(&self) -> impl Iterator<Item = f64> {
+    /// The numbers of one column.
+    fn numbers(&self, column: usize) -> impl Iterator<Item = f64> {
         self.rows
             .iter()
-            .filter_map(|(_, values)| match values.first() {
+            .filter_map(move |(_, values)| match values.get(column) {
                 Some(Value::Number(n)) => Some(*n),
                 _ => None,
             })
     }
 
     fn most(&self) -> f64 {
-        self.firsts().fold(f64::MIN_POSITIVE, f64::max)
+        self.numbers(0).fold(f64::MIN_POSITIVE, f64::max)
     }
 
-    fn is_ordered(&self) -> bool {
-        self.firsts().count() > 1 && self.firsts().is_sorted_by(|a, b| a >= b)
+    fn is_ordered(&self, column: usize) -> bool {
+        self.numbers(column).count() > 1 && self.numbers(column).is_sorted_by(|a, b| a >= b)
     }
 }
 
@@ -333,6 +384,7 @@ impl Serialize for Counts {
         if let Some(whole) = self.whole {
             map.serialize_entry("whole", &whole)?;
         }
+        map.serialize_entry("first", &self.first)?;
         map.serialize_entry("rows", &rows)?;
         map.serialize_entry("next", &self.next)?;
         map.end()
@@ -643,6 +695,37 @@ impl At<'_> {
     }
 }
 
+/// A place that is one list: what can be chosen, and the rows.
+pub(crate) struct Listed<'a> {
+    pub place: Place,
+    pub asked: &'a Asked,
+    pub choices: &'a [Choice],
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The head of the column with the names.
+    pub first: &'a str,
+}
+
+impl Listed<'_> {
+    pub(crate) fn section(&self, at: At, counts: &Counts) -> Section {
+        let list = if counts.rows.is_empty() {
+            let all = text("All").to(self.place.clone());
+            Message::nothing(text("Nothing here is like this."), vec![all.into()])
+        } else {
+            let next = self.asked.next(self.place.clone(), &counts.next);
+            let table = counts.table(self.first, at.names, at.now);
+            Part::Table(table.pages(counts.first, counts.total, next))
+        };
+        let parts = vec![self.asked.form(self.choices), list];
+        Section {
+            list: list_of(self.id),
+            ..Section::new(self.id, self.name, parts)
+        }
+        .count(counts.total)
+        .open()
+    }
+}
+
 /// The event that this installation signed about the thing of the page (NIP-66, NIP-85).
 #[derive(Clone, Debug, Serialize)]
 pub struct Signed {
@@ -693,4 +776,89 @@ pub(crate) fn day<S: Serializer>(day: &Date, out: S) -> Result<S::Ok, S::Error> 
 /// A month in the JSON: `2026-12`.
 pub(crate) fn month<S: Serializer>(month: &Date, out: S) -> Result<S::Ok, S::Error> {
     out.serialize_str(&month_key(*month))
+}
+
+/// The states that the relays of a field are in.
+pub trait State: Copy + Ord + Serialize + 'static {
+    const ALL: &'static [Self];
+}
+
+/// The field in the JSON: how many relays are in each state.
+pub(crate) fn numbers<T: State, S: Serializer>(
+    relays: &Option<Vec<T>>,
+    out: S,
+) -> Result<S::Ok, S::Error> {
+    let numbers = relays.as_ref().map(|relays| {
+        let mut numbers: BTreeMap<T, u64> = T::ALL.iter().map(|state| (*state, 0)).collect();
+        relays
+            .iter()
+            .for_each(|state| *numbers.entry(*state).or_default() += 1);
+        numbers
+    });
+    numbers.serialize(out)
+}
+
+/// Whether a relay has one event or more of a kind, of a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Has {
+    Found,
+    NotFound,
+    NotChecked,
+}
+
+impl State for Has {
+    const ALL: &'static [Has] = &[Has::Found, Has::NotFound, Has::NotChecked];
+}
+
+/// The field of the relays that have it.
+pub(crate) fn found(relays: &Option<Vec<Has>>) -> Part {
+    let Some(relays) = relays else {
+        return Part::Line(vec![text("Relays: "), no_data()]);
+    };
+    let sign = |found: &Has| match found {
+        Has::Found => Sign::Yes,
+        Has::NotFound => Sign::No,
+        Has::NotChecked => Sign::Unknown,
+    };
+    Part::Where(Where {
+        relays: relays.iter().map(sign).collect(),
+        key: vec![
+            (Sign::Yes, "found", None),
+            (Sign::No, "not found", None),
+            (Sign::Unknown, "not checked", None),
+        ],
+        small: false,
+    })
+}
+
+/// `Events 134,011,743  22.9 % of all`
+pub(crate) fn all_time(events: u64, share: Option<f64>) -> Fact {
+    let share = share.map(|share| quiet(format!("{} of all", say::share(share))));
+    Fact::number("Events", events, "", "").more(share.into_iter().collect::<Line>())
+}
+
+pub(crate) fn in_30_days(events: Option<Moved>) -> Fact {
+    Fact::of("In 30 days", events, |moved| {
+        Fact::new("In 30 days", say::exact(moved.now, Unit::Count))
+            .more(quiet(moved.change(Unit::Count)))
+    })
+}
+
+/// `Pubkeys 2,904,118  188,402 in 30 days`
+pub(crate) fn of_which(name: &'static str, all: Option<u64>, in_30_days: Option<u64>) -> Fact {
+    Fact::of(name, all, |all| {
+        let recent = in_30_days.map(|n| quiet(format!("{} in 30 days", say::count(n))));
+        Fact::new(name, say::count(all)).more(recent.into_iter().collect::<Line>())
+    })
+}
+
+/// `Copies 4.3 on average; 27.3 % are on one relay only`
+pub(crate) fn copies(average: Option<f64>, on_one_relay_only: Option<f64>) -> Fact {
+    Fact::of("Copies", average, |average| {
+        let alone = on_one_relay_only.map_or(String::new(), |share| {
+            format!("; {} are on one relay only", say::share(share))
+        });
+        Fact::new("Copies", format!("{average:.1}")).more(quiet(format!("on average{alone}")))
+    })
 }

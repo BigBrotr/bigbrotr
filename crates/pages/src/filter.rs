@@ -46,6 +46,9 @@ pub(crate) const fn main(choice: Choice) -> Choice {
     }
 }
 
+/// Numbers as they were at the end of a past day.
+pub(crate) const AS_OF: Choice = main(choice("As of a day, as 2026-11-30", "as_of", &[]));
+
 /// The kinds that a form offers; the address takes any.
 pub(crate) const KIND: Choice = main(choice(
     "Kind",

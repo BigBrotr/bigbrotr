@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Kind, visible_json};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 use crate::list::List;
 use crate::page::{
@@ -39,7 +39,7 @@ pub struct Event {
     /// The names that the pubkeys of this answer give themselves (kind 0).
     pub names: BTreeMap<String, String>,
     /// The state on each relay, always in the same order; the JSON has the number of each state.
-    #[serde(serialize_with = "numbers")]
+    #[serde(serialize_with = "crate::shape::numbers")]
     pub copies: Option<Vec<State>>,
     /// The relays that have it or had it. Each relay with its state: `/v1/event/ID/relays`.
     pub relays: Option<List<OnRelay>>,
@@ -224,28 +224,19 @@ pub struct Growth {
     pub tags_30_days_ago: Option<u64>,
 }
 
-fn numbers<S: Serializer>(copies: &Option<Vec<State>>, out: S) -> Result<S::Ok, S::Error> {
-    let numbers = copies.as_ref().map(|states| {
-        let mut numbers: BTreeMap<State, u64> = ALL.iter().map(|state| (*state, 0)).collect();
-        states
-            .iter()
-            .for_each(|state| *numbers.entry(*state).or_default() += 1);
-        numbers
-    });
-    numbers.serialize(out)
+impl crate::shape::State for State {
+    const ALL: &'static [State] = &[
+        State::Found,
+        State::IdOnly,
+        State::OlderVersion,
+        State::NoLongerFound,
+        State::NotFound,
+        State::NotChecked,
+    ];
 }
 
-const ALL: [State; 6] = [
-    State::Found,
-    State::IdOnly,
-    State::OlderVersion,
-    State::NoLongerFound,
-    State::NotFound,
-    State::NotChecked,
-];
-
 impl State {
-    fn sign(self) -> Sign {
+    pub(crate) fn sign(self) -> Sign {
         match self {
             State::Found => Sign::Yes,
             State::IdOnly | State::OlderVersion => Sign::Part,
@@ -343,22 +334,27 @@ fn own_title(e: &Event) -> Option<&str> {
 }
 
 fn title(e: &Event) -> Line {
-    let kind = Kind(e.event.kind);
-    let author = || pubkey(&e.names, &e.event.pubkey);
-    if let Some(title) = own_title(e) {
-        return vec![text(title)];
+    match own_title(e) {
+        Some(title) => vec![text(title)],
+        None => title_of(&e.names, e.event.kind, &e.event.pubkey, tag(e, "p")),
     }
+}
+
+/// `Short text note by Marta Quill`; `to` is the pubkey that an encrypted message names.
+pub(crate) fn title_of(names: &things::Names, kind: u16, by: &str, to: Option<&str>) -> Line {
+    let kind = Kind(kind);
+    let author = || pubkey(names, by);
     if kind.name().is_empty() {
         return vec![text(format!("Event of kind {}", kind.0))];
     }
     let name = kind_name(kind.0);
-    match tag(e, "p") {
+    match to {
         Some(to) if kind == Kind(4) => {
             vec![
                 text(format!("{name} from ")),
                 author(),
                 text(" to "),
-                pubkey(&e.names, to),
+                pubkey(names, to),
             ]
         }
         // a list or a profile is of somebody, a text is by somebody

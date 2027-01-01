@@ -9,7 +9,7 @@ use crate::page::{
     pairs, quiet, text,
 };
 use crate::say;
-use crate::shape::{At, Counts, OverTime, Signed, over_time};
+use crate::shape::{At, Counts, OverTime, Signed, State, over_time};
 use crate::things::{Names, RelayState, Standing, address, pubkey, relay, standing};
 use crate::to::{Place, To};
 
@@ -136,17 +136,27 @@ pub struct Events {
     /// The share of its events of 30 days that it had first.
     pub first: Option<f64>,
     /// How much of its events each relay has, always in the same order.
+    #[serde(serialize_with = "crate::shape::numbers")]
     pub on_other_relays: Option<Vec<Common>>,
 }
 
 /// How much of the events of the page another relay has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Common {
     OverHalf,
     TenToFifty,
     Less,
     NotChecked,
+}
+
+impl State for Common {
+    const ALL: &'static [Common] = &[
+        Common::OverHalf,
+        Common::TenToFifty,
+        Common::Less,
+        Common::NotChecked,
+    ];
 }
 
 #[derive(Clone, Debug, Serialize)]

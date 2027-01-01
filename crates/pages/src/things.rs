@@ -24,8 +24,12 @@ pub(crate) fn pubkey(names: &Names, key: &str) -> Bit {
 
 /// `npub1el2l…u7y6`
 pub(crate) fn npub(key: &str) -> String {
+    short(&npub_whole(key))
+}
+
+pub(crate) fn npub_whole(key: &str) -> String {
     let encoded = hex32(key).map(|bytes| nip19::encode(&Input::Author(PubKey(bytes))));
-    short(&encoded.unwrap_or_else(|| key.to_owned()))
+    encoded.unwrap_or_else(|| key.to_owned())
 }
 
 /// A relay by its address: a name can be the same for many, and a relay can take any.
@@ -89,6 +93,29 @@ pub(crate) fn nip(nip: &str) -> String {
         "none".to_owned()
     } else {
         format!("NIP-{nip}")
+    }
+}
+
+/// What the NIPs say of a kind, in the words of the pages.
+#[derive(Clone, Debug, Serialize)]
+pub struct KindInfo {
+    pub kind: u16,
+    /// Empty for a kind that no NIP defines, as is `nip`.
+    pub name: String,
+    pub nip: &'static str,
+    pub family: &'static str,
+    pub class: &'static str,
+}
+
+impl KindInfo {
+    pub fn of(kind: u16) -> KindInfo {
+        KindInfo {
+            kind,
+            name: kind_name(kind),
+            nip: Kind(kind).nip(),
+            family: family(Kind(kind).family()),
+            class: class(kind),
+        }
     }
 }
 
