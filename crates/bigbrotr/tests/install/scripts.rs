@@ -18,6 +18,7 @@ case "$1 $2" in
     if [ "$T_SAYS" ]; then echo "$T_SAYS" >&2; exit 1; fi
     echo "${T_SERVER-29.10.1} ${T_SECURITY-[name=seccomp]}" ;;
   'compose version') echo "${T_COMPOSE-5.8.1}" ;;
+  'compose up') [ -z "$T_TAKEN" ] || { echo 'port is already allocated' >&2; exit 1; } ;;
   'run --rm')
     for word; do case $word in *:/run/bigbrotr) cd "${word%:/run/bigbrotr}" || exit 125 ;; esac; done
     while [ "$1" != init ]; do shift; done
@@ -116,6 +117,28 @@ fn one_line_installs_and_starts() {
     let said = script(&host, &install, &[], &["--yes", "--keep", "never"]);
     assert_ne!(said.code, Some(0), "{}", said.text);
     assert!(!folder.exists(), "{}", said.text);
+}
+
+/// Docker alone sees that a port or a network of the host is taken, and names no setting: the line and `apply` say which.
+#[test]
+fn a_taken_port_names_its_setting() {
+    let host = host("taken", &[("docker", DOCKER)]);
+    let folder = host.0.join("taken");
+    let (install, at) = (root().join("deploy/install.sh"), folder.to_str().unwrap());
+    let taken = [("T_TAKEN", "1")];
+    let line = script(&host, &install, &taken, &[at, "--yes", "--relays", "none"]);
+    let apply = script(&host, &folder.join("bigbrotr"), &taken, &["apply"]);
+    for said in [line, apply] {
+        assert_eq!(said.code, Some(1), "{}", said.text);
+        for word in [
+            "already allocated",
+            "sql_port",
+            "edge_subnet",
+            "bigbrotr apply",
+        ] {
+            assert!(said.text.contains(word), "{word}: {}", said.text);
+        }
+    }
 }
 
 /// On a host that does not fit, the line says one way forward and writes nothing. So does a script that was cut.

@@ -128,5 +128,18 @@ case $words in
 esac
 in_own "$@"
 code=$?
-case $words in 'apply '*) [ "$code" = 0 ] && [ -n "$starts" ] && exec docker compose up -d --remove-orphans ;; esac
+case $words in
+  'apply '*)
+    if [ "$code" = 0 ] && [ -n "$starts" ]; then
+      trap - HUP INT TERM
+      docker compose up -d --remove-orphans
+      code=$?
+      [ "$code" = 0 ] || cat >&2 <<END
+when a port is allocated already, or a pool overlaps, another program of this host has it:
+    write another port in [serve], or sql_port or edge_subnet in [machine], in bigbrotr.toml
+    $name apply
+END
+    fi
+    ;;
+esac
 exit "$code"

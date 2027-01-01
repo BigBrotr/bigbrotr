@@ -123,7 +123,12 @@ main() {
     read -r answer < /dev/tty || later
     case $answer in '' | [Yy]*) ;; *) later ;; esac
   fi
-  docker compose up -d --remove-orphans || exit
+  docker compose up -d --remove-orphans || {
+    printf 'when a port is allocated already, or a pool overlaps, another program of this host has it:\n' >&2
+    printf '    cd %s\n    write another port in [serve], or sql_port or edge_subnet in [machine], in bigbrotr.toml\n' "$folder" >&2
+    printf '    ./bigbrotr apply\n' >&2
+    exit 1
+  }
   ./bigbrotr login-link
 }
 { main "$@"; }

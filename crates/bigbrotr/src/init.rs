@@ -249,7 +249,7 @@ fn which_relays(text: &str, seeds: &Seeds) -> Result<String, String> {
                 .collect();
             Ok(list(urls.iter().map(String::as_str)))
         }
-        _ => Err("write discovered, none, or a number".to_owned()),
+        _ => Err("write the addresses, as relay.example.com, how many of the known ones, discovered or none".to_owned()),
     }
 }
 
@@ -412,7 +412,7 @@ impl Questions<'_> {
         let has: Vec<String> = has.collect();
         self.out.step(|_| {
             format!(
-                "BigBrotr {} observes Nostr from this computer, which has {}.\n",
+                "BigBrotr {} observes Nostr.\nThis computer has {}.\n",
                 env!("CARGO_PKG_VERSION"),
                 has.join(", ")
             )
