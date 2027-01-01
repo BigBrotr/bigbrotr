@@ -227,7 +227,7 @@ pub(crate) fn value_of(tag: &str, of: &str) -> Line {
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct Standing {
     pub state: RelayState,
-    /// Since when, for the states that are not "online"; `null` for a relay that never answered.
+    /// Since when; `null` for a relay that is not checked.
     pub since: Option<u64>,
 }
 
@@ -237,15 +237,18 @@ pub enum RelayState {
     Online,
     AuthRequired,
     Refuses,
+    /// Its host answers, and not as a relay: HTTP 404, 502.
+    Error,
     NoAnswer,
     NotChecked,
 }
 
 impl RelayState {
-    pub(crate) const ALL: [RelayState; 5] = [
+    pub(crate) const ALL: [RelayState; 6] = [
         RelayState::Online,
         RelayState::AuthRequired,
         RelayState::Refuses,
+        RelayState::Error,
         RelayState::NoAnswer,
         RelayState::NotChecked,
     ];
@@ -255,6 +258,7 @@ impl RelayState {
             RelayState::Online => Sign::Yes,
             RelayState::AuthRequired => Sign::Part,
             RelayState::Refuses => Sign::Refuses,
+            RelayState::Error => Sign::Error,
             RelayState::NoAnswer => Sign::NoAnswer,
             RelayState::NotChecked => Sign::Unknown,
         }
@@ -265,9 +269,16 @@ impl RelayState {
             RelayState::Online => "online",
             RelayState::AuthRequired => "online, auth required",
             RelayState::Refuses => "refuses us",
+            RelayState::Error => "answers with an error",
             RelayState::NoAnswer => "no answer",
             RelayState::NotChecked => "not checked yet",
         }
+    }
+
+    pub fn of_word(word: &str) -> Option<RelayState> {
+        RelayState::ALL
+            .into_iter()
+            .find(|state| state.key() == word)
     }
 
     /// Its word in the JSON and in an address.
@@ -276,6 +287,7 @@ impl RelayState {
             RelayState::Online => "online",
             RelayState::AuthRequired => "auth_required",
             RelayState::Refuses => "refuses",
+            RelayState::Error => "error",
             RelayState::NoAnswer => "no_answer",
             RelayState::NotChecked => "not_checked",
         }
@@ -286,13 +298,13 @@ impl RelayState {
 pub(crate) fn standing(now: &Standing, at: u64) -> Bit {
     let words = match (now.state, now.since) {
         (RelayState::NoAnswer, None) => "never answered".to_owned(),
-        (state @ (RelayState::NoAnswer | RelayState::Refuses), Some(since)) => {
+        (state @ (RelayState::NoAnswer | RelayState::Error | RelayState::Refuses), Some(since)) => {
             format!("{} since {}", state.words(), say::short_day(since, at))
         }
         (state, _) => state.words().to_owned(),
     };
     match now.state {
-        RelayState::NoAnswer | RelayState::Refuses => care(words),
+        RelayState::NoAnswer | RelayState::Error | RelayState::Refuses => care(words),
         state => sign(state.sign(), words),
     }
 }

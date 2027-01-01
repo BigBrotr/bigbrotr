@@ -10,10 +10,12 @@ use bigbrotr_pages::changes::Changes;
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::shape::{COPIES, Count, Counts, Thing, Value};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
+use bigbrotr_store::lookup::Registered;
 
 use crate::error::invalid;
 use crate::reader::{Reader, whole};
-use crate::relay::{DAYS, day_of, last_days, standing::seconds, standing::standing};
+use crate::relay::standing::{NOT_CHECKED, seconds, standing};
+use crate::relay::{DAYS, day_of, last_days};
 use crate::{Budget, Query, ReadError};
 
 pub(crate) const WEEK: u16 = 7;
@@ -63,8 +65,7 @@ impl Query {
         Ok(Changes { asked, ..changes })
     }
 
-    /// What changed in `days` up to now, or up to the end of a day before today, with `limit` rows of each list. How a relay stood
-    /// on a past day is what its checks of each day say; that it refused us, and did not only give no answer, they do not say.
+    /// What changed in `days` up to now, or up to the end of a day before today, with `limit` rows of each list.
     pub(crate) async fn changed(
         &self,
         (days, end): (u16, Option<u16>),
@@ -76,16 +77,25 @@ impl Query {
         let last = end.unwrap_or(today);
         let first = last.saturating_sub(DAYS - 1);
         let all = self.registry(db, now_ms).await?;
-        // without the last checks nobody knows how a relay stands
-        let latest = db.latest(None, today).await?;
-        let answered = db.part(|db| db.days(None, first, today)).await;
+        let now = seconds(now_ms);
+        let until = end.map_or(now, |day| (u64::from(day) + 1) * 86_400);
+        // how a relay stands now is in the registry, and how it stood in its checks
+        let stood = match end {
+            Some(_) => Some(db.stood((i64::from(last) + 1) * 86_400_000).await?),
+            None => None,
+        };
+        let stands = |relay: &Registered| match &stood {
+            Some(stood) => (stood.get(&relay.id).copied()).unwrap_or(NOT_CHECKED),
+            None => standing(relay, now_ms),
+        };
+        let answered = db.part(|db| db.days(None, first)).await;
         let all = all.iter().filter(|relay| relay.state != Life::Alias);
         let all: Vec<One> = all
             .map(|relay| One {
                 id: relay.id,
                 url: self.shown(&relay.url),
                 known_since: seconds(relay.discovered_ms),
-                now: standing(relay, latest.get(&relay.id)),
+                now: stands(relay),
                 days: last_days(answered.as_ref().and_then(|all| all.get(&relay.id)), first),
             })
             .collect();
@@ -100,28 +110,17 @@ impl Query {
             Some(night) => db.part(|db| night.lost(days, db)).await.flatten(),
             None => None,
         };
-        let now = seconds(now_ms);
-        let until = end.map_or(now, |day| (u64::from(day) + 1) * 86_400);
         let from = until.saturating_sub(u64::from(days) * 86_400);
         let limit = usize::from(limit);
+        // before the first check nobody knows which relays give no answer, and "none" would be false
+        let is_checked = |one: &One| one.now.state != RelayState::NotChecked;
+        let is_known = all.iter().any(is_checked);
         let since = |state| {
             let of = |one: &One| one.now.since.filter(|_| one.now.state == state);
-            Some(list(
-                &all,
-                SINCE,
-                limit,
-                |one| of(one).filter(|at| *at >= from),
-                Value::At,
-            ))
+            let of = |one: &One| of(one).filter(|at| *at >= from);
+            is_known.then(|| list(&all, SINCE, limit, of, Value::At))
         };
         let was_checked = all.iter().any(|one| one.days.iter().any(Option::is_some));
-        let answered = answered.filter(|_| end.is_none() || was_checked);
-        let silent = || {
-            let of = |one: &One| silent_since(&one.days, days.into());
-            let at = |ago: u64| (u64::from(last) - ago) * 86_400;
-            let all = list(&all, SINCE, limit, |one| of(one).map(at), Value::At);
-            answered.is_some().then_some(all)
-        };
         let to = Date::from_days(last.into());
         Ok(Changes {
             as_of: now,
@@ -136,22 +135,17 @@ impl Query {
                 |one| Some(one.known_since).filter(|at| (from..=until).contains(at)),
                 Value::At,
             )),
-            no_answer: match end {
-                None => since(RelayState::NoAnswer),
-                Some(_) => silent(),
-            },
-            refuse_us: match end {
-                None => since(RelayState::Refuses),
-                Some(_) => None,
-            },
-            online_again: answered.is_some().then(|| {
+            no_answer: since(RelayState::NoAnswer),
+            refuse_us: since(RelayState::Refuses),
+            errors: since(RelayState::Error),
+            online_again: was_checked.then(|| {
                 let count = Count::new("days", "Days with no answer");
                 let again = |one: &One| again(&one.days, days.into());
                 list(
                     &all,
                     count,
                     limit,
-                    |one| again(one).filter(|_| end.is_some() || is_online(one.now.state)),
+                    |one| again(one).filter(|_| is_online(one.now.state)),
                     Value::from,
                 )
             }),
@@ -210,19 +204,6 @@ fn past_day(text: &str, today: u16) -> Result<Option<u16>, &'static str> {
     }
 }
 
-/// How many days before the last of `days` the relay began to give no answer, when that was one of the last `within` and it
-/// answered before.
-fn silent_since(days: &[Option<bool>], within: usize) -> Option<u64> {
-    let checked = days.iter().rev().enumerate();
-    let checked: Vec<(usize, bool)> = checked
-        .filter_map(|(ago, day)| Some((ago, (*day)?)))
-        .collect();
-    let silent = checked.iter().take_while(|(_, answered)| !answered);
-    let silent: Vec<usize> = silent.map(|(ago, _)| *ago).collect();
-    let first = *silent.last()?;
-    (first < within && checked.len() > silent.len()).then(|| whole(first))
-}
-
 /// The days with no answer of a relay that answered again in the last `within` days; the last of `days` is today.
 fn again(days: &[Option<bool>], within: usize) -> Option<u64> {
     let checked: Vec<(usize, bool)> = days
@@ -261,26 +242,6 @@ mod tests {
         assert_eq!(online(&[unchecked, (RelayState::NoAnswer, 1)]), Some(0));
         let answer = [(RelayState::AuthRequired, 2), (RelayState::Online, 3)];
         assert_eq!(online(&answer), Some(5));
-    }
-
-    #[test]
-    fn a_relay_began_to_give_no_answer() {
-        for (days, within, said) in [
-            ("++--", 7, Some(1)),
-            ("++.-.-.", 7, Some(3)),
-            ("+---", 3, Some(2)),
-            ("+---", 2, None),
-            // nobody knows when it began, or whether it ever answered
-            ("----", 7, None),
-            ("+--+", 7, None),
-            ("", 7, None),
-        ] {
-            let list: Vec<Option<bool>> = days
-                .chars()
-                .map(|day| (day != '.').then_some(day == '+'))
-                .collect();
-            assert_eq!(silent_since(&list, within), said, "{days} {within}");
-        }
     }
 
     #[test]

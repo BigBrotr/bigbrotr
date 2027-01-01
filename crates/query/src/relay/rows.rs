@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 
+use bigbrotr_pages::things::Standing;
 use bigbrotr_store::lookup::LiveReading;
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::OfChecks;
+use super::standing::{NOT_CHECKED, of_state};
 use crate::ReadError;
 use crate::reader::Reader;
 
@@ -20,24 +22,36 @@ const CENSUS: &str = "written_by < 128";
 /// 2020-11-01. What says to be older than the protocol is dated wrong.
 pub(super) const NOSTR: u64 = 1_604_188_800;
 
-/// What the newest checks say of a relay.
+/// What is known of a relay beside its checks.
 #[derive(Clone, Debug, Default, Row, Deserialize)]
 pub(crate) struct Latest {
     pub(crate) relay: u32,
-    /// The newest check that ran; `""` with none.
-    pub(crate) status: String,
-    pub(crate) at_ms: i64,
-    pub(crate) reason: String,
-    pub(crate) http_status: u16,
-    /// It sent a challenge (NIP-42) in 30 days.
-    pub(crate) auth_asked: bool,
-    /// Of each connection of the last two days that opened.
-    pub(crate) opened_ms: Vec<u32>,
     /// Its newest document (NIP-11): the body of one relay, the fields that the product keeps of all; `""` when it gave none.
     pub(crate) document: String,
     pub(crate) company: String,
     /// ISO 3166; `""` for an address of a CDN, which says nothing of the relay.
     pub(crate) country: String,
+}
+
+/// The checks of a relay in the last 30 days. What `relay_checks` has of its address is shown nowhere.
+#[derive(Clone, Debug, Row, Deserialize)]
+pub(crate) struct LastCheck {
+    pub(crate) relay: u32,
+    pub(crate) at_ms: i64,
+    /// What the newest one got, by `core::relay_check::Answer`, and why.
+    pub(crate) answer: String,
+    pub(crate) detail: String,
+    /// One of them got no answer before a proof of a pubkey (NIP-42).
+    pub(crate) auth_asked: bool,
+    /// Of each connection of the last two days that opened.
+    pub(crate) opened_ms: Vec<u32>,
+}
+
+#[derive(Row, Deserialize)]
+struct Stood {
+    relay: u32,
+    /// State, since, until.
+    stood: (String, i64, i64),
 }
 
 #[derive(Row, Deserialize)]
@@ -80,26 +94,28 @@ pub(super) struct Readings {
 /// A reading that did not get to its end: when it ended, the time that it did not get to, and why.
 pub(super) type CutShort = (i64, u64, u64, String);
 
+const DAY_MS: i64 = 86_400_000;
+
+fn time(ms: i64) -> String {
+    format!("fromUnixTimestamp64Milli(toInt64({ms}))")
+}
+
+fn only(of: Option<u32>) -> String {
+    of.map_or(String::new(), |relay| {
+        format!(" AND relay_url_id = {relay}")
+    })
+}
+
 impl Reader<'_> {
-    /// The newest checks of the relay `of`, or of every one.
-    pub(crate) async fn latest(
-        self,
-        of: Option<u32>,
-        today: u16,
-    ) -> Result<HashMap<u32, Latest>, ReadError> {
+    /// The document, the company and the country of the relay `of`, or of every one.
+    pub(crate) async fn latest(self, of: Option<u32>) -> Result<HashMap<u32, Latest>, ReadError> {
         let (document, only) = match of {
             Some(relay) => ("body", format!("WHERE relay_url_id = {relay}")),
             None => ("facts", String::new()),
         };
         let sql = format!(
-            "SELECT c.relay_url_id AS relay, c.l.status AS status, toUnixTimestamp64Milli(c.l.at) AS at_ms, \
-                    c.l.reason AS reason, c.l.http_status AS http_status, c.auth_asked AS auth_asked, \
-                    c.opened_ms AS opened_ms, d.document AS document, i.company AS company, i.country AS country \
-             FROM (SELECT relay_url_id, max(last) AS l, max(address).ip AS ip, max(nip11).doc AS doc, \
-                          toDate(max(challenged), 'UTC') >= toDate({today} - 30) AS auth_asked, \
-                          arrayMap(r -> assumeNotNull(r.ms), \
-                                   arrayFilter(r -> r.type = 'open' AND r.status = 'ok' AND r.ms IS NOT NULL, \
-                                               groupUniqArrayArrayIf(runs, day >= toDate({today} - 1)))) AS opened_ms \
+            "SELECT c.relay_url_id AS relay, d.document AS document, i.company AS company, i.country AS country \
+             FROM (SELECT relay_url_id, max(address).ip AS ip, max(nip11).doc AS doc \
                    FROM bigbrotr.check_day {only} GROUP BY relay_url_id) AS c \
              LEFT JOIN (SELECT sha256, argMax({document}, rule_version) AS document FROM bigbrotr.docs \
                         WHERE sha256 IN (SELECT max(nip11).doc FROM bigbrotr.check_day {only} GROUP BY relay_url_id) \
@@ -108,30 +124,69 @@ impl Reader<'_> {
                                argMax(if(cdn = '', toStringCutToZero(country), ''), edition) AS country \
                         FROM bigbrotr.ip_info GROUP BY ip) AS i ON i.ip = c.ip"
         );
-        let rows: Vec<Latest> = self.rows("newest checks", &sql).await?;
+        let rows: Vec<Latest> = self.rows("documents and hosts of the relays", &sql).await?;
         Ok(rows.into_iter().map(|row| (row.relay, row)).collect())
     }
 
-    /// The days from `first` on that have a check of the relay `of`, or of each one, and whether it answered then. An ended
-    /// day is judged once; the checks themselves say it of the newest.
+    /// The newest check of the relay `of`, or of every one, and what the others of 30 days add.
+    pub(crate) async fn last_checks(
+        self,
+        of: Option<u32>,
+        now_ms: i64,
+    ) -> Result<HashMap<u32, LastCheck>, ReadError> {
+        // an alias that is the name of a column would stand in its place in the other aggregates
+        let sql = format!(
+            "SELECT c.relay_url_id AS relay, toUnixTimestamp64Milli(max(c.at)) AS at_ms, \
+                    argMax(toString(c.answer), c.at) AS answer, argMax(toString(c.detail), c.at) AS detail, \
+                    max(c.answer = 'auth_required') AS auth_asked, \
+                    groupArrayIf(toUInt32(ifNull(c.dns_ms, 0) + ifNull(c.tcp_ms, 0) + ifNull(c.tls_ms, 0) + assumeNotNull(c.upgrade_ms)), \
+                                 c.upgrade_ms IS NOT NULL AND c.answer != 'error' AND c.at >= {}) AS opened_ms \
+             FROM bigbrotr.relay_checks AS c WHERE c.at >= {}{} GROUP BY relay",
+            time(now_ms - 2 * DAY_MS),
+            time(now_ms - 30 * DAY_MS),
+            only(of)
+        );
+        let rows: Vec<LastCheck> = self.rows("newest checks", &sql).await?;
+        Ok(rows.into_iter().map(|row| (row.relay, row)).collect())
+    }
+
+    /// How each relay stood at `at_ms`. A check says it until the next one, and for some days at most.
+    pub(crate) async fn stood(self, at_ms: i64) -> Result<HashMap<u32, Standing>, ReadError> {
+        let sql = format!(
+            "SELECT relay_url_id AS relay, \
+                    argMax((toString(state), toUnixTimestamp64Milli(since), toUnixTimestamp64Milli(until)), (at, opened_for)) AS stood \
+             FROM bigbrotr.relay_checks WHERE at < {} AND at >= {} GROUP BY relay",
+            time(at_ms),
+            time(at_ms - 30 * DAY_MS)
+        );
+        let rows: Vec<Stood> = self.rows("how the relays stood", &sql).await?;
+        let stood = |row: Stood| {
+            let (state, since_ms, until_ms) = row.stood;
+            let holds = until_ms > at_ms;
+            (
+                row.relay,
+                if holds {
+                    of_state(&state, since_ms)
+                } else {
+                    NOT_CHECKED
+                },
+            )
+        };
+        Ok(rows.into_iter().map(stood).collect())
+    }
+
+    /// The days from `first` on that have a check of the relay `of`, or of each one, and whether it answered then.
     pub(crate) async fn days(
         self,
         of: Option<u32>,
         first: u16,
-        today: u16,
     ) -> Result<HashMap<u32, Vec<(u16, bool)>>, ReadError> {
-        let only = of.map_or(String::new(), |relay| {
-            format!(" AND relay_url_id = {relay}")
-        });
         let sql = format!(
             "SELECT relay_url_id AS relay, groupArray((number, answered)) AS days FROM (\
-               SELECT relay_url_id, toUInt16(day) AS number, max(is_answered) AS answered FROM (\
-                 SELECT relay_url_id, day, h.answered + limited > 0 AS is_answered FROM bigbrotr.relay_health_day AS h FINAL \
-                 WHERE day >= toDate({first}) AND rounds > unknown{only} \
-                 UNION ALL \
-                 SELECT relay_url_id, day, arrayExists(r -> r.type = 'open' AND r.status = 'ok', runs) FROM bigbrotr.check_day \
-                 WHERE day >= toDate({today} - 2) AND notEmpty(runs){only}) \
-               GROUP BY relay_url_id, number) GROUP BY relay_url_id"
+               SELECT relay_url_id, toUInt16(toDate(at, 'UTC')) AS number, max(answer NOT IN ('silent', 'error')) AS answered \
+               FROM bigbrotr.relay_checks WHERE at >= {}{} GROUP BY relay_url_id, number) GROUP BY relay_url_id",
+            time(i64::from(first) * DAY_MS),
+            only(of)
         );
         let rows: Vec<Days> = self.rows("days of the relays", &sql).await?;
         Ok(rows.into_iter().map(|of| (of.relay, of.days)).collect())

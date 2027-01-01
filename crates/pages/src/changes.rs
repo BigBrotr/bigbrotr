@@ -27,6 +27,8 @@ pub struct Changes {
     pub new: Option<Counts>,
     pub no_answer: Option<Counts>,
     pub refuse_us: Option<Counts>,
+    /// Their host answers, and not as a relay.
+    pub errors: Option<Counts>,
     /// With the days that they gave no answer.
     pub online_again: Option<Counts>,
     pub events_by_day: Option<OverTime>,
@@ -55,6 +57,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("new", "new"),
     ("no-answer", "no_answer"),
     ("refuse-us", "refuse_us"),
+    ("errors", "errors"),
     ("online-again", "online_again"),
     ("no-longer-found", "no_longer_found"),
     ("on-no-relay", "on_no_relay"),
@@ -90,6 +93,7 @@ pub fn page(c: &Changes) -> Page {
         some("new", "New", &c.new, new).open(),
         some("no-answer", "No answer", &c.no_answer, relays("no_answer")).open(),
         some("refuse-us", "Refuse us", &c.refuse_us, relays("refuses")).open(),
+        some("errors", "Answer with an error", &c.errors, relays("error")).open(),
         some(
             "online-again",
             "Online again",
@@ -97,16 +101,19 @@ pub fn page(c: &Changes) -> Page {
             relays("online"),
         )
         .open(),
-    ]);
-    of_relays.push(vec![
         some(
             "no-longer-found",
             "No longer found",
             &c.no_longer_found,
             statistic("no-longer-found"),
         ),
-        at.counts("on-no-relay", "On no relay", "Written in", &c.on_no_relay),
     ]);
+    of_relays.push(vec![at.counts(
+        "on-no-relay",
+        "On no relay",
+        "Written in",
+        &c.on_no_relay,
+    )]);
     let mut of_events = vec![vec![
         by_day.note("By the time written in them."),
         at.counts("unusual-days", "Unusual days", "Day", &c.unusual_days),
@@ -147,6 +154,7 @@ pub(crate) fn in_short(c: &Changes, at: At) -> Section {
         first("New", &c.new),
         first("No answer", &c.no_answer),
         first("Refuse us", &c.refuse_us),
+        first("Answer with an error", &c.errors),
         first("Online again", &c.online_again),
     ];
     let mut parts = vec![Part::Facts(relays)];

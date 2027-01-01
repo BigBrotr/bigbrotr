@@ -70,11 +70,11 @@ impl Reader<'_> {
         Ok(not_valid(&all))
     }
 
-    /// The connections that the census tried in the last day, one for each check of a relay.
+    /// The checks of the last day: each connection to a relay, and each hour in which one was heard.
     async fn checks_in_a_day(self, now_ms: i64) -> Result<u64, ReadError> {
         let sql = format!(
-            "SELECT count() FROM bigbrotr.checks WHERE type = 'open' AND written_by < 128 AND status != 'skip' \
-             AND at >= fromUnixTimestamp64Milli(toInt64({now_ms} - {DAY_MS}))"
+            "SELECT uniqExact(relay_url_id, at, opened_for) FROM bigbrotr.relay_checks \
+             WHERE at >= fromUnixTimestamp64Milli(toInt64({now_ms} - {DAY_MS}))"
         );
         let all: Vec<u64> = self.rows("checks of a day", &sql).await?;
         Ok(all.into_iter().sum())

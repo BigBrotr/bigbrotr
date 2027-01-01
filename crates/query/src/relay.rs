@@ -25,7 +25,7 @@ use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
 use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered, Socket};
 
-use self::rows::{Checked, Latest, Readings};
+use self::rows::{Checked, LastCheck, Readings};
 use self::standing::{found_in, of_detail, seconds, standing, words};
 use crate::doors::of_relay;
 use crate::reader::{Pages, Reader, whole};
@@ -143,10 +143,11 @@ impl Query {
         let id = relay.id;
         let others = db.registry(lookup::addresses(&self.store, id)).await?;
         let urls: Vec<u32> = others.iter().map(|other| other.id).chain([id]).collect();
-        // without the last checks nobody knows how it stands, and "not checked" would be false
-        let latest = db.latest(Some(id), today).await?.remove(&id);
+        let latest = db.latest(Some(id)).await?.remove(&id);
+        let last = db.part(|db| db.last_checks(Some(id), now_ms)).await;
+        let last = last.and_then(|mut all| all.remove(&id));
         let first = today.saturating_sub(DAYS - 1);
-        let days = db.part(|db| db.days(Some(id), first, today)).await;
+        let days = db.part(|db| db.days(Some(id), first)).await;
         let days = last_days(days.as_ref().and_then(|all| all.get(&id)), first);
         let checks = db.part(|db| db.checks(id, of_checks, pages.part("checks")));
         let checks = checks.await.map(|rows| {
@@ -165,7 +166,7 @@ impl Query {
             .await
             .flatten();
 
-        let now = standing(relay, latest.as_ref());
+        let now = standing(relay, now_ms);
         let document = latest
             .as_ref()
             .and_then(|last| stated::object(&last.document));
@@ -191,14 +192,11 @@ impl Query {
             as_of: seconds(now_ms),
             url: relay.url.clone(),
             now,
-            checked_at: latest
+            checked_at: last.as_ref().map(|last| seconds(last.at_ms)),
+            words: last
                 .as_ref()
-                .filter(|last| last.at_ms > 0)
-                .map(|last| seconds(last.at_ms)),
-            words: latest
-                .as_ref()
-                .filter(|last| !has_answered && last.status == "fail")
-                .map(|last| words(&last.reason, last.http_status).to_owned()),
+                .filter(|_| !has_answered)
+                .and_then(|last| Some(last.why()?.to_owned())),
             excluded_since: (relay.state == Life::Excluded).then(|| seconds(relay.state_at_ms)),
             known_since: seconds(relay.discovered_ms),
             found_in: Some(found_in(&relay.discovered_source)),
@@ -207,7 +205,7 @@ impl Query {
                 false => self.near(&relay.url, db).await,
             },
             names,
-            found: found(relay, latest.as_ref(), readings.as_ref(), certificate),
+            found: found(relay, last.as_ref(), readings.as_ref(), certificate),
             stated,
             other_addresses: others
                 .iter()
@@ -221,7 +219,7 @@ impl Query {
             network: relay.network.as_str(),
             answered: answered(&days),
             days,
-            opened_in_ms: latest.as_ref().and_then(|last| median(&last.opened_ms)),
+            opened_in_ms: last.as_ref().and_then(|last| median(&last.opened_ms)),
             asked: asked.chosen.clone(),
             checks,
             read_back,
@@ -449,7 +447,8 @@ fn check(row: &Checked) -> Check {
         "online" => RelayState::Online,
         "auth_required" => RelayState::AuthRequired,
         "silent" => RelayState::NoAnswer,
-        // it says no, or not now; or its host answers and is no relay
+        "error" => RelayState::Error,
+        // it says no, or not now
         _ => RelayState::Refuses,
     };
     let opened_for = TYPES.into_iter().find(|name| *name == row.purpose);
@@ -475,15 +474,13 @@ fn check(row: &Checked) -> Check {
 
 fn found(
     relay: &Registered,
-    latest: Option<&Latest>,
+    last: Option<&LastCheck>,
     readings: Option<&Readings>,
     certificate_until: Option<u64>,
 ) -> Found {
     let compared = readings.filter(|all| all.compared > 0);
     Found {
-        auth_asked: latest
-            .filter(|last| last.at_ms > 0)
-            .map(|last| last.auth_asked || relay.auth_required),
+        auth_asked: last.map(|last| last.auth_asked || relay.auth_required),
         not_valid: readings.map(|all| not_valid(&all.not_valid)),
         ids_listed: compared.map(|all| all.ids_listed),
         ids_not_given: compared.map(|all| all.ids_not_given),

@@ -27,7 +27,8 @@ use crate::error::invalid;
 use crate::kind::{families, nips};
 use crate::reader::{Reader, whole};
 use crate::relay::day_of;
-use crate::relay::standing::{seconds, standing, words as reason};
+use crate::relay::rows::LastCheck;
+use crate::relay::standing::{seconds, standing};
 use crate::{Budget, Query, ReadError};
 
 const ZAP: u16 = 9735;
@@ -264,18 +265,15 @@ impl Query {
 
     async fn online(&self, now_ms: i64, db: Reader<'_>) -> Result<Online, ReadError> {
         let all = self.registry(db, now_ms).await?;
-        let latest = db.latest(None, day_of(now_ms)).await?;
+        let latest = db.last_checks(None, now_ms).await?;
         let mut states: BTreeMap<RelayState, u64> = BTreeMap::new();
         let mut errors: HashMap<&'static str, u64> = HashMap::new();
         for relay in all.iter().filter(|relay| relay.state != Life::Alias) {
-            let last = latest.get(&relay.id);
-            let state = standing(relay, last).state;
+            let state = standing(relay, now_ms).state;
             *states.entry(state).or_default() += 1;
-            let failed = last.filter(|last| !is_online(state) && last.status == "fail");
-            if let Some(last) = failed {
-                *errors
-                    .entry(reason(&last.reason, last.http_status))
-                    .or_default() += 1;
+            let last = latest.get(&relay.id).filter(|_| !is_online(state));
+            if let Some(why) = last.and_then(LastCheck::why) {
+                *errors.entry(why).or_default() += 1;
             }
         }
         let mut errors: Vec<(&'static str, u64)> = errors.into_iter().collect();

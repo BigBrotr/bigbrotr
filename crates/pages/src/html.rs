@@ -364,7 +364,7 @@ fn mark(sign: Sign) -> &'static str {
         Sign::Part => r#"<i class="m half"></i>"#,
         Sign::Was => r#"<i class="m was"></i>"#,
         Sign::Refuses => r#"<i class="m shut"></i>"#,
-        Sign::No | Sign::NoAnswer => r#"<i class="m no"></i>"#,
+        Sign::No | Sign::NoAnswer | Sign::Error => r#"<i class="m no"></i>"#,
         Sign::Unknown => r#"<i class="m not"></i>"#,
     }
 }

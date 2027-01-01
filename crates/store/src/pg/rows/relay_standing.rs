@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::relay_check::{Answer, Failing, Standing, State};
 use bigbrotr_core::{RelayId, unix_ms};
-use tokio_postgres::GenericClient;
+use tokio_postgres::{GenericClient, Row};
 
 use super::get;
 use crate::{Error, pg_error};
@@ -78,44 +78,47 @@ pub async fn write(c: &impl GenericClient, rows: &[(RelayId, Standing)]) -> Resu
     Ok(())
 }
 
+/// The columns that `of_row` takes, of `relay_standing` as `w`.
+pub(crate) const COLUMNS: &str = "w.state, w.since, w.until, w.answered_at, w.next_at, \
+                                  w.failing, w.failing_since, w.failing_until, w.doubt";
+
+/// From `COLUMNS`, which begin at `first`; `None` where a join found no row.
+pub(crate) fn of_row(r: &Row, first: usize, at: &str) -> Result<Option<Standing>, Error> {
+    let maybe = |n| Ok::<_, Error>(get::<Option<SystemTime>>(r, first + n, at)?.map(unix_ms));
+    let Some(state) = get::<Option<&str>>(r, first, at)? else {
+        return Ok(None);
+    };
+    let word: Option<&str> = get(r, first + 5, at)?;
+    let doubt: Option<f64> = get(r, first + 8, at)?;
+    // The table takes all four or none.
+    let failing = match (word, maybe(6)?, maybe(7)?, doubt) {
+        (Some(word), Some(since_ms), Some(until_ms), Some(doubt)) => Some(Failing {
+            is_error: word == failing_word(true),
+            since_ms,
+            until_ms,
+            doubt,
+        }),
+        _ => None,
+    };
+    Ok(Some(Standing {
+        // The table takes no other word.
+        state: state_of(state),
+        since_ms: unix_ms(get(r, first + 1, at)?),
+        until_ms: unix_ms(get(r, first + 2, at)?),
+        answered_ms: maybe(3)?,
+        failing,
+        next_ms: unix_ms(get(r, first + 4, at)?),
+    }))
+}
+
 pub async fn read(c: &impl GenericClient) -> Result<Vec<(RelayId, Standing)>, Error> {
     let at = "read how the relays stand";
-    let rows = c
-        .query(
-            "SELECT relay_url_id, state, since, until, answered_at, next_at, \
-                    failing, failing_since, failing_until, doubt FROM relay_standing",
-            &[],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    rows.iter()
-        .map(|r| {
-            let maybe = |n| Ok::<_, Error>(get::<Option<SystemTime>>(r, n, at)?.map(unix_ms));
-            let word: Option<&str> = get(r, 6, at)?;
-            let (since, until, doubt) = (maybe(7)?, maybe(8)?, get::<Option<f64>>(r, 9, at)?);
-            // The table takes all four or none.
-            let failing = match (word, since, until, doubt) {
-                (Some(word), Some(since_ms), Some(until_ms), Some(doubt)) => Some(Failing {
-                    is_error: word == failing_word(true),
-                    since_ms,
-                    until_ms,
-                    doubt,
-                }),
-                _ => None,
-            };
-            let standing = Standing {
-                // The table takes no other word.
-                state: state_of(get(r, 1, at)?),
-                since_ms: unix_ms(get(r, 2, at)?),
-                until_ms: unix_ms(get(r, 3, at)?),
-                answered_ms: maybe(4)?,
-                failing,
-                next_ms: unix_ms(get(r, 5, at)?),
-            };
-            Ok((
-                RelayId(u32::try_from(get::<i32>(r, 0, at)?).unwrap_or(0)),
-                standing,
-            ))
-        })
-        .collect()
+    let sql = format!("SELECT w.relay_url_id, {COLUMNS} FROM relay_standing w");
+    let rows = c.query(&sql, &[]).await.map_err(pg_error(at))?;
+    let mut all = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let relay = RelayId(u32::try_from(get::<i32>(r, 0, at)?).unwrap_or(0));
+        all.extend(of_row(r, 1, at)?.map(|standing| (relay, standing)));
+    }
+    Ok(all)
 }

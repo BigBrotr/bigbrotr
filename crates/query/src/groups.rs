@@ -12,7 +12,7 @@ use bigbrotr_pages::things::{Names, RelayState};
 
 use crate::changes::online;
 use crate::reader::{Pages, Reader, whole};
-use crate::relay::{day_of, standing::seconds, standing::standing, stated};
+use crate::relay::{standing::seconds, standing::standing, stated};
 use crate::{Budget, Query, ReadError};
 
 /// So many groups of each sort stand beside the others.
@@ -69,7 +69,7 @@ impl Query {
         };
         let counted = night.relays(db).await?;
         let all = self.registry(db, now_ms).await?;
-        let latest = db.latest(None, day_of(now_ms)).await?;
+        let latest = db.latest(None).await?;
         let all = all.iter().filter(|relay| relay.state != Life::Alias);
         let all = all.filter(|relay| counted.contains_key(&relay.id));
         let all: Vec<One> = all
@@ -79,7 +79,7 @@ impl Query {
                 let stated = document.as_ref().map(stated::stated).unwrap_or_default();
                 let software = stated.software.unwrap_or_default();
                 One {
-                    now: standing(relay, latest).state,
+                    now: standing(relay, now_ms).state,
                     company: latest.map_or(String::new(), |last| last.company.clone()),
                     country: latest.map_or(String::new(), |last| last.country.clone()),
                     // each version is the same software

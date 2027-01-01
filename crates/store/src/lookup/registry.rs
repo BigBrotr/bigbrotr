@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::pace::{HostPlan, OwnHosts, host_part};
+use bigbrotr_core::relay_check::Standing;
 use bigbrotr_core::relay_state::{self, NotAsked, Relay, Words, is_imported};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{self, RelayUrl};
@@ -17,6 +18,7 @@ use super::relay::system_time;
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
 use crate::pg::rows::health;
+use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{NoLive, Socket};
 use crate::{Error, Store, pg_error};
 
@@ -124,6 +126,8 @@ pub struct Registered {
     pub seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     pub auth_required: bool,
+    /// How it stood after its last check (`relay_standing`); `None` before the first.
+    pub stands: Option<Standing>,
 }
 
 impl Registered {
@@ -202,11 +206,14 @@ fn select(log: Log) -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at, r.state_at \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, r.alias_at, r.state_at, \
+           {} \
          FROM relay_url r \
          JOIN host h ON h.id = r.host \
+         LEFT JOIN relay_standing w ON w.relay_url_id = r.id \
          LEFT JOIN relay_url a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
         health::word(),
+        relay_standing::COLUMNS,
         health::BESIDE,
     )
 }
@@ -426,6 +433,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         last_error: get(r, 19, at)?,
         silent_since_ms: ms(20)?,
         no_live: get(r, 21, at)?,
+        stands: relay_standing::of_row(r, 24, at)?,
     })
 }
 

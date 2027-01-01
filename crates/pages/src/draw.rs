@@ -64,7 +64,7 @@ pub(crate) fn field(field: &Where, out: &mut Markup) {
             Sign::Part => &["half"],
             Sign::Was => &["", "hole"],
             Sign::Refuses => &["", "slot"],
-            Sign::No | Sign::NoAnswer => &["no"],
+            Sign::No | Sign::NoAnswer | Sign::Error => &["no"],
             Sign::Unknown => &["not"],
         };
         for class in classes.iter().filter(|_| !squares.is_empty()) {
@@ -124,7 +124,7 @@ fn area(x: f64, w: f64, top: f64, bottom: f64, out: &mut Markup) {
 pub(crate) fn days(signs: &[Sign], out: &mut Markup) {
     let of_relay = signs
         .iter()
-        .any(|s| matches!(s, Sign::NoAnswer | Sign::Refuses));
+        .any(|s| matches!(s, Sign::NoAnswer | Sign::Error | Sign::Refuses));
     let days = |sign| signs.iter().filter(|s| **s == sign).count();
     let checked = signs.len() - days(Sign::Unknown);
     let word = if of_relay { "online" } else { "found" };
@@ -142,7 +142,7 @@ pub(crate) fn days(signs: &[Sign], out: &mut Markup) {
             Sign::Yes if of_relay => ("up", 72.0),
             Sign::Yes | Sign::Part => ("has", 0.0),
             Sign::Was | Sign::No => ("up", 72.0),
-            Sign::Refuses => ("dn", 40.0),
+            Sign::Refuses | Sign::Error => ("dn", 40.0),
             Sign::NoAnswer => ("dn", 0.0),
         };
         out.raw("<path").class(class).raw(r#" d=""#);

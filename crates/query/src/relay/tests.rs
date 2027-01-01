@@ -9,11 +9,12 @@ use bigbrotr_pages::things::RelayState;
 use serde_json::{Map, Value, json};
 
 use super::reach::read_back;
-use super::rows::{Checked, Latest};
-use super::standing::{of_check, standing, words};
+use super::rows::Checked;
+use super::standing::standing;
 use super::stated::{changes, stated};
 use super::{DAYS, OfChecks, answered, check, is_near, last_days, median, near_to, not_valid};
 use bigbrotr_core::doc::{Health, Network, RelayState as Life};
+use bigbrotr_core::relay_check::{Standing, State};
 use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_store::lookup::Registered;
 
@@ -45,130 +46,55 @@ fn registered(url: &str) -> Registered {
         silent_since_ms: None,
         seen_on_no_other: None,
         auth_required: false,
-    }
-}
-
-fn last(status: &str, reason: &str) -> Latest {
-    Latest {
-        status: status.to_owned(),
-        reason: reason.to_owned(),
-        at_ms: 9_000,
-        ..Latest::default()
+        stands: None,
     }
 }
 
 #[test]
-fn a_check_says_one_thing() {
-    use RelayState::{AuthRequired, NoAnswer, NotChecked, Online, Refuses};
-    let cases = [
-        ("ok", "", 0, Online),
-        ("fail", "timeout", 0, NoAnswer),
-        ("fail", "http", 502, NoAnswer),
-        ("fail", "http", 429, Refuses),
-        ("fail", "http", 403, Refuses),
-        ("fail", "rate-limited", 0, Refuses),
-        ("fail", "auth-required", 0, AuthRequired),
-        ("fail", "payment-required", 0, Online),
-        ("unknown", "monitor", 0, NotChecked),
-        ("", "", 0, NotChecked),
-    ];
-    for (status, reason, http, wanted) in cases {
-        assert_eq!(
-            of_check(status, reason, http),
-            wanted,
-            "{status} {reason} {http}"
-        );
-    }
-    assert_eq!(words("http 502", 0), words("http", 502));
-}
-
-#[test]
-fn the_registry_speaks_before_the_last_check() {
-    let up = registered("wss://one.example");
-    let with = |change: fn(&mut Registered)| {
-        let mut relay = up.clone();
-        change(&mut relay);
-        relay
+fn a_relay_stands_as_its_last_check_says_until_that_is_too_old() {
+    let of = |state, until_ms| {
+        let stands = Standing {
+            state,
+            since_ms: 5_000,
+            until_ms,
+            ..Standing::new(0)
+        };
+        Registered {
+            stands: Some(stands),
+            ..registered("wss://one.example")
+        }
     };
-    let failed = last("fail", "timeout");
-    type Case<'a> = (
-        &'a str,
-        Registered,
-        Option<&'a Latest>,
-        RelayState,
-        Option<u64>,
-    );
-    let cases: [Case<'_>; 9] = [
+    let holds = |state| of(state, 20_000);
+    let excluded = Registered {
+        state: Life::Excluded,
+        ..holds(State::Online)
+    };
+    let off = Registered {
+        not_asked: Some(NotAsked::NetworkOff),
+        ..holds(State::Online)
+    };
+    let cases = [
+        (holds(State::Online), RelayState::Online, Some(5)),
         (
-            "one failed check",
-            up.clone(),
-            Some(&failed),
-            RelayState::Online,
-            None,
-        ),
-        (
-            "auth",
-            with(|r| r.auth_required = true),
-            None,
+            holds(State::AuthRequired),
             RelayState::AuthRequired,
-            None,
-        ),
-        (
-            "down",
-            with(|r| {
-                r.health = Some(Health::Down);
-                r.silent_since_ms = Some(5_000);
-            }),
-            Some(&failed),
-            RelayState::NoAnswer,
             Some(5),
         ),
+        (holds(State::Refuses), RelayState::Refuses, Some(5)),
+        (holds(State::NoAnswer), RelayState::NoAnswer, Some(5)),
+        (holds(State::NotChecked), RelayState::NotChecked, None),
+        (of(State::NoAnswer, 9_000), RelayState::NotChecked, None),
         (
-            "down, since a time that is not known",
-            with(|r| r.health = Some(Health::Down)),
-            Some(&failed),
-            RelayState::NoAnswer,
-            Some(9),
-        ),
-        (
-            "refuses, whatever the word says",
-            with(|r| r.refused_since_ms = Some(7_000)),
-            None,
-            RelayState::Refuses,
-            Some(7),
-        ),
-        (
-            "no word, a check",
-            with(|r| r.health = Some(Health::Unknown)),
-            Some(&failed),
-            RelayState::NoAnswer,
-            Some(9),
-        ),
-        (
-            "no word, no check",
-            with(|r| r.health = None),
-            None,
+            registered("wss://one.example"),
             RelayState::NotChecked,
             None,
         ),
-        (
-            "excluded",
-            with(|r| r.state = Life::Excluded),
-            Some(&failed),
-            RelayState::NotChecked,
-            None,
-        ),
-        (
-            "its network is off",
-            with(|r| r.not_asked = Some(NotAsked::NetworkOff)),
-            Some(&failed),
-            RelayState::NotChecked,
-            None,
-        ),
+        (excluded, RelayState::NotChecked, None),
+        (off, RelayState::NotChecked, None),
     ];
-    for (what, relay, latest, state, since) in cases {
-        let now = standing(&relay, latest);
-        assert_eq!((now.state, now.since), (state, since), "{what}");
+    for (i, (relay, state, since)) in cases.into_iter().enumerate() {
+        let now = standing(&relay, 10_000);
+        assert_eq!((now.state, now.since), (state, since), "{i}");
     }
 }
 
@@ -341,7 +267,7 @@ fn a_check_is_one_connection() {
         (
             "error",
             "http-404",
-            RelayState::Refuses,
+            RelayState::Error,
             "nothing at this address (HTTP 404)",
         ),
         (

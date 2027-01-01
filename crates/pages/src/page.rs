@@ -424,6 +424,8 @@ pub enum Sign {
     /// No longer found.
     Was,
     Refuses,
+    /// An answer that is none of a relay.
+    Error,
     /// Not found.
     No,
     NoAnswer,

@@ -68,6 +68,7 @@ pub const CHOICES: [Choice; 15] = [
             ("online", "Online"),
             ("auth_required", "Online, auth required"),
             ("refuses", "Refuses us"),
+            ("error", "Answers with an error"),
             ("no_answer", "No answer"),
             ("not_checked", "Not checked yet"),
         ],

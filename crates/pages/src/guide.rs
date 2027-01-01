@@ -46,13 +46,20 @@ const COPY: [(&str, &str); 5] = [
     ),
 ];
 
-const RELAY: [(&str, &str); 5] = [
+const RELAY: [(&str, &str); 6] = [
     ("Online", "it answers"),
     (
         "Online, auth required",
         "it answers, and wants the pubkey of the reader (NIP-42)",
     ),
-    ("Refuses us", "it answers and closes our question"),
+    (
+        "Refuses us",
+        "HTTP 403 or 429, or it closes what we ask: \"blocked\"",
+    ),
+    (
+        "Answers with an error",
+        "the host answers, and not as a relay, again and again: HTTP 502, a page, an event with a wrong signature",
+    ),
     ("No answer since …", "each check since then failed"),
     (
         "Not checked yet",

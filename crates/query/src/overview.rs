@@ -14,7 +14,7 @@ use crate::changes::{self, WEEK};
 use crate::counted::{Night, Number, Sum, kinds_of, over_months};
 use crate::installation::Installation;
 use crate::reader::Reader;
-use crate::relay::{day_of, standing::seconds, standing::standing};
+use crate::relay::{standing::seconds, standing::standing};
 use crate::this_installation::{reading_back, since};
 use crate::{Budget, Query, ReadError};
 
@@ -105,10 +105,9 @@ impl Query {
         db: Reader<'_>,
     ) -> Result<Vec<RelayState>, ReadError> {
         let mut all = self.registry(db, now_ms).await?;
-        let latest = db.latest(None, day_of(now_ms)).await?;
         all.retain(|relay| relay.state != Life::Alias);
         all.sort_by_key(|relay| relay.id);
-        let state = |relay| standing(relay, latest.get(&relay.id)).state;
+        let state = |relay| standing(relay, now_ms).state;
         Ok(all.iter().map(state).collect())
     }
 }

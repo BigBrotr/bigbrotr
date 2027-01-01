@@ -1,6 +1,17 @@
 {
   "as_of": 1798750691,
   "asked": {},
+  "errors": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "relay": "wss://hazelfield.example",
+        "since": 1798491491
+      }
+    ],
+    "total": 1
+  },
   "events_by_day": {
     "now": {
       "events": {

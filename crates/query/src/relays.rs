@@ -77,9 +77,9 @@ impl Query {
         let today = day_of(now_ms);
         let first = today.saturating_sub(DAYS - 1);
         let all = self.registry(db, now_ms).await?;
-        // without the last checks every filter and every number here would be false, so there is no answer
-        let latest = db.latest(None, today).await?;
-        let days = db.part(|db| db.days(None, first, today)).await;
+        // without these the filters by software, country and company would be false, so there is no answer
+        let latest = db.latest(None).await?;
+        let days = db.part(|db| db.days(None, first)).await;
         // an empty list of days is "no data"
         let days = days.unwrap_or_default();
         let night = db.part(Reader::night).await.flatten();
@@ -102,7 +102,7 @@ impl Query {
             One {
                 row: Row {
                     relay: self.shown(&relay.url),
-                    now: standing(relay, latest),
+                    now: standing(relay, now_ms),
                     days: last_days(days.get(&relay.id), first),
                     stated: stated.map(|stated| Terms {
                         writes: stated.writes,
@@ -156,14 +156,8 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
             Box::new(move |one, _| one.row.relay.to_lowercase().contains(&words))
         }
         "now" => {
-            let state = match value {
-                "online" => RelayState::Online,
-                "auth_required" => RelayState::AuthRequired,
-                "refuses" => RelayState::Refuses,
-                "no_answer" => RelayState::NoAnswer,
-                "not_checked" => RelayState::NotChecked,
-                _ => return Err("online, auth_required, refuses, no_answer or not_checked"),
-            };
+            let words = "online, auth_required, refuses, error, no_answer or not_checked";
+            let state = RelayState::of_word(value).ok_or(words)?;
             Box::new(move |one, _| one.row.now.state == state)
         }
         "no_answer_for" => {

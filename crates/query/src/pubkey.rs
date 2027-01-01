@@ -169,11 +169,8 @@ impl Query {
         });
         let days = match &on {
             Some(_) => {
-                let (today, first) = (
-                    day_of(now_ms),
-                    day_of(now_ms).saturating_sub(MONTH_DAYS - 1),
-                );
-                let days = db.part(|db| db.days(None, first, today)).await;
+                let first = day_of(now_ms).saturating_sub(MONTH_DAYS - 1);
+                let days = db.part(|db| db.days(None, first)).await;
                 days.map(|days| (days, first))
             }
             None => None,
@@ -252,7 +249,6 @@ impl Query {
         db: Reader<'_>,
     ) -> Result<Relays, ReadError> {
         let all = self.registry(db, now_ms).await?;
-        let latest = db.latest(None, day_of(now_ms)).await?;
         let ids: HashMap<&str, u32> = all.iter().map(|one| (one.url.as_str(), one.id)).collect();
         let main = |one: &Registered| {
             let of = one.alias_of.as_deref().and_then(|url| ids.get(url));
@@ -263,7 +259,7 @@ impl Query {
             .into_iter()
             .filter(|relay| relay.state != Life::Alias)
             .map(|relay| {
-                let now = standing(&relay, latest.get(&relay.id));
+                let now = standing(&relay, now_ms);
                 (relay, now)
             })
             .collect();

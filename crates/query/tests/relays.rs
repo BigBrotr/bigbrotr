@@ -57,6 +57,9 @@ async fn record() -> TempDb {
                           (6, 'wss://six.example', 'active', 'unknown', NULL, 2)) v (id, url, state, health, of, days); \
              INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', now(), 'running', now(), '{{}}'); \
              INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES (1, now(), 'connected', 0); \
+             INSERT INTO relay_standing (relay_url_id, state, since, until, answered_at, next_at) \
+               SELECT v.id, v.state, now() - v.days * interval '1 day', now() + interval '1 day', now(), now() \
+               FROM (VALUES (1, 'online', 9), (3, 'no_answer', 3), (5, 'online', 9)) v (id, state, days); \
              INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
                SELECT 1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 0, jsonb_build_object('collect', \
                  jsonb_build_object('at_ms', s * 1000, 'since_ms', (s - 7500) * 1000)) FROM (SELECT extract(epoch FROM now())::bigint s); \
@@ -91,6 +94,7 @@ async fn record() -> TempDb {
     )
     .await;
     checks(&db).await;
+    connections(&db).await;
     readings(&db).await;
     db
 }
@@ -144,24 +148,6 @@ async fn checks(db: &TempDb) {
         rows.join(", ")
     );
     run(db, &sql).await;
-    // three connections, the newest one of them a live one that goes on
-    let seen = |seconds: u64, opened_for: &str, answer: &str, detail: &str, ms: &str| {
-        format!(
-            "(1, {}, '{opened_for}', '{answer}', '{detail}', 'online', now64(3), now64(3), 4, 30, 40, 26, {ms})",
-            ago(seconds)
-        )
-    };
-    let rows = [
-        seen(59, "live", "online", "", "50"),
-        seen(7_260, "reading", "silent", "no-answer", "NULL"),
-        seen(14_460, "check", "error", "HTTP 502", "NULL"),
-    ];
-    let sql = format!(
-        "INSERT INTO relay_checks (relay_url_id, at, opened_for, answer, detail, state, since, until, dns_ms, tcp_ms, tls_ms, \
-                                   upgrade_ms, answer_ms) VALUES {}",
-        rows.join(", ")
-    );
-    run(db, &sql).await;
     run(
         db,
         "INSERT INTO certs (fingerprint, not_after) VALUES (unhex(repeat('0c', 32)), toDateTime(2000000000))",
@@ -192,6 +178,51 @@ async fn checks(db: &TempDb) {
     let sql = format!(
         "INSERT INTO relay_health_day (relay_url_id, day, rounds, answered, failed, unknown, doc, doc_norm) VALUES {}",
         days.join(", ")
+    );
+    run(db, &sql).await;
+}
+
+/// 1 answered but for two times, 3 gives no answer since three days. What was said holds for two days.
+async fn connections(db: &TempDb) {
+    // what it was opened for, what came; and the state that it makes, since when
+    let row = |relay: u32,
+               seconds: u64,
+               [opened_for, got, why]: [&str; 3],
+               (state, since): (&str, u64),
+               ms: &str| {
+        let at = ago(seconds);
+        format!(
+            "({relay}, {at}, '{opened_for}', '{got}', '{why}', '{state}', {}, {at} + toIntervalDay(2), {ms})",
+            ago(since)
+        )
+    };
+    let none = "NULL, NULL, NULL, NULL, NULL";
+    let online = ("online", 200 * DAY);
+    let one = |seconds, came, ms: &str| row(1, seconds, came, online, ms);
+    let three = |seconds, got, why, state| row(3, seconds, ["check", got, why], state, none);
+    let gone = ("no_answer", 3 * DAY);
+    let rows = [
+        one(60, ["live", "online", ""], "4, 30, 40, 26, 50"),
+        one(
+            7_260,
+            ["reading", "silent", "no-answer"],
+            "4, 30, 40, 226, NULL",
+        ),
+        one(14_460, ["check", "error", "HTTP 502"], none),
+        one(9 * DAY, ["check", "online", ""], none),
+        one(11 * DAY, ["check", "silent", "timeout"], none),
+        one(20 * DAY, ["check", "online", ""], none),
+        one(200 * DAY, ["check", "online", ""], none),
+        three(5 * DAY, "online", "", ("online", 5 * DAY)),
+        three(3 * DAY, "silent", "no-name", ("online", 5 * DAY)),
+        three(3 * DAY - 90, "silent", "no-name", gone),
+        three(DAY + 60, "silent", "no-name", gone),
+        three(60, "silent", "no-name", gone),
+    ];
+    let sql = format!(
+        "INSERT INTO relay_checks (relay_url_id, at, opened_for, answer, detail, state, since, until, dns_ms, tcp_ms, tls_ms, \
+                                   upgrade_ms, answer_ms) VALUES {}",
+        rows.join(", ")
     );
     run(db, &sql).await;
 }
@@ -283,7 +314,7 @@ async fn a_relay_has_what_its_rows_say() {
     // by its other address too
     let r = one("wss://tidewater.example/inbox", &usual).await.unwrap();
     assert_eq!(r.url, "wss://tidewater.example");
-    assert_eq!((r.now.state, r.now.since), (RelayState::Online, None));
+    assert_eq!(r.now.state, RelayState::Online);
     let others: Vec<&str> = r
         .other_addresses
         .iter()
@@ -300,7 +331,7 @@ async fn a_relay_has_what_its_rows_say() {
         (Some("One"), Some(500))
     );
 
-    // the days: one with no word and the old one are left out; today is from the checks
+    // the days: one with no check and the old one are left out
     let day = |ago: usize| r.days[89 - ago];
     assert_eq!(r.days.len(), 90);
     assert_eq!(
@@ -309,15 +340,11 @@ async fn a_relay_has_what_its_rows_say() {
     );
 
     let checks = r.checks.as_ref().unwrap();
-    assert_eq!((checks.total, checks.next.as_deref()), (Some(3), None));
+    assert_eq!((checks.total, checks.next.as_deref()), (Some(7), None));
     let states: Vec<RelayState> = checks.rows.iter().map(|check| check.now).collect();
     assert_eq!(
-        states,
-        [
-            RelayState::Online,
-            RelayState::NoAnswer,
-            RelayState::Refuses
-        ]
+        states[..3],
+        [RelayState::Online, RelayState::NoAnswer, RelayState::Error]
     );
     assert_eq!(checks.rows[0].first_event_in_ms, Some(50));
     assert_eq!(checks.rows[0].steps.unwrap().tls_ms, 40);
@@ -376,7 +403,10 @@ async fn a_relay_has_what_its_rows_say() {
         .await
         .unwrap();
     let second = second.checks.unwrap();
-    assert_eq!((second.first, second.rows.len(), second.next), (3, 1, None));
+    assert_eq!(
+        (second.first, second.rows.len(), second.next.as_deref()),
+        (3, 2, Some("checks-4"))
+    );
     let chosen = |name, value: &str| RelayAsked {
         chosen: Asked(vec![(name, value.to_owned())]),
         limit: 50,
@@ -384,7 +414,12 @@ async fn a_relay_has_what_its_rows_say() {
     for (name, value, types) in [
         ("type", "reading", &["reading"][..]),
         ("since", "3h", &["live", "reading"]),
-        ("until", "1h", &["reading", "check"]),
+        ("type", "live", &["live"]),
+        (
+            "until",
+            "1h",
+            &["reading", "check", "check", "check", "check", "check"],
+        ),
         ("until", "2000-01-01", &[]),
     ] {
         let of = one("wss://tidewater.example", &chosen(name, value))
@@ -564,9 +599,10 @@ async fn what_the_nights_counted_stands_at_its_relay() {
         (
             relays(&week.new),
             relays(&week.no_answer),
-            relays(&week.refuse_us)
+            relays(&week.refuse_us),
+            relays(&week.errors)
         ),
-        (Some(1), Some(1), Some(0))
+        (Some(1), Some(1), Some(0), Some(0))
     );
     let month = Asked(vec![("period", "month".to_owned())]);
     let month = q.changes(month, 50, ANSWER).await.unwrap();
@@ -574,14 +610,24 @@ async fn what_the_nights_counted_stands_at_its_relay() {
         month.no_longer_found.is_none(),
         "no state is as old as a month"
     );
-    // the counts of a past day stand, and its checks do not say who refused us
+    // a past day stands as its counts and its checks say
     let day = |ago: i64| {
         let day = bigbrotr_core::time::Date::from_days(i64::try_from(now() / DAY).unwrap() - ago);
         Asked(vec![("as_of", day.to_string())])
     };
     let past = q.changes(day(1), 50, ANSWER).await.unwrap();
     assert_eq!(json(&past.no_longer_found), json(&week.no_longer_found));
-    assert!(past.refuse_us.is_none());
+    assert_eq!(
+        (relays(&past.no_answer), relays(&past.refuse_us)),
+        (Some(1), Some(0))
+    );
+    let unknown = q.changes(day(60), 50, ANSWER).await.unwrap();
+    assert!(
+        unknown.no_answer.is_none()
+            && unknown.refuse_us.is_none()
+            && unknown.online_again.is_none(),
+        "no relay was checked then, and that is not none"
+    );
     let before = q.changes(day(9), 50, ANSWER).await.unwrap();
     assert!(
         before.no_longer_found.is_none(),

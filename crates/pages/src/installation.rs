@@ -698,7 +698,7 @@ fn for_operator(o: &Operator, now: u64) -> Vec<Section> {
     let tokens = vec![
         Part::Table(Table::new(columns, o.tokens.rows.iter().map(row).collect())),
         Part::Text(Text::Code(
-            "bigbrotr token add NAME\nbigbrotr token remove NAME".to_owned(),
+            "bigbrotr token new NAME\nbigbrotr token remove NAME".to_owned(),
         )),
     ];
     let tokens = Section {

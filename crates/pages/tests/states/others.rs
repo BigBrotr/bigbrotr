@@ -25,18 +25,20 @@ const TB: u64 = 1_099_511_627_776;
 const GB: u64 = TB / 1024;
 const SINCE: Count = Count::new("since", "Since");
 
-fn states_of(numbers: [usize; 5]) -> Vec<RelayState> {
-    let [online, auth, refuses, no_answer, not_checked] = numbers;
-    let all: usize = numbers.iter().sum();
-    let state = |i: usize| match (i * 7_919) % all {
-        i if i < online => RelayState::Online,
-        i if i < online + auth => RelayState::AuthRequired,
-        i if i < online + auth + refuses => RelayState::Refuses,
-        i if i < online + auth + refuses + no_answer => RelayState::NoAnswer,
-        _ => RelayState::NotChecked,
-    };
-    assert!(not_checked <= all);
-    (0..all).map(state).collect()
+/// So many relays in each state: online, auth required, refuses, error, no answer, not checked.
+fn states_of(numbers: [usize; 6]) -> Vec<RelayState> {
+    let words = [
+        "online",
+        "auth_required",
+        "refuses",
+        "error",
+        "no_answer",
+        "not_checked",
+    ];
+    let states = words.map(|word| RelayState::of_word(word).unwrap());
+    let of = states.iter().zip(numbers);
+    let of: Vec<RelayState> = of.flat_map(|(state, n)| vec![*state; n]).collect();
+    (0..of.len()).map(|i| of[(i * 7_919) % of.len()]).collect()
 }
 
 fn overview() -> Overview {
@@ -46,7 +48,7 @@ fn overview() -> Overview {
         since: Some(1_675_209_600),
         counted_to: Some(CountedTo::Day(yesterday())),
         names: names(),
-        relays: Some(states_of([1_143, 154, 33, 1_020, 235])),
+        relays: Some(states_of([1_143, 154, 33, 12, 1_008, 235])),
         events: 585_204_118,
         newest_ms: Some(1_798_750_690_000),
         copies: Some(2_095_030_742),
@@ -93,7 +95,7 @@ fn small_overview() -> Overview {
         installation: None,
         since: Some(NOW - 8 * 3_600),
         counted_to: None,
-        relays: Some(states_of([4, 1, 0, 0, 0])),
+        relays: Some(states_of([4, 1, 0, 0, 0, 0])),
         events: 264_118,
         copies: None,
         pubkeys: None,
@@ -148,6 +150,7 @@ fn changes() -> Changes {
         new: since(&[("ashquay22", 1), ("larktower79", 2)], 14),
         no_answer: since(&[("paperlantern", 2), ("mossfield", 4)], 214),
         refuse_us: since(&[("hazelfield", 3)], 1),
+        errors: since(&[("ashyard", 2)], 1),
         online_again: Some(Counts::first(
             vec![Count::new("days", "Days with no answer")],
             vec![(Thing::Relay(url("cobaltbay")), vec![9.into()])],

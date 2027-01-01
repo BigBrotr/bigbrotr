@@ -3,6 +3,17 @@
   "changes": {
     "as_of": 1798750691,
     "asked": {},
+    "errors": {
+      "first": 1,
+      "next": null,
+      "rows": [
+        {
+          "relay": "wss://hazelfield.example",
+          "since": 1798491491
+        }
+      ],
+      "total": 1
+    },
     "events_by_day": {
       "now": {
         "events": {
@@ -170,6 +181,7 @@
   },
   "copies": 2095030742,
   "copies_per_event": 3.6,
+  "counted_to": "2026-12-30",
   "delay_s": 1.2,
   "events": 585204118,
   "events_by_month": {
@@ -275,6 +287,5 @@
     "refuses": 33
   },
   "relays_for_90_percent": 118,
-  "since": 1675209600,
-  "counted_to": "2026-12-30"
+  "since": 1675209600
 }

@@ -110,7 +110,7 @@ impl Out<'_> {
     fn sign(&self, sign: Sign) -> Piece {
         let paint = match sign {
             Sign::Yes | Sign::Part | Sign::Was => Paint::Accent,
-            Sign::Refuses | Sign::NoAnswer => Paint::Care,
+            Sign::Refuses | Sign::Error | Sign::NoAnswer => Paint::Care,
             Sign::No | Sign::Unknown => Paint::Muted,
         };
         self.screen.piece(glyph(sign), paint)
@@ -552,6 +552,7 @@ fn glyph(sign: Sign) -> &'static str {
         Sign::Was => "□",
         Sign::Refuses => "≡",
         Sign::No => "·",
+        Sign::Error => "×",
         Sign::NoAnswer => "─",
         Sign::Unknown => "░",
     }
