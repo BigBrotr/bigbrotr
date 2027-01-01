@@ -8,7 +8,7 @@ WITH
   JSONExtract(tag('description'), 'Tuple(kind UInt32, pubkey String, tags Array(Array(String)))') AS request
 SELECT {number:UInt32} AS number, multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(created_at, 'UTC'))) AS month,
        substring(unhex(p.2), 1, 8) AS pubkey8, p.1 AS side, count() AS receipts,
-       sum(if(tenths <= 21000000000000000000, toUInt64(intDiv(tenths, 10)), 0)) AS msat
+       sum(if(tenths <= 21000000000000000000, toInt128(intDiv(tenths, 10)), 0)) AS msat
 FROM events FINAL
 ARRAY JOIN arrayFilter(p -> match(p.2, '^[0-9a-f]{64}$'),
   [('received', tag('p')), ('paid', if(request.kind = 9734 AND NOT arrayExists(t -> t[1] = 'anon', request.tags), request.pubkey, ''))]) AS p

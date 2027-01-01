@@ -927,7 +927,7 @@ CREATE TABLE IF NOT EXISTS zap_day (
   at_most  UInt32 COMMENT 'The amount in sats is at most this, and more than the step before: 21, 100, 1,000, 10,000, 100,000, 1,000,000; 4294967295: more; 0: the invoice states none. The largest ones are seldom true.' CODEC(ZSTD(3)),
   number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
   receipts Int64 COMMENT 'Receipts; below 0 what the count took away.' CODEC(ZSTD(3)),
-  msat     Int64 COMMENT 'Their amounts together, in millisats.' CODEC(ZSTD(3))
+  msat     Int128 COMMENT 'Their amounts together, in millisats. A receipt may state 21,000,000 BTC, and five such are more than Int64 holds.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree((receipts, msat)) PARTITION BY month ORDER BY (month, day, service, target, at_most, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
@@ -937,7 +937,7 @@ CREATE TABLE IF NOT EXISTS zap_pubkey_month (
   side     Enum8('received' = 1, 'paid' = 2) COMMENT 'What the pubkey did.' CODEC(ZSTD(3)),
   number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
   receipts Int64 COMMENT 'Receipts that name it; below 0 what the count took away.' CODEC(ZSTD(3)),
-  msat     Int64 COMMENT 'Their amounts together, in millisats.' CODEC(ZSTD(3))
+  msat     Int128 COMMENT 'Their amounts together, in millisats. A receipt may state 21,000,000 BTC, and five such are more than Int64 holds.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree((receipts, msat)) PARTITION BY month ORDER BY (month, pubkey8, side, number)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 

@@ -1093,6 +1093,68 @@ async fn a_night_counts_any_number_of_months() {
     assert_eq!(says(&db).await, world.results(&[Act::night(D, D + 1)]));
 }
 
+// Property: anybody can write receipts that state all bitcoin there is: five of them are more than 64 bits hold, and the
+// amounts stay right, counted in one night or in two, when a removal takes four of them, and when the numbers of the nights
+// become one. Source of truth: 21,000,000 BTC in millisats, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_largest_amounts_stay_right() {
+    const ALL: i128 = 2_100_000_000_000_000_000;
+    let tags = [
+        ["bolt11", "lnbc210000001rest"],
+        ["p", ID],
+        ["description", PAID],
+    ];
+    for days in [[D; 5], [D, D, D + 1, D + 1, D + 1]] {
+        let mut world = World::default();
+        for (n, day) in (0..).zip(days) {
+            world.events.push(Event {
+                id: [n; 32],
+                created_at: u64::from(D) * DAY + u64::from(n),
+                kind: 9735,
+                tags: tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
+                ..Event::default()
+            });
+            world.rows.push(Row {
+                event: usize::from(n),
+                url: 1,
+                change: 0,
+                method: "live",
+                with_auth: false,
+                import: 0,
+                day,
+            });
+        }
+        (world.removals).extend((0..4).map(|event| (D + 2, Taken::Event(event))));
+        let db = database().await;
+        let stated = async || -> Vec<String> {
+            ch(&db, "OPTIMIZE TABLE zap_day FINAL").await;
+            ch(&db, "OPTIMIZE TABLE zap_pubkey_month FINAL").await;
+            let sql = "SELECT toString(sum(msat)) FROM zap_day WHERE number IN (SELECT number FROM counted_now) \
+                       UNION ALL SELECT toString(sum(msat)) FROM zap_pubkey_month \
+                       WHERE number IN (SELECT number FROM counted_now) GROUP BY side";
+            db.clickhouse().query(sql).fetch_all().await.unwrap()
+        };
+        for (day, left) in [(D, 0), (D + 1, 5), (D + 2, 1)] {
+            morning(&db, &world, day).await;
+            arrives(&db, &world, day).await;
+            run(&db, after(day, 0)).await.unwrap();
+            if left > 0 {
+                let all = (left * ALL).to_string();
+                assert_eq!(stated().await, [all.clone(), all.clone(), all], "{day}");
+            }
+        }
+        // as if the three nights were 150 days ago
+        let old = "ALTER TABLE counted UPDATE numbers = arrayMap(n -> (n.1, n.2 - 150), numbers) WHERE true SETTINGS mutations_sync = 2";
+        ch(&db, old).await;
+        let done = run(&db, after(D + 2, 60)).await.unwrap();
+        assert_eq!(done.count, Count::Fold(D - 148));
+        assert_eq!(
+            stated().await,
+            [ALL.to_string(), ALL.to_string(), ALL.to_string()]
+        );
+    }
+}
+
 // Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_killed_anywhere_says_nothing() {

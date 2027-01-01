@@ -3,7 +3,7 @@
 INSERT INTO zap_day (number, month, day, service, target, at_most, receipts, msat)
 SELECT {number:UInt32}, month, day, service, target,
        arrayFirst(sats -> msat_of_one <= sats * 1000 OR sats = 4294967295, [0, 21, 100, 1000, 10000, 100000, 1000000, 4294967295]) AS at_most,
-       count() AS receipts, sum(msat_of_one) AS msat
+       count() AS receipts, sum(toInt128(msat_of_one)) AS msat
 FROM (
   WITH name -> arrayFirst(t -> t[1] = name, tags)[2] AS tag,
        extractGroups(lower(tag('bolt11')), '^lnbc([1-9][0-9]{0,17})([munp]?)1') AS amount,
