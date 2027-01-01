@@ -4,7 +4,7 @@ use bigbrotr_core::{Kind, KindRuns, Window};
 use bigbrotr_net::actor::Part;
 use bigbrotr_store::writer::LookedAt;
 
-use super::{AHEAD, Brought, Came, DAY, Job, Of, ReadingPlan, Wants, Why};
+use super::{AHEAD, Asks, Brought, Came, DAY, Job, Of, ReadingPlan, Wants, Why};
 use crate::collect::due::HOUR;
 
 const NOW: u64 = 1_000 * DAY;
@@ -92,6 +92,35 @@ fn a_relay_that_is_away_is_asked_less_and_less_often() {
     }
 }
 
+/// What a clock wrote that was a year ahead for an hour holds nothing back once it is right: no reading again, no lists, no rest
+/// of the relay, and no place behind the others.
+#[test]
+fn a_clock_that_was_wrong_holds_nothing_back() {
+    let (mut plan, wants, wrong) = (ReadingPlan::default(), wants(), NOW + 365 * DAY);
+    plan.looked(read(w(0, NOW), NOW), &KindRuns::all(), &wants);
+    let asks = Asks {
+        part: Part::All,
+        window: w(SINCE, NOW),
+        of: Of::Due(Why::Again),
+    };
+    plan.began(asks, wrong);
+    let lost = End::Short {
+        reached: u64::MAX,
+        reason: Reason::ConnectionLost,
+    };
+    let lost = Came {
+        brought: Brought::Nothing,
+        has_lists: Some(false),
+        ..came(lost)
+    };
+    plan.ended(lost, &wants, wrong + 60);
+    let now = NOW + 2 * DAY;
+    plan.hears(NOW, &KindRuns::all(), &wants);
+    let next = plan.next(None, &wants, now).map(|a| a.of);
+    assert_eq!(next, Some(Of::Due(Why::Again)));
+    assert!(plan.has_lists(now) && plan.waits_since(now) == 0);
+}
+
 /// A window of the operator goes before all, also while the relay rests; once it was asked it rests too.
 #[test]
 fn a_window_of_the_operator_goes_first() {
@@ -177,33 +206,37 @@ fn each_part_is_asked_by_what_was_looked_at() {
     assert_eq!(ReadingPlan::default().next(None, &off, NOW), None);
 }
 
-/// A relay that closes the connection after each part of its answer is asked again at once as long as it gives something new;
-/// then it rests.
+/// A relay that breaks off goes on at once when it brought something new, and waits a minute when it did not, however far it
+/// read; a turn that was over is no break.
 #[test]
-fn a_relay_that_brings_something_new_goes_on_at_once() {
-    let mut plan = ReadingPlan::default();
-    for n in 0..20 {
-        let asks = plan.next(None, &wants(), NOW).unwrap();
-        plan.began(asks, NOW);
-        let lost = End::Short {
-            reached: u64::MAX,
-            reason: Reason::ConnectionLost,
-        };
-        let brought = if n < 19 {
-            Brought::New
-        } else {
-            Brought::Nothing
-        };
-        plan.ended(
-            Came {
-                brought,
-                ..came(lost)
-            },
-            &wants(),
-            NOW,
-        );
-    }
-    assert_eq!(plan.next(None, &wants(), NOW + 59), None);
+fn a_relay_that_breaks_off_with_nothing_new_waits_a_minute() {
+    let asked = |brought, reason, reads: u64| {
+        let (mut plan, mut asked) = (ReadingPlan::default(), 0);
+        for now in NOW..NOW + HOUR {
+            if let Some(asks) = plan.next(None, &wants(), now) {
+                asked += 1;
+                let reached = asks.window.t_to - reads;
+                plan.began(asks, now);
+                plan.looked(
+                    read(w(reached, asks.window.t_to), now),
+                    &KindRuns::all(),
+                    &wants(),
+                );
+                let end = End::Short { reached, reason };
+                let came = Came {
+                    brought,
+                    ..came(end)
+                };
+                plan.ended(came, &wants(), now);
+            }
+        }
+        asked
+    };
+    assert_eq!(asked(Brought::New, Reason::NoAnswer, 0), HOUR);
+    assert_eq!(asked(Brought::New, Reason::ConnectionLost, 2), HOUR);
+    assert_eq!(asked(Brought::Known, Reason::ConnectionLost, 2), 60);
+    assert_eq!(asked(Brought::Nothing, Reason::ConnectionLost, 2), 60);
+    assert_eq!(asked(Brought::Known, Reason::TurnOver, 2), HOUR);
 }
 
 /// What a relay does with a time.

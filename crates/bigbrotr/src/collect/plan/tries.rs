@@ -5,57 +5,68 @@
 use bigbrotr_core::Window;
 use bigbrotr_core::reading::Reason;
 
-use crate::collect::due::{DAY, HOUR, LONGEST, outside};
+use crate::collect::due::{HOUR, LONGEST, outside};
 
 /// The shortest and the longest rest of a time.
 const TIME: (u64, u64) = (HOUR, LONGEST);
-/// The same of a relay that gives nothing at all: what is new there waits with the rest.
-pub(super) const RELAY: (u64, u64) = (60, DAY / 2);
 
-/// It gave nothing from `since` on, and was asked last at `at`.
+/// Something is not asked from `at` until `until`. One that begins later than now is of a clock that was wrong, and holds
+/// nothing back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Rest {
+    pub(super) at: u64,
+    pub(super) until: u64,
+}
+
+impl Rest {
+    pub(super) fn holds(self, now: u64) -> bool {
+        self.at <= now && now < self.until
+    }
+}
+
+/// It gives nothing since `since`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Tried {
     since: u64,
-    at: u64,
+    pub(super) rest: Rest,
     pub(super) why: Reason,
 }
 
 impl Tried {
-    pub(super) fn again(before: Option<Tried>, why: Reason, now: u64) -> Tried {
+    /// It rests as long as it gives nothing already, between `least` and `most`.
+    pub(super) fn again(
+        before: Option<Tried>,
+        why: Reason,
+        (least, most): (u64, u64),
+        now: u64,
+    ) -> Tried {
+        let since = before.map_or(now, |t| t.since);
+        let until = now + now.saturating_sub(since).clamp(least, most);
         Tried {
-            since: before.map_or(now, |t| t.since),
-            at: now,
+            since,
+            rest: Rest { at: now, until },
             why,
         }
     }
-
-    /// It rests as long as it gives nothing already.
-    pub(super) fn until(self, (least, most): (u64, u64)) -> u64 {
-        self.at + self.at.saturating_sub(self.since).clamp(least, most)
-    }
-
-    /// A try that is dated ahead is of a clock that was wrong.
-    pub(super) fn rests(self, bounds: (u64, u64), now: u64) -> bool {
-        self.at <= now && now < self.until(bounds)
-    }
 }
 
-/// No two of these times meet, and each one ends when it is read.
+/// The newest last. No two of these times meet, and each one ends when it is read.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tries(Vec<(Window, Tried)>);
 
 impl Tries {
     /// The newest part of `window` that does not rest.
     pub(super) fn free(&self, window: Window, now: u64) -> Option<Window> {
-        let rests = || self.0.iter().filter(|(_, t)| t.rests(TIME, now));
         let mut free = window;
-        let holds = |time: &Window, to| time.t_from < to && to <= time.t_to;
-        while let Some((time, _)) = rests().find(|(time, _)| holds(time, free.t_to)) {
+        let below = self.0.partition_point(|(t, _)| t.t_from < window.t_to);
+        let below = self.0[..below].iter().rev();
+        for (time, _) in below.filter(|(_, tried)| tried.rest.holds(now)) {
+            if time.t_to < free.t_to {
+                free.t_from = free.t_from.max(time.t_to);
+                break;
+            }
             free.t_to = time.t_from;
         }
-        let below = rests().map(|(time, _)| time.t_to);
-        let below = below.filter(|to| *to <= free.t_to);
-        free.t_from = below.fold(free.t_from, u64::max);
         (!free.is_empty()).then_some(free)
     }
 
@@ -74,7 +85,9 @@ impl Tries {
             }
         }
         self.ends(half);
-        self.0.push((half, Tried::again(before, why, now)));
+        let place = self.0.partition_point(|(t, _)| t.t_from < half.t_from);
+        let tried = Tried::again(before, why, TIME, now);
+        self.0.insert(place, (half, tried));
     }
 
     /// `window` was read. What gave nothing right above it is shorter than it was thought, so it is tried again soon.
@@ -82,7 +95,7 @@ impl Tries {
         self.ends(window);
         for (time, tried) in &mut self.0 {
             if time.t_from == window.t_to {
-                tried.since = tried.at;
+                *tried = Tried::again(None, tried.why, TIME, tried.rest.at);
             }
         }
     }
@@ -94,9 +107,9 @@ impl Tries {
             .collect();
     }
 
-    /// Why the one that is tried next gave nothing, and when that is.
-    pub(super) fn next(&self) -> Option<(Reason, u64)> {
-        let times = self.0.iter().map(|(_, t)| (t.why, t.until(TIME)));
-        times.min_by_key(|(_, until)| *until)
+    /// The one that is tried next.
+    pub(super) fn next(&self) -> Option<Tried> {
+        let tried = self.0.iter().map(|(_, tried)| *tried);
+        tried.min_by_key(|tried| tried.rest.until)
     }
 }

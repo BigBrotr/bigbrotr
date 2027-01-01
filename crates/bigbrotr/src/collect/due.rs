@@ -25,12 +25,13 @@ struct Part {
     at: At,
 }
 
-/// When somebody looked at a part last, Unix seconds.
+/// The day on which somebody looked at a part last, in days since 1970. Every rest is a number of days, so what was read bit
+/// by bit on one day is one part and is due as one: a relay that gives a second at a time leaves one part a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum At {
-    /// Live heard it as it came, in a session that got to this moment.
+    /// Live heard it as it came, in a session that got to this day.
     Heard(u64),
-    /// A reading that began then.
+    /// A reading that began on it.
     Read(u64),
 }
 
@@ -57,30 +58,31 @@ pub(crate) struct Now {
 pub(super) const LONGEST: u64 = 30 * DAY;
 
 impl Part {
-    /// How late the day of `second` is, in hundredths of its rest; `None`: it still rests. A young day rests little, so it
-    /// comes early.
-    fn late(&self, second: u64, now: u64) -> Option<u64> {
-        let end = (second / DAY + 1) * DAY;
+    /// How late the day of `second` is on the day `today`, in hundredths of its rest; `None`: it still rests. A young day rests
+    /// little, so it comes early.
+    fn late(&self, second: u64, today: u64) -> Option<u64> {
+        let end = second / DAY + 1;
         let age = match self.at {
             At::Heard(_) => 0,
-            At::Read(at) => at.saturating_sub(end),
+            At::Read(day) => day.saturating_sub(end),
         };
-        let rest = DAY.max(2 * age).min(age.saturating_add(LONGEST)) - age;
-        let since = now.checked_sub(end + age)?;
+        let rest = (2 * age).clamp(1, age + LONGEST / DAY) - age;
+        let since = today.checked_sub(end + age)?;
         (since >= rest).then(|| since * 100 / rest)
     }
 
     /// The newest days of this part that are due side by side, and how late the first of them is. One reading rests the longer
     /// the older a day is, so these are the most late of what it read.
     fn due(&self, now: Now) -> Option<(u64, Window)> {
-        // A day of today is not whole yet.
-        let to = self.to.min(now.until).min(now.now - now.now % DAY);
+        let today = now.now / DAY;
+        // The day of today is not whole yet.
+        let to = self.to.min(now.until).min(today * DAY);
         let from = self.from.max(now.since);
         let day_below = |top: &u64| (*top > from).then(|| (top - 1) / DAY * DAY);
         let mut tops = std::iter::successors(Some(to), day_below).take_while(|top| *top > from);
         // The last days can still rest where live heard them, or a reading before they were over.
-        let (late, t_to) = tops.find_map(|top| Some((self.late(top - 1, now.now)?, top)))?;
-        let still = tops.find(|top| self.late(top - 1, now.now).is_none());
+        let (late, t_to) = tops.find_map(|top| Some((self.late(top - 1, today)?, top)))?;
+        let still = tops.find(|top| self.late(top - 1, today).is_none());
         let t_from = still.unwrap_or(from);
         Some((late, Window { t_from, t_to }))
     }
@@ -91,7 +93,7 @@ impl Times {
     /// that was wrong wrote.
     pub(crate) fn at(&self, now: u64, hears: Option<u64>) -> Times {
         let is_past = |p: &&Part| match p.at {
-            At::Heard(at) | At::Read(at) => at <= now,
+            At::Heard(day) | At::Read(day) => day <= now / DAY,
         };
         let mut times = Times(self.0.iter().filter(is_past).copied().collect());
         if let Some(from) = hears {
@@ -102,7 +104,7 @@ impl Times {
 
     /// Live had the relay open from `opened` to `until`, Unix seconds of arrival.
     pub(crate) fn heard(&mut self, opened: u64, until: u64) {
-        let at = At::Heard(until);
+        let at = At::Heard(until / DAY);
         let mut from = opened;
         let until = until.saturating_sub(LATE);
         let known = std::mem::take(&mut self.0);
@@ -145,7 +147,7 @@ impl Times {
             })
         });
         self.0 = around.collect();
-        let at = At::Read(at);
+        let at = At::Read(at / DAY);
         self.0.push(Part { from, to, at });
         self.settle();
     }

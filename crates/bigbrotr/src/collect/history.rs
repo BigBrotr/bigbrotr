@@ -441,7 +441,7 @@ impl Runner {
             let is_job = matches!(asks.of, Of::Job(_));
             // A copy of another relay is read where the operator asks it alone.
             if is_job || !self.crew.is_copy(relay) {
-                due.push(((!is_job, plan.last(), relay), asks));
+                due.push(((!is_job, plan.waits_since(now), relay), asks));
             }
         }
         due.sort_unstable_by_key(|(place, _)| *place);

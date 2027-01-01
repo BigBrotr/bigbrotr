@@ -12,12 +12,15 @@ use bigbrotr_net::actor::Part;
 use bigbrotr_store::writer::LookedAt;
 
 use super::due::{self, DAY, Now, Times, Why};
-use tries::{RELAY, Tried, Tries};
+use tries::{Rest, Tried, Tries};
 
 /// Some events are dated ahead: a time that nobody heard is asked this far past its end.
 const AHEAD: u64 = 900;
 /// A relay with no lists is asked for them again after this long.
 const BY_PAGES: u64 = DAY;
+/// The shortest and the longest rest of a relay that broke off and brought nothing new: what is new there waits with the rest.
+const AWAY: (u64, u64) = (60, DAY / 2);
+
 /// What this installation wants of the past, alike for every relay.
 #[derive(Clone, Debug)]
 pub(super) struct Wants {
@@ -73,7 +76,7 @@ pub(super) enum Brought {
     Nothing,
     /// Events that the record had: the relay gives, but maybe not of the time that was asked.
     Known,
-    /// Also some that the record did not have. It goes on at once, however it ended.
+    /// Also some that the record did not have: the same time has less left to give.
     New,
 }
 
@@ -87,12 +90,13 @@ pub(super) struct ReadingPlan {
     reads: Option<(Asks, u64)>,
     /// Where the relay gives nothing, though it gives other times.
     tries: Tries,
-    /// It gives nothing, whatever it is asked.
+    /// It broke off and brought nothing new: it rests for a minute, or for as long as it gives nothing at all.
     away: Option<Tried>,
-    /// No reading again before.
-    again_from: u64,
-    /// By pages until then.
-    by_pages: u64,
+    /// From reading again.
+    again: Rest,
+    /// From asking for lists: by pages meanwhile.
+    lists: Rest,
+    /// The end of its last reading.
     last: u64,
 }
 
@@ -146,7 +150,7 @@ impl ReadingPlan {
         if self.reads.is_some() {
             return None;
         }
-        let is_away = self.away.is_some_and(|away| away.rests(RELAY, now));
+        let is_away = self.away.is_some_and(|away| away.rest.holds(now));
         let is_free = |job: &Job| {
             let free = self.tries.free(job.window, now).filter(|_| !is_away);
             !job.is_tried || free.is_some_and(|free| free.t_to == job.window.t_to)
@@ -165,7 +169,7 @@ impl ReadingPlan {
     /// The first time that is due and does not rest. The present state of people from before `since` comes after all the rest.
     fn due(&self, wants: &Wants, now: u64) -> Option<Asks> {
         let since = wants.since?;
-        let again = wants.again > 0 && self.again_from <= now;
+        let again = wants.again > 0 && !self.again.holds(now);
         let (all, present) = self.times(now);
         let of = |since, until| Now {
             now,
@@ -193,12 +197,13 @@ impl ReadingPlan {
     }
 
     pub(super) fn has_lists(&self, now: u64) -> bool {
-        self.by_pages <= now
+        !self.lists.holds(now)
     }
 
-    /// The end of its last reading, for its place among the others.
-    pub(super) fn last(&self) -> u64 {
-        self.last
+    /// Its place among the others: the one that waits longest goes first. A reading that ended later than now is of a clock that
+    /// was wrong.
+    pub(super) fn waits_since(&self, now: u64) -> u64 {
+        Some(self.last).filter(|last| *last <= now).unwrap_or(0)
     }
 
     pub(super) fn reads(&self) -> Option<Asks> {
@@ -212,8 +217,8 @@ impl ReadingPlan {
 
     /// Why it gives nothing, all of it or some time, and from when on it is asked for that again.
     pub(super) fn stuck(&self) -> Option<(Reason, u64)> {
-        let away = self.away.map(|t| (t.why, t.until(RELAY)));
-        away.or_else(|| self.tries.next())
+        let tried = self.away.or_else(|| self.tries.next())?;
+        Some((tried.why, tried.rest.until))
     }
 
     /// The times since `wants.since` that nobody looked at, the newest first.
@@ -237,26 +242,39 @@ impl ReadingPlan {
         let (asks, began) = self.reads.take()?;
         self.last = now;
         if came.has_lists == Some(false) {
-            self.by_pages = now + BY_PAGES;
+            self.lists = Rest {
+                at: now,
+                until: now + BY_PAGES,
+            };
         }
         if asks.of == Of::Due(Why::Again) {
-            self.again_from = now + due::rest(now.saturating_sub(began), wants.again);
+            let spent = now.saturating_sub(began);
+            self.again = Rest {
+                at: now,
+                until: now + due::rest(spent, wants.again),
+            };
         }
         let is_read = !came.end.read(asks.window).is_empty();
-        match (came.end, came.brought) {
-            (End::Short { reason, .. }, Brought::Nothing) if !is_read => {
-                if reason.is_of_relay() && !came.is_our_fault {
-                    self.away = Some(Tried::again(self.away, reason, now));
-                }
-            }
-            (End::Short { reason, .. }, Brought::Known) if !is_read => {
+        let gave = |what| !is_read && came.brought == what;
+        match came.end {
+            // Events, and none of this time. A whole turn that got nowhere says the same as a relay that breaks off.
+            End::Short { reason, .. }
+                if gave(Brought::Known)
+                    && !came.is_our_fault
+                    && (reason.is_of_relay() || reason == Reason::TurnOver) =>
+            {
                 self.away = None;
-                // A whole turn that got nowhere says the same as a relay that fails.
-                let is_of_time = reason.is_of_relay() || reason == Reason::TurnOver;
-                if is_of_time && !came.is_our_fault {
-                    self.tries.failed(asks.window, reason, now);
-                }
+                self.tries.failed(asks.window, reason, now);
             }
+            // What brought something new goes on at once, however little it was: the same time has less left to give.
+            End::Short { reason, .. }
+                if came.brought != Brought::New && reason.is_of_relay() && !came.is_our_fault =>
+            {
+                let before = self.away.filter(|_| gave(Brought::Nothing));
+                self.away = Some(Tried::again(before, reason, AWAY, now));
+            }
+            // It says nothing of the relay.
+            _ if gave(Brought::Nothing) => {}
             _ => self.away = None,
         }
         Some(asks)

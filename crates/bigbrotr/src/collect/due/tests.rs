@@ -91,13 +91,35 @@ fn the_far_past_is_read_again_each_month() {
     times.read(w(SINCE, NOW), NOW);
     times.heard(NOW, NOW + 2 * LONGEST);
     let old = w(SINCE, 970 * DAY);
+    let month = NOW / DAY * DAY + LONGEST;
     // What is young is due before.
-    while let Some((_, window)) = next(&times, at(NOW + LONGEST - 1)) {
+    while let Some((_, window)) = next(&times, at(month - 1)) {
         assert!(window.t_from >= old.t_to, "{window:?}");
-        times.read(window, NOW + LONGEST - 1);
+        times.read(window, month - 1);
     }
-    let next = next(&times, at(NOW + LONGEST));
-    assert_eq!(next, Some((Why::Again, old)));
+    let is_due = |now| times.due(at(now)).any(|due| due == (Why::Again, old));
+    assert!(!is_due(month - 1) && is_due(month));
+}
+
+/// What a relay gives bit by bit is one part a day, so what is kept of it, and the start that reads it back, stay small. The day
+/// is read again as one.
+#[test]
+fn a_day_that_came_bit_by_bit_is_one() {
+    let mut times = Times::default();
+    let day = NOW / DAY * DAY;
+    for hour in 1..=24 {
+        times.read(w(day, day + hour * HOUR), day + hour * HOUR);
+    }
+    for n in 0..40_000 {
+        times.read(w(day - 2 * n - 2, day - 2 * n), day + DAY + n);
+    }
+    assert_eq!(times.0.len(), 1);
+    let now = Now {
+        since: day - DAY / 2,
+        ..at(day + 2 * DAY)
+    };
+    let again = times.due(now).find(|(why, _)| *why == Why::Again);
+    assert_eq!(again, Some((Why::Again, w(day - DAY / 2, day + DAY))));
 }
 
 /// The past of 100 days needs about 8 days read each day: 5 young ones and 3 of the old. With less time than that no day
@@ -183,11 +205,11 @@ fn a_reading_says_nothing_of_the_time_after_it() {
     times.read(w(NOW, NOW + 900), NOW + 60);
     times.read(w(NOW, NOW + 900), NOW + 60);
     assert_eq!(times.0.last().map(|p| p.to), Some(NOW + 60));
-    assert_eq!(times.0.len(), 2);
+    assert_eq!(times.0.len(), 1);
 }
 
-/// Longer than all the hours of the case.
-const READ: u64 = 1_000 * HOUR;
+/// A day after all the hours of the case.
+const READ: u64 = 1_000 * DAY;
 
 #[derive(Clone, Debug)]
 enum Input {
@@ -224,7 +246,7 @@ proptest! {
             plain(&mut hours, &input, turn);
             match input {
                 Input::Heard(from, to) => times.heard(from * HOUR, to * HOUR + LATE),
-                Input::Read(from, to) => times.read(w(from * HOUR, to * HOUR), READ + turn),
+                Input::Read(from, to) => times.read(w(from * HOUR, to * HOUR), READ + turn * DAY),
             }
         }
         for pair in times.0.windows(2) {
@@ -235,7 +257,7 @@ proptest! {
             let part = times.0.iter().find(|p| w(p.from, p.to).contains(n * HOUR));
             let says = part.map_or(0, |p| match p.at {
                 At::Heard(_) => 1,
-                At::Read(at) => at - READ + 2,
+                At::Read(day) => day - READ / DAY + 2,
             });
             prop_assert_eq!(says, *hour, "hour {}", n);
         }
