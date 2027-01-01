@@ -30,8 +30,8 @@ For an object store, write `secrets/backup_credentials` now ([The backup target]
 another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`. Give here each other setting that has to differ on
 this host: when it has less memory than the old one, `--set machine.memory=8GB`.
 
-Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, reads every file
-of the one to take, and says how much it loads and how much room the disk has. It asks for the night before it writes:
+Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, and says how
+much it loads and how much room the disk has. It asks for the night before it writes:
 
 <!-- test: run:restore -->
 ```sh
@@ -85,12 +85,18 @@ Then Ctrl-C and `docker compose down`. It takes some minutes, brings no data bac
 
 ## When a file of the backup is damaged { #damaged }
 
-Every file is compared with its checksum before it is loaded, and a damaged one never passes for a whole one. An older good copy
-takes its place where there is one. Else what it had is missing, and `restore` and the log of maintain name it:
+Every file is compared with its checksum before it is loaded, and a damaged one never passes for a whole one. A good copy of the
+same rows takes its place where there is one. Else what it had is missing, and all the rest comes back:
 
-- a damaged night: the night before it comes back;
-- a damaged day or month: the relays are asked for that time again, and until then a copy of that time is "not checked", never
-  "not found". What relays deleted since does not come back.
+- a damaged night: the night before it comes back, and `restore` says so;
+- a file of a day or a month that is damaged or gone: the relays are asked for that time again, and until then a copy of that
+  time is "not checked". What the relays deleted since does not come back.
+
+`restore` reads the files of the days and months only when it loads them, so it does not name such a file when it asks. Two things
+name it:
+
+- before: `./bigbrotr backup check` on the old installation. From then on `restore` names it too, as `damaged`.
+- after: `docker compose logs maintain | grep damaged`, when `./bigbrotr backup` shows no restore any more.
 
 When the target itself goes away, the restore waits for it and goes on.
 
@@ -107,13 +113,12 @@ In the folder of now, stop everything. Then make the new folder, with the same s
 docker compose down
 mkdir ../bigbrotr-before && cd ../bigbrotr-before
 cp -a ../bigbrotr/secrets .
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -v /mnt/usb:/mnt/usb -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
 The target is `to` under `[backup]` in the `bigbrotr.toml` of now. This needs space for a second copy of the data: to put it on
-another disk, add what [On a new host](#new-host) says. A `compose.override.yaml` and the folder `local/` are in no backup: copy
-them too when you have them.
+another disk, add what [On a new host](#new-host) says.
 
 Then restore the night of the upgrade, and start:
 
@@ -123,6 +128,9 @@ Then restore the night of the upgrade, and start:
 ./bigbrotr apply
 ./bigbrotr backup
 ```
+
+A `compose.override.yaml` and the folder `local/` are in no backup. When you have them, copy them now and not before, as the
+services that they name are there only after `apply`. Then type `docker compose up -d`.
 
 All else is as on a new host. Delete the folder of the new version, with its data, only after `backup` names no restore and
 `doctor` finds no problem.
