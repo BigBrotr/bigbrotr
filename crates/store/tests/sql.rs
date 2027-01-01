@@ -718,8 +718,8 @@ async fn two_settings_and_the_error_first() {
 // Property: `max_result_bytes` does not bound the answer file of `wait_end_of_query`, as docs/spec/api.md#budget
 // says: a `LowCardinality` column counts about one index byte for each row in the result bytes, and the answer holds
 // the whole string for each row. 20,000 rows that each choose one of 256 strings of 1,008 bytes are a result of
-// under 1 MB, an answer of over 20 MB and a file of over 50 times the result bytes on the ClickHouse disk. Source of
-// truth: the strings of the statement (20,000 times 1,008 bytes), and the counters of ClickHouse for the query in
+// under 1 MB, an answer of over 20 MB and a file of them all on the ClickHouse disk; each block of the result has the
+// strings once, so its bytes grow with the cores. Source of truth: the strings of the statement (20,000 times 1,008 bytes), and the counters of ClickHouse for the query in
 // `system.query_log`, read as admin: `result_bytes`, which the limit counts, and
 // `ExternalProcessingCompressedBytesTotal`, the bytes of the file.
 #[tokio::test]
@@ -755,7 +755,7 @@ async fn answer_file_is_not_bounded_by_result_bytes() {
         panic!("{counted:?}")
     };
     assert!(
-        result_bytes < 1_000_000 && file_bytes > 50 * result_bytes,
+        result_bytes < 1_000_000 && file_bytes > strings,
         "result {result_bytes}, file {file_bytes}"
     );
 }
