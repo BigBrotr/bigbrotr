@@ -30,6 +30,9 @@ const EVERY: Duration = Duration::from_secs(20);
 const NEXT: u32 = 1_000;
 /// How often it is read who lists which address: the lists and the ranking change once a night.
 const TRUST_EVERY: Duration = Duration::from_hours(1);
+/// The wait of an address of which a look told nothing, as its name server did not answer or its host is paused. It is no
+/// failure of the address, so it does not grow; without it the next read would ask again.
+const TOLD_NOTHING: Duration = Duration::from_mins(10);
 /// How long a domain that had looks begins after as many turns.
 const HAD_FOR: Duration = Duration::from_hours(1);
 
@@ -195,41 +198,77 @@ impl Names {
 
     async fn told(&mut self, due: &Due, look: &look::Look) -> Result<(), Error> {
         let now = clock::now();
-        let wait = |since: Option<SystemTime>| {
-            let since = since.unwrap_or(now);
-            let next_ms = next_first_look(unix_ms(since), unix_ms(now));
-            let next_ms = u64::try_from(next_ms).unwrap_or(0);
-            (
-                since,
-                SystemTime::UNIX_EPOCH + Duration::from_millis(next_ms),
-            )
-        };
-        match first(look) {
-            First::Relay => self.pg.name_answered(&due.url, now).await.map(drop),
-            First::Shut(reason) => {
-                let (since, next_at) = wait(due.door_since);
-                let waits = Waits {
-                    since,
-                    next_at,
-                    reason,
-                };
-                self.pg.door_shut(&due.url, waits).await
-            }
-            First::Waits(reason) => {
-                let (since, next_at) = wait(due.failing_since);
-                let reason = &reason;
-                self.pg
-                    .name_waits(
-                        &due.url,
-                        Waits {
-                            since,
-                            next_at,
-                            reason,
-                        },
-                    )
-                    .await
-            }
-            First::Nothing => Ok(()),
+        match waits(&first(look), due, now) {
+            None => self.pg.name_answered(&due.url, now).await.map(drop),
+            Some((Of::Door, waits)) => self.pg.door_shut(&due.url, waits).await,
+            Some((Of::Name, waits)) => self.pg.name_waits(&due.url, waits).await,
         }
+    }
+}
+
+/// What waits after a look: the address alone, or all that are behind its door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Of {
+    Name,
+    Door,
+}
+
+/// How long it waits after a look at `now`; `None`: it is a relay. Each other outcome has a wait, else the next read would
+/// ask again, for ever.
+fn waits<'a>(first: &'a First, due: &Due, now: SystemTime) -> Option<(Of, Waits<'a>)> {
+    let (of, since, reason) = match first {
+        First::Relay => return None,
+        First::Shut(reason) => (Of::Door, due.door_since, *reason),
+        First::Waits(reason) => (Of::Name, due.failing_since, reason.as_str()),
+        First::Nothing => (Of::Door, due.door_since, "not-known"),
+    };
+    let since = since.unwrap_or(now);
+    let next_at = match first {
+        First::Nothing => now + TOLD_NOTHING,
+        _ => {
+            let next_ms = next_first_look(unix_ms(since), unix_ms(now));
+            SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(next_ms).unwrap_or(0))
+        }
+    };
+    let waits = Waits {
+        since,
+        next_at,
+        reason,
+    };
+    Some((of, waits))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    // Property: an address that is no relay after its look waits: ten minutes when the look told nothing, else an hour at
+    // least, and as long as it has failed. Source of truth: each outcome by hand.
+    #[test]
+    fn every_look_leaves_a_wait() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let due = |since: Option<Duration>| Due {
+            url: bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+            failing_since: since.map(|d| now - d),
+            door_since: since.map(|d| now - d),
+        };
+        let (minutes, hour, day) = (
+            Duration::from_mins(10),
+            Duration::from_hours(1),
+            Duration::from_hours(24),
+        );
+        for (first, of, at_first, after_a_day) in [
+            (First::Nothing, Of::Door, minutes, minutes),
+            (First::Shut("timeout"), Of::Door, hour, day),
+            (First::Waits("HTTP 404".to_owned()), Of::Name, hour, day),
+        ] {
+            for (since, wait) in [(None, at_first), (Some(day), after_a_day)] {
+                let (what, waits) = waits(&first, &due(since), now).unwrap();
+                assert_eq!((what, waits.next_at), (of, now + wait), "{first:?}");
+            }
+        }
+        assert_eq!(waits(&First::Relay, &due(None), now), None);
     }
 }

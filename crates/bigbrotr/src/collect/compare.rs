@@ -198,22 +198,36 @@ impl Comparisons {
 
     async fn write(&self, of: &Stored, found: Vec<Found>) -> Result<(), Error> {
         let now = clock::now();
-        let rows: Vec<_> = found
-            .into_iter()
-            .map(|f| {
-                let before = match f.beside {
-                    Beside::AnyPath => of.any_path,
-                    Beside::Tls => of.with_tls,
-                };
-                (
-                    f.beside,
-                    Compared::after(before, f.seen, unix_ms(now)),
-                    f.folder,
-                )
-            })
-            .collect();
+        let rows = after(of, found, unix_ms(now));
         self.pg.compared(of, &rows, now).await
     }
+}
+
+/// What the comparisons of `of` say after those that `found` something at `now_ms`. One that was left out on purpose waits
+/// as long as the one that made it needless: without a row it would be due for ever.
+fn after(of: &Stored, found: Vec<Found>, now_ms: i64) -> Vec<(Beside, Compared, String)> {
+    let is_left_out = !found.iter().any(|f| f.beside == Beside::AnyPath);
+    let mut rows: Vec<_> = found
+        .into_iter()
+        .map(|f| {
+            let before = match f.beside {
+                Beside::AnyPath => of.any_path,
+                Beside::Tls => of.with_tls,
+            };
+            (f.beside, Compared::after(before, f.seen, now_ms), f.folder)
+        })
+        .collect();
+    if is_left_out && let Some(next_ms) = rows.first().map(|(_, c, _)| c.next_ms) {
+        let before = of.any_path.unwrap_or(Compared {
+            seen: None,
+            since_ms: now_ms,
+            is_in_doubt: false,
+            next_ms,
+        });
+        let waits = Compared { next_ms, ..before };
+        rows.push((Beside::AnyPath, waits, of.folder.clone()));
+    }
+    rows
 }
 
 /// The address of `of` with TLS that has the path of the one at `n`, which has none.
@@ -430,4 +444,90 @@ fn same_form(body: &[u8]) -> Document {
     }
     let text = Value::Object(doc).to_string();
     Document::Sha256(Sha256::digest(text).into())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn stored(url: &str) -> Stored {
+        Stored {
+            relay: RelayId(1),
+            host: 1,
+            url: canonical(url).unwrap(),
+            by_hand: None,
+            any_path: None,
+            folder: String::new(),
+            with_tls: None,
+            is_counted: false,
+        }
+    }
+
+    // Property: after each outcome of `Asks::all` an address is not due before the next time that the outcome gives: one hour
+    // at least. So its questions go out once, whatever was known before. Source of truth: every outcome by hand, over what
+    // every outcome of the day before left.
+    #[test]
+    fn no_address_is_due_for_ever() {
+        let looks = [
+            None,
+            Some(Seen::Same),
+            Some(Seen::Different),
+            Some(Seen::Alike),
+        ];
+        let found = |beside, seen| Found {
+            beside,
+            seen,
+            folder: String::new(),
+        };
+        let any = |seen| found(Beside::AnyPath, seen);
+        // Alone, and beside its twin with TLS: the same as that one, it is not asked beside a made-up path.
+        let alone = looks.map(|seen| vec![any(seen)]);
+        let beside_twin = looks.into_iter().flat_map(|tls| match tls {
+            Some(Seen::Same) => vec![vec![found(Beside::Tls, tls)]],
+            _ => looks
+                .map(|seen| vec![found(Beside::Tls, tls), any(seen)])
+                .into(),
+        });
+        let (ws, wss) = (stored("ws://a.example"), stored("wss://a.example"));
+        for (group, outcomes) in [
+            (vec![ws.clone()], alone.into_iter().collect::<Vec<_>>()),
+            (vec![ws, wss], beside_twin.collect()),
+        ] {
+            let copy = |found: &[Found]| -> Vec<Found> {
+                let copy = |f: &Found| Found {
+                    folder: f.folder.clone(),
+                    ..*f
+                };
+                found.iter().map(copy).collect()
+            };
+            let told = |mut of: Stored, found: &[Found], now_ms: i64| {
+                for (beside, compared, folder) in after(&of, copy(found), now_ms) {
+                    match beside {
+                        Beside::AnyPath => (of.any_path, of.folder) = (Some(compared), folder),
+                        Beside::Tls => of.with_tls = Some(compared),
+                    }
+                }
+                of
+            };
+            let due = |of: &Stored| {
+                let mut group = group.clone();
+                group[0] = of.clone();
+                next_ms(&group, 0)
+            };
+            assert_eq!(due(&group[0]), 0);
+            for before in &outcomes {
+                let first = told(group[0].clone(), before, NOW);
+                assert!(due(&first) >= NOW + 3_600_000, "{first:?}");
+                for then in &outcomes {
+                    let at_ms = due(&first);
+                    let second = told(first.clone(), then, at_ms);
+                    assert!(due(&second) >= at_ms + 3_600_000, "{first:?} {second:?}");
+                }
+            }
+        }
+    }
 }
