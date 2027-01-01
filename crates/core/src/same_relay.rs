@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::relay_check::Answer;
+use crate::url::RelayUrl;
 use crate::{EventId, RelayId};
 
 const DAY_MS: i64 = 86_400_000;
@@ -150,7 +151,15 @@ pub fn folder(path: &str) -> &str {
     path.rfind('/').map_or("", |at| &path[..at])
 }
 
-/// An address of one host and port; 80 and 443 are one port here.
+/// The port of `url` where its server is meant: 80 and 443 are one, as a server answers there without TLS and with it.
+pub fn port(url: &RelayUrl) -> u16 {
+    match url.port() {
+        80 => 443,
+        port => port,
+    }
+}
+
+/// An address of one host and port (`port`).
 #[derive(Clone, Copy, Debug)]
 pub struct Address<'a> {
     pub id: RelayId,
@@ -184,18 +193,29 @@ impl CountsAs {
     }
 }
 
+fn is_root(a: &Address<'_>) -> bool {
+    matches!(a.path, "" | "/")
+}
+
+/// Who stands for others: the root, else the oldest; of two roots the one with TLS.
+fn order(a: &Address<'_>) -> (bool, bool, u32) {
+    (!is_root(a), !a.is_wss, a.id.0)
+}
+
+/// The one of the addresses of a host and port that is a relay before any comparison: the others are compared beside it.
+pub fn first(addresses: &[Address<'_>]) -> Option<RelayId> {
+    addresses.iter().min_by_key(|a| order(a)).map(|a| a.id)
+}
+
 /// What each of the addresses of one host and port counts as.
 pub fn counts_as(addresses: &[Address<'_>]) -> BTreeMap<RelayId, CountsAs> {
     let free = || addresses.iter().filter(|a| a.by_hand.is_none());
-    let is_root = |a: &Address<'_>| matches!(a.path, "" | "/");
-    // Who stands for others: the root, else the oldest; of two roots the one with TLS.
-    let order = |a: &&Address<'_>| (!is_root(a), !a.is_wss, a.id.0);
     // All that gave the same events as one made-up path.
     let any = |as_: &Address<'_>| {
         free()
             .filter(|a| a.any_path == Some(Seen::Same))
             .filter(|a| (a.is_wss, a.folder) == (as_.is_wss, as_.folder))
-            .min_by_key(order)
+            .min_by_key(|a| order(a))
             .map(|a| a.id)
     };
     // Nobody invents a root: it is a relay also without a proof.
@@ -203,8 +223,10 @@ pub fn counts_as(addresses: &[Address<'_>]) -> BTreeMap<RelayId, CountsAs> {
         is_root(a) || a.any_path == Some(Seen::Different) || Some(a.id) == any(a)
     };
     // One address of the server is a relay in any case.
-    let first = free().filter(stands).min_by_key(order);
-    let first = first.or_else(|| free().min_by_key(order)).map(|a| a.id);
+    let first = free().filter(stands).min_by_key(|a| order(a));
+    let first = first
+        .or_else(|| free().min_by_key(|a| order(a)))
+        .map(|a| a.id);
     let by_path = |a: &Address<'_>| match (any(a), first) {
         (Some(any), _) if a.any_path == Some(Seen::Same) && any != a.id => CountsAs::Copy(any),
         (_, Some(first)) if !stands(&a) && first != a.id => CountsAs::NotKnown(first),

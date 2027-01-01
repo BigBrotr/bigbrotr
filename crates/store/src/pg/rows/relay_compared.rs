@@ -44,17 +44,11 @@ pub struct Stored {
     /// Of the made-up path that gave the same events.
     pub folder: String,
     pub with_tls: Option<Compared>,
-    /// What it counts as is written.
-    pub is_counted: bool,
 }
 
 impl Stored {
-    /// The port, where 80 and 443 are one: a server answers there without TLS and with it.
     pub fn port(&self) -> u16 {
-        match self.url.port() {
-            80 => 443,
-            port => port,
-        }
+        same_relay::port(&self.url)
     }
 
     fn address(&self) -> Address<'_> {
@@ -88,7 +82,8 @@ fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// The addresses of each host that has more than one, or of `host` alone, in the order of their ids. Excluded ones are none.
+/// The addresses of each host that has more than one, or of `host` alone, the first of a host
+/// (`same_relay::first`) before its others. Excluded ones are none.
 pub async fn read(c: &impl GenericClient, host: Option<i32>) -> Result<Vec<Stored>, Error> {
     let at = "read how the addresses of a host compare";
     let rows = c
@@ -97,9 +92,9 @@ pub async fn read(c: &impl GenericClient, host: Option<i32>) -> Result<Vec<Store
                              AND ($1::integer IS NULL OR host = $1) GROUP BY host HAVING count(*) > 1) \
              SELECT r.id, r.host, r.url, \
                     CASE WHEN r.alias_method = 'operator' THEN coalesce(r.alias_of, r.id) END, \
-                    c.beside, c.seen, c.since, c.in_doubt, c.next_at, c.folder, r.counts_as IS NOT NULL \
+                    c.beside, c.seen, c.since, c.in_doubt, c.next_at, c.folder \
              FROM relay_url r JOIN many USING (host) LEFT JOIN relay_compared c ON c.relay_url_id = r.id \
-             WHERE r.state <> 'excluded' ORDER BY r.id",
+             WHERE r.state <> 'excluded' ORDER BY split_part(r.url, '/', 4) <> '', r.url NOT LIKE 'wss:%', r.id",
             &[&host],
         )
         .await
@@ -120,7 +115,6 @@ pub async fn read(c: &impl GenericClient, host: Option<i32>) -> Result<Vec<Store
                 any_path: None,
                 folder: String::new(),
                 with_tls: None,
-                is_counted: get(r, 10, at)?,
             });
         }
         let (Some(of), Some(beside)) = (out.last_mut(), get::<Option<&str>>(r, 4, at)?) else {
@@ -192,7 +186,12 @@ pub async fn settle(c: &impl GenericClient, host: i32, at: SystemTime) -> Result
     for a in &all {
         ports.entry(a.port()).or_default().push(a.address());
     }
-    let waits = |of: &[Address<'_>], relay: RelayId| of.len() > 1 && !looked.contains(&relay);
+    // Before the look at the first one a copy of it would stand as a relay.
+    let waits = |of: &[Address<'_>], relay: RelayId| {
+        let first = same_relay::first(of).unwrap_or(relay);
+        let by_hand = of.iter().any(|a| a.id == relay && a.by_hand.is_some());
+        of.len() > 1 && !by_hand && !(looked.contains(&relay) && looked.contains(&first))
+    };
     for (relay, counts_as) in ports.values().flat_map(|of| {
         let counted = same_relay::counts_as(of).into_iter();
         counted.filter(|(relay, _)| !waits(of, *relay))
@@ -232,14 +231,23 @@ pub async fn settle(c: &impl GenericClient, host: i32, at: SystemTime) -> Result
     Ok(())
 }
 
-/// An address that is alone on its host is a relay: there is nothing to compare it with.
-pub async fn alone(c: &impl GenericClient) -> Result<u64, Error> {
+/// An address `r` that is no relay before its first comparison: another one of its host counts already.
+pub(crate) const WAITS: &str = "(r.counts_as IS NULL AND r.state IN ('active', 'dormant') AND EXISTS ( \
+     SELECT FROM relay_url o WHERE o.host = r.host AND o.counts_as IS NOT NULL AND o.state <> 'excluded'))";
+
+/// One address of each host and port is a relay with no comparison, so that no host is without one: the first by
+/// `same_relay::first`, unless one counts already.
+pub async fn first(c: &impl GenericClient) -> Result<u64, Error> {
     c.execute(
-        "UPDATE relay_url r SET counts_as = 'relay' \
-         WHERE counts_as IS NULL AND state <> 'excluded' AND host IS NOT NULL AND NOT EXISTS ( \
-           SELECT FROM relay_url o WHERE o.host = r.host AND o.id <> r.id AND o.state <> 'excluded')",
+        "WITH of AS ( \
+           SELECT id, row_number() OVER ( \
+             PARTITION BY host, coalesce(nullif(substring(split_part(url, '/', 3) FROM ':([0-9]+)$')::integer, 80), 443) \
+             ORDER BY counts_as IS NULL, split_part(url, '/', 4) <> '', url NOT LIKE 'wss:%', id) AS n \
+           FROM relay_url WHERE state IN ('active', 'dormant') AND host IN ( \
+             SELECT host FROM relay_url WHERE counts_as IS NULL AND state IN ('active', 'dormant'))) \
+         UPDATE relay_url r SET counts_as = 'relay' FROM of WHERE of.id = r.id AND of.n = 1 AND r.counts_as IS NULL",
         &[],
     )
     .await
-    .map_err(pg_error("write that an address is alone on its host"))
+    .map_err(pg_error("write which address of a host is a relay"))
 }

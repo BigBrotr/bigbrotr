@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::Limitation;
+use bigbrotr_core::same_relay;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_net::actor::status::{NoLive, Socket};
 use bigbrotr_net::actor::{self, OwnFault, Stop, Stored};
@@ -190,7 +191,13 @@ impl Crew {
         };
         let (mut collected, mut asked) = (BTreeMap::new(), BTreeSet::new());
         let mut barred = BTreeSet::new();
-        let mut ports: HashSet<(u32, u16)> = HashSet::new();
+        let door = |r: &pg::Registered, url: &RelayUrl| (r.host, same_relay::port(url));
+        // Each has its relay already: what comes beside it waits for its comparison.
+        let counted = (rows.iter())
+            .filter(|r| r.alias.is_known.is_some() && r.relay.state != pg::State::Excluded);
+        let mut ports: HashSet<(u32, u16)> = counted
+            .filter_map(|r| Some(door(&r.relay, &canonical(&r.relay.url).ok()?)))
+            .collect();
         self.not_known.clear();
         for of in rows.iter().filter(|r| r.relay.state == pg::State::Active) {
             let r = &of.relay;
@@ -198,7 +205,7 @@ impl Crew {
                 continue;
             };
             // Beside another one of its host and port it can be a copy: the comparison comes first.
-            let is_first = ports.insert((r.host, url.port()));
+            let is_first = ports.insert(door(r, &url));
             if !is_first && of.alias.is_known.is_none() && self.listed.urls.is_none() {
                 continue;
             }

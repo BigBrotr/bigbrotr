@@ -11,7 +11,7 @@ use crate::page::{
 };
 use crate::relay::{NoDocument, days, of_document};
 use crate::say::{self, Unit};
-use crate::shape::{At, Counts};
+use crate::shape::{At, Counts, Thing};
 use crate::things::{self, Names, Standing, standing};
 use crate::to::Place;
 
@@ -62,6 +62,9 @@ pub struct Terms {
     pub max_limit: Option<u64>,
     pub software: Option<String>,
 }
+
+/// The line of the addresses whose host has a relay, before their first comparison.
+pub const NOT_COMPARED: &str = "other addresses of known relays, not compared yet";
 
 pub const CHOICES: [Choice; 12] = [
     main(choice("Name or URL", "name", &[])),
@@ -156,6 +159,21 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("see-also", ""),
 ];
 
+fn why(r: &Relays) -> String {
+    let why = "Not proved to be a relay, and why.";
+    let rows = r.not_checked.iter().flat_map(|counts| &counts.rows);
+    match rows
+        .map(|(of, _)| of)
+        .any(|of| matches!(of, Thing::Word(words) if *words == NOT_COMPARED))
+    {
+        true => format!(
+            "{why} Each other address is compared with the relay of its host first: most of them are the same relay under \
+             another path."
+        ),
+        false => why.to_owned(),
+    }
+}
+
 /// What stands in place of the addresses that wait for a try: with a list by hand no try comes.
 fn only_listed(r: &Relays) -> String {
     let others = r.not_checked.as_ref().and_then(|counts| counts.whole);
@@ -207,7 +225,7 @@ pub fn page(r: &Relays) -> Page {
                 "The last try",
                 &r.not_checked,
             )
-            .note("Not proved to be a relay, and why."),
+            .note(why(r)),
     };
     let more = [
         (

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::relays::{Row, Terms};
+use bigbrotr_pages::relays::{NOT_COMPARED, Row, Terms};
 use bigbrotr_pages::shape::Thing;
 use bigbrotr_pages::things::{RelayState, Standing};
 
@@ -172,11 +172,12 @@ fn the_last_tries_that_say_the_same_are_one_line() {
         (false, "the first try is to come"),
         (true, "it was never tried"),
     ] {
-        let counts = not_checked(&tries, only_listed);
-        assert_eq!((counts.total, counts.whole), (Some(2), Some(9)));
+        assert_eq!(not_checked(&tries, 0, only_listed).total, Some(2));
+        let counts = not_checked(&tries, 7, only_listed);
+        assert_eq!((counts.total, counts.whole), (Some(3), Some(16)));
         let has = |words: &str| {
             (counts.rows.iter()).any(|(of, _)| matches!(of, Thing::Word(is) if *is == words))
         };
-        assert!(has(never), "{:?}", counts.rows);
+        assert!(has(never) && has(NOT_COMPARED), "{:?}", counts.rows);
     }
 }

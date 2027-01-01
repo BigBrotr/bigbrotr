@@ -11,8 +11,8 @@ use bigbrotr_core::doc::RelayState as Life;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relay::NoDocument;
-use bigbrotr_pages::relays::Relays;
-use bigbrotr_pages::shape::Counts;
+use bigbrotr_pages::relays::{NOT_COMPARED, Relays};
+use bigbrotr_pages::shape::{Counts, Thing};
 use bigbrotr_pages::things::RelayState;
 use bigbrotr_query::{Collect, Query, ReadError, RelayAsked};
 use bigbrotr_store::testkit::TempDb;
@@ -35,7 +35,7 @@ fn ago(seconds: u64) -> String {
     )
 }
 
-/// 1 answers and was read, 2 is another address of it, 3 is down, 4 is excluded, 5 has a secret path, and 6 was never checked;
+/// 1 answers and was read, 2 is another address of it, 7 is one that was not compared with it yet, 3 is down, 4 is excluded, 5 has a secret path, and 6 was never checked;
 /// one address waits after a try, and one before its first.
 async fn record() -> TempDb {
     let db = database().await;
@@ -46,7 +46,7 @@ async fn record() -> TempDb {
                SELECT n, n || '.example', 'clearnet' FROM generate_series(1, 6) n; \
              INSERT INTO relay_url (id, url, norm_version, host, network, state, health, health_until, state_at, alias_of, \
                                     alias_method, alias_at, discovered_at, discovered_source, secret_path) OVERRIDING SYSTEM VALUE \
-             SELECT v.id, v.url, 1, v.id, 'clearnet', v.state, v.health, now() + interval '1 day', now() - interval '3 days', v.of, \
+             SELECT v.id, v.url, 1, CASE v.id WHEN 7 THEN 1 ELSE v.id END, 'clearnet', v.state, v.health, now() + interval '1 day', now() - interval '3 days', v.of, \
                     CASE WHEN v.of IS NOT NULL THEN 'live-v1' END, CASE WHEN v.of IS NOT NULL THEN now() - interval '2 days' END, \
                     now() - v.days * interval '1 day', 'event', v.id = 5 \
              FROM (VALUES (1, 'wss://tidewater.example', 'active', 'up', NULL::int, 100), \
@@ -54,7 +54,9 @@ async fn record() -> TempDb {
                           (3, 'wss://tidewatr.example', 'active', 'down', NULL, 90), \
                           (4, 'wss://four.example', 'excluded', 'unknown', NULL, 90), \
                           (5, '{secret}/{path}', 'active', 'up', NULL, 90), \
-                          (6, 'wss://six.example', 'active', 'unknown', NULL, 2)) v (id, url, state, health, of, days); \
+                          (6, 'wss://six.example', 'active', 'unknown', NULL, 2), \
+                          (7, 'wss://tidewater.example/chat', 'active', 'unknown', NULL, 2)) v (id, url, state, health, of, days); \
+             UPDATE relay_url SET counts_as = 'relay' WHERE id = 1; \
              INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', now(), 'running', now(), '{{}}'); \
              INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES (1, now(), 'connected', 0); \
              INSERT INTO relay_standing (relay_url_id, state, since, until, answered_at, next_at) \
@@ -456,7 +458,7 @@ async fn all_relays_are_lines_in_an_order() {
     assert_eq!(
         (list.known, list.online),
         (5, Some(2)),
-        "an other address is no relay"
+        "an other address is no relay, and one that was not compared is none yet"
     );
     let row = list
         .relays
@@ -483,7 +485,13 @@ async fn all_relays_are_lines_in_an_order() {
     assert_eq!(row.days.iter().flatten().count(), 3 + checked.len());
     assert_eq!(list.new.unwrap().total, Some(1));
     let tries = list.not_checked.unwrap();
-    assert_eq!((tries.total, tries.whole), (Some(2), Some(2)));
+    assert_eq!((tries.total, tries.whole), (Some(3), Some(3)));
+    let is_beside = |of: &Thing| matches!(of, Thing::Word(words) if *words == NOT_COMPARED);
+    assert!(
+        tries.rows.iter().any(|(of, _)| is_beside(of)),
+        "{:?}",
+        tries.rows
+    );
     assert!(!list.only_listed);
     let by_hand = Collect {
         relays: bigbrotr_query::Relays::List(vec![url("wss://tidewater.example")]),

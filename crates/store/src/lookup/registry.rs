@@ -18,6 +18,7 @@ use super::relay::system_time;
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
 use crate::pg::rows::health;
+use crate::pg::rows::relay_compared::WAITS;
 use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{NoLive, Socket};
 use crate::{Error, Store, pg_error};
@@ -219,7 +220,8 @@ fn select(log: Log) -> String {
 }
 
 /// Every relay of the registry at `now_ms`, with the words of a census that measures the relays of `collect`, the pseudo
-/// relays of the imports left out (they have no host), in id order.
+/// relays of the imports left out (they have no host), in id order. An address beside a relay of its host comes with its first
+/// comparison (`not_compared`).
 pub async fn all(
     store: &Store,
     collect: &Collect,
@@ -234,14 +236,32 @@ pub async fn all(
                 &collect.relays.urls(),
                 &collect.network_names(),
             ];
-            c.query(&format!("{} ORDER BY r.id", select(log)), &words)
-                .await
-                .map_err(pg_error(at))
+            let sql = format!(
+                "{} WHERE NOT ($2::text[] IS NULL AND {WAITS}) ORDER BY r.id",
+                select(log)
+            );
+            c.query(&sql, &words).await.map_err(pg_error(at))
         })
         .await?;
     rows.iter()
         .map(|r| Ok(registered(r, at)?.shown(collect)))
         .collect()
+}
+
+/// The addresses that `all` leaves out: most are the relay of their host under another path. None where a person lists the
+/// relays, as collect reads each of those.
+pub async fn not_compared(store: &Store, collect: &Collect) -> Result<u64, Error> {
+    if matches!(collect.relays, Relays::List(_)) {
+        return Ok(0);
+    }
+    let at = "count the addresses that were not compared";
+    let row = store
+        .postgres_run(Again::Always, |c| async move {
+            let sql = format!("SELECT count(*) FROM relay_url r WHERE {WAITS}");
+            c.query_one(&sql, &[]).await.map_err(pg_error(at))
+        })
+        .await?;
+    Ok(get::<i64>(&row, 0, at)?.unsigned_abs())
 }
 
 /// The relay of `url` at `now_ms`, as `all` reads it; `None` when the registry has no such relay.

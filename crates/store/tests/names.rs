@@ -6,10 +6,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::named::NamedIn;
+use bigbrotr_core::same_relay::{Compared, Seen};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::named_url::{self, New, Waits};
+use bigbrotr_store::pg::rows::relay_compared::Beside;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use tokio_postgres::{Client, NoTls};
@@ -273,4 +275,53 @@ async fn pubkeys_that_nobody_knows_add_no_trust() {
     let keys = vec![ranked(1, 0.75), ranked(2, 0.25)];
     Ranking::of(1, keys, Vec::new()).write(&db).await;
     assert_eq!(db.store().relay_trust().await.unwrap(), [of("good", 0.75)]);
+}
+
+// Property: of each host and port one address counts before any comparison, the root, else the one with TLS, else the one
+// known first; one that counts already stays. The others wait for their own look and for that at the first one. Source of
+// truth: the table.
+#[tokio::test]
+async fn one_address_of_each_host_counts_at_once() {
+    let db = TempDb::new().await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let pg = connect(&db).await;
+    let of = [
+        ("wss://root.example/a", None, false),
+        ("ws://root.example", None, false),
+        ("wss://root.example", None, true),
+        ("wss://root.example:4848/b", None, true),
+        ("wss://paths.example/b", None, true),
+        ("wss://paths.example/a", None, false),
+        ("wss://known.example/a", Some("relay"), true),
+        ("wss://known.example", None, false),
+        ("wss://alone.example/a", None, true),
+    ];
+    for (url, counts_as, _) in of {
+        let host = url.split(['/', ':']).nth(3).unwrap();
+        let sql = "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') \
+                     ON CONFLICT (name) DO UPDATE SET network = EXCLUDED.network RETURNING id) \
+                   INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, \
+                                          discovered_source, counts_as) \
+                   SELECT $2, 1, id, 'clearnet', 'active', now(), now(), 'event', $3 FROM h";
+        pg.execute(sql, &[&host, &url, &counts_as]).await.unwrap();
+    }
+    let counted = async || -> HashMap<String, bool> {
+        let sql = "SELECT url, counts_as IS NOT NULL FROM relay_url WHERE id >= 0";
+        let rows = pg.query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+    };
+    let all = c.addresses_to_compare().await.unwrap();
+    let want = of.map(|(url, _, is_counted)| (url.to_owned(), is_counted));
+    assert_eq!(counted().await, HashMap::from(want));
+
+    let same = Compared::after(None, Some(Seen::Same), 0);
+    for (url, is_counted) in [
+        ("wss://root.example/a", false),
+        ("wss://root.example", true),
+    ] {
+        let of = all.iter().find(|a| a.url.as_str() == url).unwrap();
+        let rows = [(Beside::AnyPath, same, String::new())];
+        c.compared(of, &rows, at(0)).await.unwrap();
+        assert_eq!(counted().await["wss://root.example/a"], is_counted);
+    }
 }

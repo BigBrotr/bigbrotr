@@ -653,10 +653,10 @@ impl Coordination {
         .await
     }
 
-    /// The addresses of each host that has more than one; one that is alone counts as a relay from here on.
+    /// The addresses of each host that has more than one; the first of each counts as a relay from here on.
     pub async fn addresses_to_compare(&self) -> Result<Vec<relay_compared::Stored>, Error> {
         self.run(Again::Always, |c| async move {
-            let rows = match relay_compared::alone(&c).await {
+            let rows = match relay_compared::first(&c).await {
                 Ok(_) => relay_compared::read(&c, None).await,
                 Err(e) => Err(e),
             };

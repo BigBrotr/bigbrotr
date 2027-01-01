@@ -157,14 +157,6 @@ impl Comparisons {
                 ports.entry((a.host, a.port())).or_default().push(a);
             }
         }
-        // The only one on its port counts as a relay, with nothing to compare it with.
-        for of in ports.values() {
-            if let [alone] = of.as_slice()
-                && !alone.is_counted
-            {
-                self.pg.compared(alone, &[], clock::now()).await?;
-            }
-        }
         let mut due: Vec<Due> = ports
             .into_iter()
             .filter(|(port, of)| of.len() > 1 && !self.running.contains(port))
@@ -349,13 +341,15 @@ impl Asks {
         };
         for folder in folders {
             let key = (is_wss(&of.url), folder.clone());
+            // The address first: it had a connection left when it got this place, and its actor can take that one soon.
+            let until = kept.get(&key).map_or_else(|| until(now_ms), |k| k.until);
+            let mut a = self.ask(of, until).await;
             if !kept.contains_key(&key) {
                 let Some(url) = any_path(&of.url, &folder) else {
                     break;
                 };
-                let until = until(now_ms);
                 let shown = shown(&(self.look)(url.clone(), (EVENTS, Some(until))).await);
-                let (at_ms, url) = (now_ms, url);
+                let at_ms = now_ms;
                 kept.insert(
                     key.clone(),
                     Kept {
@@ -367,7 +361,6 @@ impl Asks {
                 );
             }
             let Some(any) = kept.get_mut(&key) else { break };
-            let mut a = self.ask(of, any.until).await;
             found.seen = self
                 .compared((&of.url, &mut a), (&any.url, &mut any.shown))
                 .await;
@@ -477,7 +470,6 @@ mod tests {
             any_path: None,
             folder: String::new(),
             with_tls: None,
-            is_counted: false,
         }
     }
 

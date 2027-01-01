@@ -100,7 +100,7 @@ Many servers answer on every path, so an address that somebody wrote is often no
 3. **Other events** make it a `relay` of its own when a second look, an hour later, says so too. When an address in a folder (`/a/inbox`) is no copy of the root, it is compared with a made-up path in its folder as well.
 4. **No events on either side**, or a login on both, prove nothing: the address is `not_known`. It is read only with what other relays leave, no number of relays has it, and it is compared again each day.
 5. What is proven is compared again after a day, and then after as long as it has held, up to 30 days. It changes with two looks in a row.
-6. An address beside others waits for its first comparison before it is read; with a list of relays in the file it does not.
+6. Before any comparison one address of each host and port is a `relay`: the one with no path, else the one known first. The others wait: until they are compared no number of relays has them, and collect does not read them. Most of them are the relay of their host under another path. With a list of relays in the file each is read at once.
 7. `relay alias` is the word of a person, and wins.
 
 <a id="class"></a>
