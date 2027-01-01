@@ -225,10 +225,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Step::Error(NegError::Closed { reason }) => {
                     self.keep(socket);
                     return match self.said(&reason, None).await {
-                        // The pages ask for the login.
-                        Answer::Halt(Reason::Said(word)) if word.wants_auth() => {
-                            Ok(Listed::Not(Compared::Unknown))
-                        }
                         Answer::Halt(reason) => Err(reason),
                         Answer::Whole | Answer::Broken(_) => Ok(Listed::Not(Compared::NoAnswer)),
                     };

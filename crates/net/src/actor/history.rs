@@ -481,8 +481,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     broken = None;
                     rule.answered();
                 }
-                Answer::Halt(reason) if !reason.wants_auth() => break Some(reason),
-                Answer::Broken(reason) | Answer::Halt(reason) => {
+                Answer::Halt(reason) => break Some(reason),
+                Answer::Broken(reason) => {
                     broken = Some(reason);
                     rule.broken();
                 }
@@ -771,14 +771,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The relay ended a question with `message`. A refusal and the wish for a login hold for the next question too.
+    /// The relay ended a question with `message`. That it was asked too much holds for the next question too; every other word
+    /// is an answer about this one, and a smaller, a newer or another one can have its events.
     async fn said(&mut self, message: &str, params: Option<&str>) -> Answer {
         let word = Closed::parse(message);
         let is_refusal = self
             .ctx
             .refused(&refused::Answer::Closed { message, params })
             .await;
-        match is_refusal || word.wants_auth() {
+        match is_refusal {
             true => Answer::Halt(Reason::Said(word)),
             false => Answer::Broken(Reason::Said(word)),
         }

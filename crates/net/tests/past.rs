@@ -8,7 +8,7 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Limitation;
@@ -256,6 +256,80 @@ async fn a_refusal_by_lists_reads_what_pages_read() {
         from.push(read.read().t_from);
     }
     assert!(from[0] < day().t_to && from[0] == from[1], "{from:?}");
+}
+
+/// What a relay refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refuses {
+    /// A question that begins before this second.
+    Since(u64),
+    /// One that ends before it.
+    Until(u64),
+    All,
+}
+
+// Property: a relay that refuses some questions is read with the others, whatever its word: whole, where it refuses only an old
+// first second; down to where it begins to refuse what is old, and then the reading ends with the word. One that refuses all is
+// left after four questions. Source of truth: what the relay refuses, its events, and the questions that it got.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_of_its_question() {
+    let corpus = corpus(600);
+    let words = [
+        Closed::Restricted,
+        Closed::AuthRequired,
+        Closed::Blocked,
+        Closed::Invalid,
+        Closed::Error,
+    ];
+    let old = SYNTHETIC_BASE - 300;
+    let cases = [
+        (Refuses::Since(old), 10),
+        (Refuses::Until(old), 10),
+        (Refuses::All, 4),
+    ];
+    for word in words {
+        for ((refuses, most), lists) in cases.iter().flat_map(|c| [(*c, false), (*c, true)]) {
+            let asked = Arc::new(AtomicU32::new(0));
+            let counts = Arc::clone(&asked);
+            let play = Play {
+                up: Box::new(move |text| {
+                    let sub = text.split('"').nth(3).unwrap_or_default();
+                    counts.fetch_add(u32::from(!text.contains("CLOSE")), Ordering::Relaxed);
+                    let is_old = |key, before| number(text, key).is_some_and(|at| at < before);
+                    let is_old = match refuses {
+                        Refuses::Since(before) => is_old("since", before),
+                        Refuses::Until(before) => is_old("until", before),
+                        Refuses::All => true,
+                    };
+                    let no = match &text[..6] {
+                        r#"["REQ""# if is_old => "CLOSED",
+                        r#"["NEG-"# if is_old && text.contains("OPEN") => "NEG-ERR",
+                        _ => return Up::Pass(text.to_owned()),
+                    };
+                    let no = format!(r#"["{no}","{sub}","{}: not for you"]"#, word.label());
+                    Up::Later(vec![(Duration::ZERO, no)])
+                }),
+                ..Play::pass()
+            };
+            let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = Spawn::at(tap.addr).history().start();
+            let mut record = Record::default();
+            let read = run.read(record.order(day(), lists), &mut record).await;
+            let case = format!("{word:?}, {refuses:?}, lists {lists}");
+            let (reached, ends) = match refuses {
+                Refuses::Since(_) => (day().t_from, None),
+                Refuses::Until(before) => (before, Some(Reason::Said(word))),
+                Refuses::All => (day().t_to, Some(Reason::Said(word))),
+            };
+            assert_eq!(why(&read), ends, "{case}");
+            assert!(read.read().t_from <= reached, "{case}");
+            holds(&read, corpus.iter(), &case);
+            // `blocked` is the word of a list that is too large, so shorter ones are tried, down to a minute.
+            let (asked, most) = (asked.load(Ordering::Relaxed), most + 20 * u32::from(lists));
+            assert!(asked <= most, "{case}: {asked} questions");
+        }
+    }
 }
 
 // Property: a second with more events than an answer holds is read by kind; where one kind alone is too many, that second is

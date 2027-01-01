@@ -3,8 +3,9 @@
 //! and says how the answer ended.
 //!
 //! A relay cuts an answer where it likes, so one that gives the newest events first is true above its oldest event and says
-//! nothing below it, and a cut one in another order says nothing at all. No limit of a relay is learned. Where nothing came, the next event below says how far down that is
-//! true; where the relay has none, it has to show that it answers at all, by an event of any age.
+//! nothing below it, and a cut one in another order says nothing at all. No limit of a relay is learned. Where nothing came,
+//! the next event below says how far down that is true; where the relay has none, it has to show that it answers at all, by an
+//! event of any age. A question that is refused is asked in another form, and not only smaller.
 
 #[cfg(test)]
 mod tests;
@@ -82,8 +83,7 @@ pub struct Reading {
     order: Order,
     /// The ids of the second `top` that came already.
     again: HashSet<EventId>,
-    /// The seconds below `top` that the next page asks, after a broken answer; `None`: all that are left.
-    span: Option<u64>,
+    span: Span,
     /// The oldest second down to which an answer had nothing.
     empty: u64,
     /// The seconds that the next empty answer proves.
@@ -98,6 +98,17 @@ pub struct Reading {
     /// The events of all answers before, those of the question and the others.
     events: usize,
     wrong: usize,
+}
+
+/// How far below `top` the next page goes.
+#[derive(Clone, Copy)]
+enum Span {
+    /// Down to the first second of the time.
+    All,
+    /// It names no first second: the relay refused one.
+    Open,
+    /// So many seconds, after an answer that broke or was refused.
+    Of(u64),
 }
 
 enum Ask {
@@ -131,6 +142,8 @@ enum Then {
     Half,
     /// The second cannot be read.
     Hole,
+    /// The relay refuses the second `top`, and with it all that is older.
+    Refused,
 }
 
 /// The event that shows that the relay answers.
@@ -207,7 +220,7 @@ impl Reading {
             came: Came::default(),
             order: Order::default(),
             again: HashSet::new(),
-            span: None,
+            span: Span::All,
             empty: u64::MAX,
             step: DAY,
             holes: Vec::new(),
@@ -242,7 +255,10 @@ impl Reading {
             })
         };
         match &self.ask {
-            Ask::Page => question(Some(self.since(top)), top, self.limit),
+            Ask::Page => {
+                let is_open = matches!(self.span, Span::Open);
+                question((!is_open).then(|| self.since(top)), top, self.limit)
+            }
             Ask::Below { limit, .. } => question(None, top, *limit),
             Ask::Under { .. } => question(None, top.saturating_sub(1), MORE.min(self.limit)),
             Ask::Kinds(k) => Next::Ask(Question {
@@ -266,8 +282,10 @@ impl Reading {
     }
 
     fn since(&self, top: u64) -> u64 {
-        self.span
-            .map_or(self.from, |span| self.from.max(top.saturating_sub(span)))
+        match self.span {
+            Span::All | Span::Open => self.from,
+            Span::Of(seconds) => self.from.max(top.saturating_sub(seconds)),
+        }
     }
 
     /// A valid event of the answer; `kind` is `None` for a kind that this installation does not keep: it says as much of
@@ -358,7 +376,7 @@ impl Reading {
                 Some(oldest) if oldest < top && self.order.rises() => self.halves(top),
                 // Events above these would show the order.
                 Some(oldest) if oldest < top => {
-                    self.span = Some(top - oldest - 1);
+                    self.span = Span::Of(top - oldest - 1);
                     self.ask = Ask::Page;
                 }
                 Some(_) => {
@@ -368,6 +386,7 @@ impl Reading {
                     }
                     self.below(came.events);
                 }
+                None if matches!(self.span, Span::Open) => self.nothing_below(),
                 None => {
                     self.empty = self.since(top);
                     self.below(0);
@@ -391,10 +410,7 @@ impl Reading {
                         kinds: came.kinds,
                     }
                 }
-                None if held == 0 => {
-                    self.empty = 0;
-                    self.ask = Ask::Proof(Then::Empty, Sign::Newest);
-                }
+                None if held == 0 => self.nothing_below(),
                 // The page before had an event there.
                 None => self.ask = Ask::Proof(Then::Hole, Sign::Newest),
             },
@@ -402,8 +418,7 @@ impl Reading {
                 if came.oldest.is_some() && top > 0 || !self.is_whole(held) {
                     return self.by_kind(&kinds);
                 }
-                self.empty = 0;
-                self.ask = Ask::Proof(Then::Empty, Sign::Newest);
+                self.nothing_below();
                 return Some(self.settle(top));
             }
             Ask::Kinds(mut k) => {
@@ -419,12 +434,35 @@ impl Reading {
         None
     }
 
+    /// The answer had no event down to the first second of all.
+    fn nothing_below(&mut self) {
+        self.empty = 0;
+        self.ask = Ask::Proof(Then::Empty, Sign::Newest);
+    }
+
     /// An answer of so many events was not cut by the limit of the relay.
     fn is_whole(&self, events: usize) -> bool {
         events < FEW || events < self.largest
     }
 
-    /// The answer had no end: the relay closed it, or the connection, or fell silent.
+    /// The relay refused the question. What it refuses can be how far back it goes, how long it is or its first second: the same
+    /// time without one comes next, then the newest second alone. One that refuses that too has no answer for less, if it gives
+    /// any event at all.
+    pub fn refused(&mut self) {
+        let Some(top) = self.top else { return };
+        match (&self.ask, self.span) {
+            (Ask::Page, Span::All) => self.span = Span::Open,
+            (Ask::Page, Span::Open) => self.span = Span::Of(0),
+            (Ask::Page, Span::Of(_)) if self.since(top) < top => self.halves(top),
+            (Ask::Page, Span::Of(_)) => self.ask = Ask::Proof(Then::Refused, Sign::Newest),
+            (Ask::Proof(..), _) => self.ask = Ask::Trouble,
+            _ => return self.broken(),
+        }
+        self.ends();
+        self.next = self.names();
+    }
+
+    /// The answer had no end: the relay closed the connection, or fell silent.
     pub fn broken(&mut self) {
         self.ends();
         let Some(top) = self.top else { return };
@@ -471,6 +509,10 @@ impl Reading {
                 self.halves(top);
                 None
             }
+            Then::Refused => {
+                self.ask = Ask::Stuck;
+                None
+            }
             Then::Hole => {
                 self.holes.push(top);
                 self.top = top.checked_sub(1).filter(|top| *top >= self.from);
@@ -488,7 +530,7 @@ impl Reading {
 
     /// The next page asks half the time.
     fn halves(&mut self, top: u64) {
-        self.span = Some((top - self.since(top)) / 2);
+        self.span = Span::Of((top - self.since(top)) / 2);
         self.ask = Ask::Page;
     }
 
@@ -511,7 +553,9 @@ impl Reading {
         let from = from.max(self.from);
         self.top = from.checked_sub(1).filter(|top| *top >= self.from);
         self.again.clear();
-        self.span = self.span.map(|span| span.max(1).saturating_mul(2));
+        if let Span::Of(seconds) = &mut self.span {
+            *seconds = (*seconds).max(1).saturating_mul(2);
+        }
         self.tells(from)
     }
 

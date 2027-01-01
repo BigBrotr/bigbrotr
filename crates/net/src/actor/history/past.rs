@@ -128,17 +128,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(known) => self.by_lists(order.window, known, &mut p).await,
             None => self.by_pages(order.window, &mut p).await,
         };
-        // Does it refuse this time, or all? Its newest event tells: it counts as received.
-        if matches!(read, Err(Reason::Said(_))) && p.s.received == 0 {
-            let newest = Question {
-                since: None,
-                until: self.now_s(),
-                kinds: None,
-                limit: 1,
-            };
-            // Whatever comes of it, the reading ended by the refusal.
-            let _ = self.question(newest, &mut p, |_| Fate::Again).await;
-        }
         // Its last stretch has as much time as the reading had. A relay that takes no question then leaves it unread.
         p.until = self.until(order.turn);
         let judged = self.judge(&mut p).await;
@@ -185,7 +174,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Err(reason) => {
                     (now, last) = (Some(reason), Some(reason));
-                    reading.broken();
+                    match reason {
+                        Reason::Said(_) => reading.refused(),
+                        _ => reading.broken(),
+                    }
                 }
             }
         }
@@ -265,16 +257,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             }
                             None => Fate::Wrong,
                         })
-                        .await;
+                        .await?;
                     match answer {
-                        Err(reason) if !reason.wants_auth() => return Err(reason),
-                        Ok(Ok(())) => {
+                        Ok(()) => {
                             if let Some(settled) = listing.answered() {
                                 p.counts();
                                 self.settled(settled, p).await?;
                             }
                         }
-                        Err(_) | Ok(Err(_)) => listing.broken(),
+                        Err(_) => listing.broken(),
                     }
                 }
                 listing::Next::Pages(piece) => {

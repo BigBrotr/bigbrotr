@@ -9,6 +9,14 @@ use super::{EVENTS, FEW, Fate, MORE, Next, Question, Reading};
 const DAY: u64 = 86_400;
 const TOP: u64 = 400 * DAY;
 
+/// How an answer ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Whole,
+    Breaks,
+    Refused,
+}
+
 /// How a made relay answers. It gives the newest events first and never more than `cut`.
 #[derive(Clone, Debug)]
 struct Relay {
@@ -26,6 +34,8 @@ struct Relay {
     rises: bool,
     /// It gives its newest events, whatever time and kinds are asked.
     ignores: bool,
+    /// It refuses each question that begins, or that ends, before these seconds.
+    refuses: (u64, u64),
     asked: usize,
 }
 
@@ -42,17 +52,22 @@ impl Relay {
             foreign: false,
             rises: false,
             ignores: false,
+            refuses: (0, 0),
             asked: 0,
         }
     }
 
-    fn answer(&mut self, q: &Question) -> (Vec<(u64, u16, u32)>, bool) {
+    fn answer(&mut self, q: &Question) -> (Vec<(u64, u16, u32)>, Ends) {
         self.asked += 1;
         if self.asked.is_multiple_of(self.breaks) {
-            return (Vec::new(), false);
+            return (Vec::new(), Ends::Breaks);
         }
         if self.asked.is_multiple_of(self.empties) {
-            return (Vec::new(), true);
+            return (Vec::new(), Ends::Whole);
+        }
+        let (since, until) = self.refuses;
+        if q.since.is_some_and(|at| at < since) || q.until < until {
+            return (Vec::new(), Ends::Refused);
         }
         let mut came = Vec::new();
         let mut events: Vec<_> = self.events.iter().enumerate().collect();
@@ -69,11 +84,11 @@ impl Relay {
                 break;
             }
             if self.corrupt == Some(n) {
-                return (came, false);
+                return (came, Ends::Breaks);
             }
             came.push(*e);
         }
-        (came, true)
+        (came, Ends::Whole)
     }
 }
 
@@ -130,11 +145,16 @@ fn read(r: &mut Relay, w: Window, of: Option<&[u16]>) -> Got {
                 Fate::New | Fate::Again => _ = got.came.insert(n),
             }
         }
-        let settled = if ends {
-            reading.answered()
-        } else {
-            reading.broken();
-            None
+        let settled = match ends {
+            Ends::Whole => reading.answered(),
+            Ends::Breaks => {
+                reading.broken();
+                None
+            }
+            Ends::Refused => {
+                reading.refused();
+                None
+            }
         };
         if let Some(s) = settled {
             assert_eq!(
@@ -313,6 +333,29 @@ fn a_question_that_breaks_is_halved_down_to_the_second() {
     assert!(got.questions < 200, "{} questions", got.questions);
 }
 
+/// It takes no old first second: the same time is asked without one, and is read to its end. One that refuses what is old
+/// however it is asked is read down to there, and left after a few questions.
+#[test]
+fn a_question_that_is_refused_is_asked_in_another_form() {
+    let events: Vec<_> = (0..3_000)
+        .map(|n| (TOP - 7 - 60 * u64::from(n), 1, n))
+        .collect();
+    let (time, old) = (w(TOP - 200_000, TOP), TOP - 60_000);
+    let mut r = Relay::of(events.clone(), 500);
+    r.refuses = (old, 0);
+    let got = read(&mut r, time, None);
+    assert_eq!((got.came.len(), got.trouble), (3_000, false));
+    assert!(got.questions < 15, "{}", got.questions);
+
+    let mut r = Relay::of(events, 500);
+    r.refuses = (old, old);
+    let got = read(&mut r, time, None);
+    assert!(got.trouble && got.named.is_empty());
+    assert!(got.read.last().is_some_and(|w| w.t_from <= old));
+    assert!(lacks(&r, &got, None).is_empty());
+    assert!(got.questions < 15, "{}", got.questions);
+}
+
 #[test]
 fn a_relay_that_answers_only_the_proof_is_left_soon() {
     let mut r = Relay::of(vec![(TOP - DAY, 1, 1)], 500);
@@ -350,7 +393,7 @@ fn nothing_is_asked_of_no_time_and_of_no_kind() {
 }
 
 /// `sorts`: 0 breaks off now and then, 1 has an event that it cannot give, 2 adds foreign events, 3 is good, 4 gives the
-/// oldest events first, 5 has answers that are empty and false.
+/// oldest events first, 5 refuses an old first second, 6 an old last one, 7 has answers that are empty and false.
 fn relays(sorts: Range<u8>) -> impl Strategy<Value = (Relay, Window, Option<Vec<u16>>)> {
     let bulk = prop::collection::vec((0..3_000_u64, 0..4_u16, 0..40_u32), 0..60);
     let of = prop::option::of(Just(vec![0, 1, 2, 3]));
@@ -366,12 +409,16 @@ fn relays(sorts: Range<u8>) -> impl Strategy<Value = (Relay, Window, Option<Vec<
                 n += copies;
             }
             let mut r = Relay::of(events, cut);
+            let at =
+                |place: prop::sample::Index| u64::try_from(place.index(3_000)).unwrap() * scale;
             match sort {
                 0 => r.breaks = every + 1,
                 1 if n > 0 => r.corrupt = Some(place.index(r.events.len())),
                 2 => r.foreign = true,
                 4 => r.rises = true,
-                5 => r.empties = every + 1,
+                5 => r.refuses.0 = TOP - at(place),
+                6 => r.refuses.1 = TOP - at(place),
+                7 => r.empties = every + 1,
                 _ => {}
             }
             let t_to = TOP - from * scale;
@@ -386,14 +433,14 @@ proptest! {
     /// Whatever the limit of the relay and wherever it breaks: what is read has every event that the relay shows, and
     /// what is not read is named or left.
     #[test]
-    fn no_time_is_read_that_lacks_an_event((mut r, time, of) in relays(0..5)) {
+    fn no_time_is_read_that_lacks_an_event((mut r, time, of) in relays(0..7)) {
         let got = read(&mut r, time, of.as_deref());
         prop_assert_eq!(lacks(&r, &got, of.as_deref()), vec![]);
     }
 
     /// Any answer at all: the reading ends, and what it settles goes on without a hole.
     #[test]
-    fn every_relay_comes_to_an_end((mut r, time, of) in relays(0..6)) {
+    fn every_relay_comes_to_an_end((mut r, time, of) in relays(0..8)) {
         let got = read(&mut r, time, of.as_deref());
         prop_assert!(got.questions < 20_000);
     }

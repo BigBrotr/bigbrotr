@@ -143,7 +143,8 @@ impl Listing {
             // A relay with nothing there has to show that it answers at all, and `Reading` knows how.
             Compared::Whole { oldest: None } => Ask::Pages,
             Compared::Whole { oldest: Some(at) } => Ask::Below(at),
-            Compared::TooLarge if length <= SHORT => Ask::Pages,
+            // It refuses each list with that word, or it is that dense: a minute at a time has no end.
+            Compared::TooLarge if length <= SHORT => Ask::Rest,
             Compared::TooLarge => {
                 self.was_too_large = true;
                 self.length = length / 2;
