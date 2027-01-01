@@ -283,15 +283,16 @@ fn key_read_equals_the_record() {
     let db = rt.block_on(TempDb::new());
     let truth: HashMap<Key, u16> = rt.block_on(async {
         stop_merges(&db).await;
-        // 1,000 keys, one part a month; 100 of them again in a second part, half with a later `insert_day` and half with an
-        // earlier one. The kinds pass 255 and half of the `created_at` pass 2^32, so each byte of a key counts. The
-        // others are in 2017 to 2041, one of 25 at each edge of the months with no name: 2019-12-31 23:59:59 and the
-        // second after it, 2039-12-31 23:59:59 and the second after it.
+        // 1,000 keys, one part a partition; 100 of them again in a second part, half with a later `insert_day` and half with
+        // an earlier one. Each time has an event of every kind: one that stays when its month goes, and four that do not.
+        // The kinds pass 255 and half of the `created_at` pass 2^32, so each byte of a key counts. The others are in 2017
+        // to 2041, one of 25 at each edge of the months with no name: 2019-12-31 23:59:59 and the second after it,
+        // 2039-12-31 23:59:59 and the second after it.
         for sql in [
-            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(number % 5 * 7001), \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
              SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              20500 + number % 3 FROM numbers(1000)",
-            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(number % 5 * 7001), \
+            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
              SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
              if(number < 50, 20510, 20400) FROM numbers(100)",
         ] {

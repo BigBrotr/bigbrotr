@@ -592,7 +592,7 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 
 /// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
 /// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
-const PRUNED: [&str; 9] = [
+const PRUNED: &[&str] = &[
     "events",
     "copy_changes",
     "removed_copies",
@@ -613,7 +613,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
             "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
              AND NOT has(?, name)",
         )
-        .bind(&PRUNED[..])
+        .bind(PRUNED)
         .fetch_all()
         .await
         .unwrap();
