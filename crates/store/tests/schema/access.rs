@@ -326,8 +326,6 @@ async fn a_test_pair_has_these_rights(server: &Server) {
         for what in ["grant", "setting"] {
             assert!(here.iter().any(|r| r.starts_with(what)), "{role}: {here:?}");
         }
-        let policies = here.iter().any(|r| r.starts_with("policy"));
-        assert_eq!(policies, role == "reader_public", "{role}");
     }
 }
 
@@ -426,12 +424,10 @@ async fn another_build_is_refused(server: &Server, pair: &TempDb) {
 // rights. With the file again it starts. Source of truth: the state of the container, its log, and requests that begin
 // before the end.
 async fn a_statement_that_fails_ends_the_start(server: &Server, first: &[String]) {
-    // Behind the grants of every user and before the row policies of the anonymous one.
+    // Before the last grant of a user.
     let ours = file(password);
     let mut lines: Vec<&str> = ours.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| l.contains("<query>CREATE ROW POLICY "));
+    let at = lines.iter().rposition(|l| l.contains("<query>GRANT "));
     let fails = [
         "<slow><query>SELECT sleep(3)</query></slow>",
         "<fails><query>GRANT SELECT ON bigbrotr.* TO nobody</query></fails>",

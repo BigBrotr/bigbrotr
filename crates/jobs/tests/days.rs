@@ -242,12 +242,12 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
         (
             "list_span",
             format!(
-                "SELECT kind, {}, {}, toInt64(valid_from) - {T}, {}, {}, tags_known FROM list_span FINAL WHERE gone = 0 \
+                "SELECT kind, {}, {}, toInt64(valid_from) - {T}, {}, {}, tags_known FROM list_span FINAL WHERE is_void = 0 \
                  ORDER BY kind, target, author, valid_from, list",
                 key("target"),
                 key("author"),
                 key("list"),
-                at("t_to")
+                at("valid_to")
             ),
             [
                 vec![
@@ -272,7 +272,7 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
             format!(
                 "SELECT {}, url, marker, toInt64(valid_from) - {T}, {} FROM write_relay_span FINAL ORDER BY pubkey, url, marker",
                 key("pubkey"),
-                at("t_to")
+                at("valid_to")
             ),
             [
                 vec![

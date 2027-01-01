@@ -2182,14 +2182,14 @@ async fn store_commands_take_disk_free_min_of_the_file() {
 const DEC_2024: u64 = 1_733_011_200;
 const JAN_2025: u64 = 1_735_689_600;
 
-/// One event and its sighting at the first second of 2024-12 and of 2025-01: one month that `prune --before 2025-01`
+/// One event and its copy at the first second of 2024-12 and of 2025-01: one month that `prune --before 2025-01`
 /// drops and one that it keeps.
 async fn two_months(db: &TempDb) {
     for (n, at) in [(1u8, DEC_2024), (2, JAN_2025)] {
         let id = format!("{n:064x}");
         for sql in [
             "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), 1, 'full'",
-            "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', 1",
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind) SELECT ?, unhex(?), 1, 'live', 1",
         ] {
             db.clickhouse()
                 .query(sql)
@@ -2362,7 +2362,7 @@ async fn one_of(db: &TempDb, kind: u16) {
     let id = format!("{kind:064x}");
     for sql in [
         "INSERT INTO events (created_at, id, kind, level) SELECT ?, unhex(?), ?, 'full'",
-        "INSERT INTO sightings (created_at, id, relay, method, kind) SELECT ?, unhex(?), 1, 'live', ?",
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind) SELECT ?, unhex(?), 1, 'live', ?",
     ] {
         db.clickhouse()
             .query(sql)
@@ -2375,7 +2375,7 @@ async fn one_of(db: &TempDb, kind: u16) {
     }
 }
 
-/// The levels of the rows of kind 4, the sightings before 2025-01 and from it, and the forms of the `prune_log` rows.
+/// The levels of the rows of kind 4, the copies before 2025-01 and from it, and the forms of the `prune_log` rows.
 async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
     let ch = db.clickhouse();
     let levels = ch
@@ -2383,8 +2383,8 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
         .fetch_all()
         .await
         .unwrap();
-    let sightings = ch
-        .query("SELECT countIf(created_at < ?), countIf(created_at >= ?) FROM sightings")
+    let copies = ch
+        .query("SELECT countIf(created_at < ?), countIf(created_at >= ?) FROM copy_changes")
         .bind(JAN_2025)
         .bind(JAN_2025)
         .fetch_one()
@@ -2395,14 +2395,14 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
         .fetch_all()
         .await
         .unwrap();
-    (levels, sightings, log)
+    (levels, copies, log)
 }
 
 /// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kinds N` reads the level of
 /// kind N by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kinds 4 --to lean --dry-run`
 /// print its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
 /// "lean"`; with no rule kind 4 takes the `encrypted` group (`lean` by default) and kind 1 the `default` (`full`).
-/// `--provenance --before 2025-01` with `since = "all"` is refused while `provenance = "all"` and drops the sightings
+/// `--provenance --before 2025-01` with `since = "all"` is refused while `provenance = "all"` and drops the copies
 /// of 2024-12 with `provenance = "off"`, the events staying. On a terminal the question of `--kinds 4` is
 /// `Type the kinds to confirm: `: an input that ends there and the answer `5` change nothing and exit 2, the answer `4`
 /// rewrites kind 4 at `lean`. Each refusal and dry run changes nothing. Source of truth: docs/spec/config.md#prune (the
