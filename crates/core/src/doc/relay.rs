@@ -258,7 +258,6 @@ pub struct SeenOnNoOther {
     /// Null, as the three fields after it, for a month that has no denominators: history does not ask for it.
     pub relays_covered: Option<u64>,
     pub relays_collected: Option<u64>,
-    // docs/spec/statistics.md#coverage.
     /// Null also when the collected relays have no events in the 3 months before.
     pub weighted_share: Option<f64>,
     pub low_coverage: Option<bool>,
@@ -274,7 +273,6 @@ pub struct YesNoUnknown {
     pub unknown: u64,
 }
 
-// docs/spec/statistics.md#relay-removal-month.
 /// The events that the relay stopped serving in a month, by cause, those that came `back`, and the ids that were
 /// audited.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

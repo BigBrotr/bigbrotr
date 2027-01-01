@@ -408,7 +408,6 @@ pub struct OpenPrune {
     pub started_ms: i64,
 }
 
-// docs/spec/statistics.md#sighting-count.
 /// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its
 /// relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time
 /// `so_far_ms`. A later removal does not lower the count.
@@ -670,7 +669,6 @@ pub struct JobWait {
     pub of: String,
 }
 
-// docs/spec/statistics.md#author-dist.
 /// A job that the disk has no room for: it did not start, and maintain asks again each minute.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpaceWait {

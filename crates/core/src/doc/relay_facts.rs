@@ -408,7 +408,6 @@ pub struct DeclaredBy {
     pub as_of: String,
 }
 
-// docs/spec/statistics.md#restricted-served.
 /// The direct messages (kinds 4 and 1059) that the relay gave this installation, which is no party of them, with no
 /// login.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -424,7 +423,6 @@ impl DmWithoutAuth {
     pub const LABEL: &str = "serves direct-message kinds without AUTH";
 }
 
-// docs/spec/statistics.md#relay-first.
 /// The events of the last complete month that the relay delivered live, and those that came from it first. It is no
 /// measure of speed: the time holds the network distance from this host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -58,14 +58,14 @@ flowchart LR
 | `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, written_by, host, relay_url_id, at)` | — |
 | `ids`, `lists`, `by_arrival` | locators into the `events` key. An event is in a list of its pubkey, of its kind and of each one-letter tag; `by_arrival` keeps the last 35 days (default) | by id, by list and time, by arrival | 1, 4.86, 1 |
-| statistics tables | counts per insert day, exact by `FINAL` or `GROUP BY` | see [spec/statistics.md](spec/statistics.md) | — |
+| statistics tables | the counts, as rows of which the sum is the number | see [spec/statistics.md](spec/statistics.md) | — |
 
 Rules that hold the model together:
 
 - **Order instead of foreign keys.** Every 2 to 10 s the writer closes an epoch and writes the bodies (`by_arrival`, `events`), then `copy_changes` and the other locators, then `readings`, then one PostgreSQL transaction. A copy never exists without its body; progress is never newer than the data ([spec/data.md#write-chain](spec/data.md#write-chain)).
 - **Exact counts only through the merge rules.** Rows repeat until a merge. Public counts read `FINAL` (per partition) or `GROUP BY` the key through `bb.*` views. Exact reads never depend on compaction; `maintain` compacts a partition only on harm: too many parts or known repeated rows ([spec/data.md#compaction](spec/data.md#compaction)).
 - **The record names URLs; reads name relays.** A copy keeps the URL that it was found at, imports included; the whole relay comes from the versioned relay map, applied by the day pass, the rebuilds and the views ([spec/data.md#canonical](spec/data.md#canonical)).
-- **Statistics per insert day, and they keep what they observed.** One job per closed insert day fills every statistics table; a re-run writes the same rows. `prune` and `keep` never remove counts ([spec/statistics.md#day-job](spec/statistics.md#day-job)).
+- **Statistics are counted each night, and each month again from nothing.** A night counts what changed on one insert day, and a month counted anew tells and mends what was wrong. What was removed counts no more, except that a month that was removed whole keeps its numbers ([spec/statistics.md#counts](spec/statistics.md#counts)).
 
 The tables, for the reader: [spec/data.md](spec/data.md) and [spec/statistics.md](spec/statistics.md).
 
@@ -85,7 +85,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 
 The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event, so an installation lies between the base and the heavy case.
 
-Planning size: 10 G events at about 10 M new events per day (estimate). The statistics grow with the insert days too: [spec/statistics.md#roll-up](spec/statistics.md#roll-up). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
+Planning size: 10 G events at about 10 M new events per day (estimate). The numbers of each night become one for the month after 90 days: [spec/statistics.md#when](spec/statistics.md#when). Arithmetic in [spec/data.md#projection](spec/data.md#projection):
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|

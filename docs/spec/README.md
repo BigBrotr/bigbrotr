@@ -11,7 +11,7 @@ This folder says how the product was designed until 31 December 2026, and it goe
 | [collect.md](collect.md) | acquisition: actors, live, history (paged REQ, NIP-77), verification, dedupe map, scheduler, limits per relay, AUTH, Tor |
 | [flow.md](flow.md) | queues, byte permits, governor, epochs and the write chain, disk thresholds, reader limits, metrics and alerts |
 | [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |
-| [statistics.md](statistics.md) | the derived statistics tables, the job per insert day, replay rules, releases |
+| [statistics.md](statistics.md) | what each number means, by which rule it is counted and when; the day job, rebuilds and the ranking |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
 | [nip66.md](nip66.md) | what the installation says of the relays to others: who has an event and when, its tags, what never goes out, how the signed events are sent; and the facts that are asked once a day |
 | [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: the derived service key, the tags and their counts, the floor set, signing on change, served and pushed as own events |

@@ -23,19 +23,12 @@ pub(crate) const COMPACT: &str = "compact";
 /// when the last run left none.
 pub(crate) const WAITS_SINCE: &str = "waits_since";
 
-/// The job row whose checkpoint is `Headlines`.
-pub const HEADLINE: &str = "headline";
 /// One row for each `prune --import` whose import had counted another number than the events that went (`uncount`).
 pub(crate) const RECOUNT: &str = "recount";
 /// The first part of the name of a row of `relay sync` (docs/spec/collect.md#relay-sync): `sync:<relay id>:<from>-<to>`.
 const SYNC: &str = "sync:";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
-/// The job row of a statistics table that the job of a month fills: its position is the last insert day of the last run
-/// of each month (docs/spec/statistics.md#monthly-hold).
-pub fn monthly(table: &str) -> String {
-    format!("monthly:{table}")
-}
 
 text_enum! {
     State {
@@ -739,15 +732,6 @@ pub struct Raises {
     pub open: BTreeSet<String>,
 }
 
-/// The newest insert day whose job began, and the headlines that had their turn on it, by name: their tables were done,
-/// and each period with a value has its row in `headline_log` (docs/spec/statistics.md#headline-log).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Headlines {
-    /// 0: no job of a day began.
-    pub day: i32,
-    pub written: BTreeSet<String>,
-}
-
 /// What the job rows say of the raises and of the import runs `imports`.
 pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, Error> {
     let at = "read the ends of the raises and of the imports";
@@ -906,41 +890,6 @@ impl Coordination {
             (c, read)
         })
         .await
-    }
-
-    /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
-    /// to write. `None` before the first one, and for a position that this binary cannot read.
-    pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
-        Ok(self.month_runs(table).await?.get(&month).copied())
-    }
-
-    /// `month_run` of every month that had a run for the table `table`.
-    pub async fn month_runs(&self, table: &str) -> Result<BTreeMap<u32, u16>, Error> {
-        let name = &monthly(table);
-        let runs = self
-            .run(Again::Always, |c| async move {
-                let runs = position(&c, name).await;
-                (c, runs)
-            })
-            .await?;
-        let runs = runs.as_ref().and_then(serde_json::Value::as_object);
-        let run = |(month, day): (&String, &serde_json::Value)| {
-            Some((month.parse().ok()?, day.as_u64()?.try_into().ok()?))
-        };
-        Ok(runs.into_iter().flatten().filter_map(run).collect())
-    }
-
-    /// The headlines of the newest insert day that had their turn.
-    pub async fn headlines(&self) -> Result<Headlines, Error> {
-        let mark = self
-            .run(Again::Always, |c| async move {
-                let mark = position(&c, HEADLINE).await;
-                (c, mark)
-            })
-            .await?;
-        Ok(mark
-            .and_then(|mark| serde_json::from_value(mark).ok())
-            .unwrap_or_default())
     }
 
     /// What the job rows say of the raises and of the import runs `imports`.

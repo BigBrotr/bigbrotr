@@ -1,4 +1,4 @@
-//! The one count of sightings (docs/spec/statistics.md#sighting-count), with the relays that they are on and the time
+//! The one count of sightings with the relays that they are on and the time
 //! of the first and the last arrival: `status`, `/v1/status`, `doctor` and the pages print what this function gives, so
 //! no two of them differ.
 

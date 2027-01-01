@@ -1,4 +1,4 @@
-//! What the sessions of a relay covered of the `created_at` axis (docs/spec/statistics.md#coverage). One rule for the
+//! What the sessions of a relay covered of the `created_at` axis (docs/spec/data.md#sessions). One rule for the
 //! coverage and for the `history` of a relay, so that both give the same numbers for the same sessions.
 
 /// `[from, to)` on the `created_at` axis.
