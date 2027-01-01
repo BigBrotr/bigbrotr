@@ -106,7 +106,8 @@ pub fn page(c: &Changes) -> Page {
             "No longer found",
             &c.no_longer_found,
             statistic("no-longer-found"),
-        ),
+        )
+        .note("Less those that were found again."),
     ]);
     of_relays.push(vec![at.counts(
         "on-no-relay",

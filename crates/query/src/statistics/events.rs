@@ -203,7 +203,8 @@ impl Query {
         one.blocks.push(bigbrotr_pages::statistics::Block {
             id: "events",
             name: "Events",
-            note: "Of the last day that is counted. An event that was not found here is left out.",
+            note: "Of the last day that is counted. An event that was not found here is left out."
+                .into(),
             form,
             all: None,
         });

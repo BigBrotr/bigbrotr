@@ -55,6 +55,7 @@
         ],
         "delay_s": 2.5,
         "events": 214300110,
+        "in_relay_lists": 23811,
         "no_document": null,
         "now": {
           "since": null,
@@ -78,6 +79,7 @@
         ],
         "delay_s": 2.5,
         "events": 190762003,
+        "in_relay_lists": 21195,
         "no_document": null,
         "now": {
           "since": null,

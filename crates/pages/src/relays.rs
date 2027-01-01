@@ -52,6 +52,8 @@ pub struct Row {
     /// Why none was read.
     pub no_document: Option<NoDocument>,
     pub country: Option<String>,
+    /// The pubkeys of the last 30 days whose relay list (kind 10002) names it; `null` while the lists are not counted.
+    pub in_relay_lists: Option<u64>,
 }
 
 /// `null` in it: the document was read and does not state it.
@@ -66,7 +68,7 @@ pub struct Terms {
 /// The line of the addresses whose host has a relay, before their first comparison.
 pub const NOT_COMPARED: &str = "other addresses of known relays, not compared yet";
 
-pub const CHOICES: [Choice; 12] = [
+pub const CHOICES: [Choice; 13] = [
     main(choice("Name or URL", "name", &[])),
     main(choice(
         "Now",
@@ -137,6 +139,7 @@ pub const CHOICES: [Choice; 12] = [
         "network",
         &[("", "Any"), ("clearnet", "clearnet"), ("tor", "Tor")],
     ),
+    choice("In relay lists of", "in_relay_lists", &[]),
     choice(
         "Order",
         "order",
@@ -146,6 +149,7 @@ pub const CHOICES: [Choice; 12] = [
             ("on_no_other_relay", "On no other relay"),
             ("delay", "Delay"),
             ("online", "Online, 90 days"),
+            ("in_relay_lists", "In relay lists"),
             ("new", "Newest first"),
         ],
     ),
@@ -305,6 +309,7 @@ fn table(r: &Relays) -> Table {
             stated(|terms| terms.max_limit.map(say::count)),
             stated(|terms| terms.software.clone()),
             one.country.clone().unwrap_or_default().into(),
+            one.in_relay_lists.map_or(String::new(), say::count).into(),
         ]
     };
     let by = |name: &'static str, column: Column| Column {
@@ -326,6 +331,10 @@ fn table(r: &Relays) -> Table {
         Column::number("Max limit", Role::Less),
         Column::new("Software", Role::Less),
         Column::new("Country", Role::Less),
+        by(
+            "in_relay_lists",
+            Column::number("In relay lists", Role::Less),
+        ),
     ];
     let list = &r.relays;
     let table = Table::new(columns, list.rows.iter().map(row).collect());

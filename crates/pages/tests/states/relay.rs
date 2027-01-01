@@ -419,6 +419,7 @@ fn row(name: &str, state: RelayState, events: u64, days: Vec<Option<bool>>) -> R
             _ => Some(NoDocument::NotReadYet),
         },
         country: Some("Finland".into()),
+        in_relay_lists: (events > 0).then_some(events / 9_000),
     }
 }
 

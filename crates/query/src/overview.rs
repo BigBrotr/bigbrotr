@@ -96,8 +96,8 @@ impl Query {
         answer.delay_s = delays.and_then(|all| all.in_30_days.half_s());
         let active = db.part(|db| night.volume_30_days(None, db)).await;
         answer.pubkeys_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());
-        let lost = db.part(|db| night.lost(30, db)).await.flatten();
-        answer.no_longer_found_in_30_days = lost.map(|all| all.iter().map(|(_, n)| n).sum());
+        let lost = db.part(|db| night.lost_30_days(None, db)).await;
+        answer.no_longer_found_in_30_days = lost.map(|lost| lost.all());
     }
 
     /// The state of each relay, in the order in which they were found.

@@ -5,7 +5,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::{Count, Counts, Thing, Value};
 
-use super::Night;
+use super::{Night, value};
 use crate::ReadError;
 use crate::reader::{Reader, whole};
 
@@ -75,9 +75,8 @@ impl Night {
                 self.all()
             )
         };
-        let (year, month, _) = self.day().ymd();
         // what is written in a later month is not true
-        let months = format!("month <= {}", year.unsigned_abs() * 100 + month);
+        let months = format!("month <= {}", value(self.day()));
         let months = of("month", &months, &format!("of DESC LIMIT {first}"));
         let months: Vec<Stated<u32>> = db.rows("zaps by month", &months).await?;
         let days = self.last_days();

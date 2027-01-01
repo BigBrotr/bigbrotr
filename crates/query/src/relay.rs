@@ -203,14 +203,20 @@ impl Query {
             Some(night) => db.part(|db| night.relay(id, db)).await.flatten(),
             None => None,
         };
-        let (events, over_time, kinds, copies) = match counted {
+        let lists = match &night {
+            Some(night) => db.part(|db| night.named_by(db)).await.flatten(),
+            None => None,
+        };
+        let asked_to_delete = counted.as_ref().and_then(|of| of.asked);
+        let (events, over_time, kinds, copies, gone) = match counted {
             Some(of) => (
                 Some(of.events),
                 Some(of.over_time),
                 Some(of.kinds),
                 Some(of.copies),
+                of.gone,
             ),
-            None => (None, None, None, None),
+            None => (None, None, None, None, None),
         };
         let now_state = now.state;
         let has_answered = matches!(now_state, RelayState::Online | RelayState::AuthRequired);
@@ -231,7 +237,11 @@ impl Query {
                 false => self.near(&relay.url, db).await,
             },
             names,
-            found: found(relay, last.as_ref(), readings.as_ref(), facts),
+            found: Found {
+                deletions_asked: asked_to_delete.map(|of| of.copies),
+                deletions_done: asked_to_delete.map(|of| of.copies.saturating_sub(of.held)),
+                ..found(relay, last.as_ref(), readings.as_ref(), facts)
+            },
             stated,
             no_document: are_read
                 .then(|| facts::no_document(facts, now_state))
@@ -261,9 +271,9 @@ impl Query {
             over_time,
             kinds,
             copies,
+            in_relay_lists: lists.map(|all| all.get(&id).copied().unwrap_or(0)),
+            no_longer_found: gone,
             // not counted yet
-            in_relay_lists: None,
-            no_longer_found: None,
             pubkeys: None,
             in_common: None,
             how_we_read: how_we_read(relay, readings.as_ref(), is_live, now_ms),

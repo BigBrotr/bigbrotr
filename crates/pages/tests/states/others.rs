@@ -299,8 +299,8 @@ fn groups_of_relays() -> Groups {
         vec![
             RELAYS,
             Count::new("online", "Online"),
-            Count::share("found", "Found there"),
-            Count::share("only", "Only there"),
+            Count::share("found", "Found there").one_in(16),
+            Count::share("only", "Only there").one_in(16),
             BY_MONTH,
         ]
     };

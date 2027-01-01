@@ -1,6 +1,7 @@
 //! The statistics. Each is a line in `STATISTICS`: its name, its question and how it is counted; the Guide prints the
 //! same lines. A new one is a line here and its blocks in the answer, never a page of code.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::time::Date;
@@ -150,21 +151,21 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::new("followers", "Followers").note("pubkeys with 10 or more"),
         Group::Pubkeys,
         "By the newest follow list of each pubkey.",
-        "Pubkeys whose newest follow list (kind 3) names this pubkey.",
+        "Pubkeys whose newest follow list (kind 3) names this pubkey. Who is in no list is not counted.",
         DAY,
     ),
     of(
         Count::of(Unit::Average, "copies-per-event", "Copies per event").note("relays, on average"),
         Group::Copies,
         "On how many relays one event is.",
-        "Relays on which the event is found, or was found at the last check before the relay gave no answer. “Id only” counts as a copy. Each version of a list or of user metadata is one event.",
+        "Relays on which the event is found, or was found at the last check before the relay gave no answer. “Id only” counts as a copy. Each version of a list or of user metadata is one event. Mirrors as one: of the last full month, relays count as one when each has 99 % of the events of the other, and 10,000 or more.",
         OF_KIND,
     ),
     of(
         Count::new("relays-for-most-events", "Relays for most events").note("for 90 % of them"),
         Group::Copies,
         "Relays that together have most events.",
-        "Relays that are online, events of the last full month. First the relay with the most events, then each time the one that adds the most. It is a small set, not proved to be the smallest.",
+        "Relays that are online, events of the last full month. First the relay with the most events, then each time the one that adds the most. It is a small set, not proved to be the smallest. On a large record this is counted on one event in 16, and the page says so.",
         DAY,
     ),
     of(
@@ -185,7 +186,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::new("deletion-requests", "Deletion requests"),
         Group::Copies,
         "Requests, and the copies of the events that they name.",
-        "Events of kind 5, and the copies that existed when the relay got the request, checked 30 days later. A request counts for events of its own author only. Requests to vanish are events of kind 62 (NIP-62), and name all events of their author.",
+        "Events of kind 5, and the copies that existed when the relay got the request, checked 30 days later: of events that the request names by their id. A request counts for events of its own author only. Requests to vanish are events of kind 62 (NIP-62), and name all events of their author.",
         DAY,
     ),
     of(
@@ -199,7 +200,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::new("relay-lists", "Relay lists"),
         Group::Relays,
         "The relays that pubkeys name for writing and reading.",
-        "The newest relay list (kind 10002) of each pubkey. Events on the relays of the list: of the events that a pubkey signed in 30 days, those found on a relay that the list names for writing.",
+        "The newest relay list (kind 10002) of each pubkey. Events on the relays of the list: of the events that a pubkey signed in 30 days, those found on a relay that the list names for writing; on a large record of one event in 16, and the page says so.",
         DAY,
     ),
     of(
@@ -207,7 +208,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
             .note("only with one company"),
         Group::Relays,
         "What is found only with one company, country, software or operator.",
-        "Relays with events, events of the last full month. Found there: on a relay of the group. Only there: on no relay outside it. Company, AS number and country come from the IP address and a public registry; software and operator from the relay itself.",
+        "Relays with events, events of the last full month. Found there: on a relay of the group. Only there: on no relay outside it. Company, AS number and country come from the IP address and a public registry; software and operator from the relay itself. A relay of which this is not known is outside each group, and behind a CDN the company is the CDN. On a large record this is counted on one event in 16, and the page says so.",
         DAY,
     ),
 ];
@@ -277,6 +278,8 @@ pub enum Stand {
     Counted {
         now: Option<Moved>,
         values: Vec<Option<f64>>,
+        /// It was counted on one event in so many; 1: on all.
+        one_in: u8,
     },
     NoData,
 }
@@ -299,13 +302,17 @@ impl Each {
         let mut statistics = Vec::new();
         let mut counts = Vec::new();
         for one in &STATISTICS {
-            let (stands, now, values) = match stand(one.count.key) {
-                Stand::Counted { now, values } => (Stands::Counted, now, values),
-                Stand::NoData => (Stands::NoData, None, vec![]),
+            let (stands, now, values, one_in) = match stand(one.count.key) {
+                Stand::Counted {
+                    now,
+                    values,
+                    one_in,
+                } => (Stands::Counted, now, values, one_in),
+                Stand::NoData => (Stands::NoData, None, vec![], 1),
             };
             statistics.push((one.count.key, stands));
             counts.push(Course {
-                count: one.count,
+                count: one.count.one_in(one_in),
                 now,
                 values,
             });
@@ -445,7 +452,7 @@ pub struct Block {
     /// Its word in the JSON (with `_`) and in the address of the page.
     pub id: &'static str,
     pub name: &'static str,
-    pub note: &'static str,
+    pub note: Cow<'static, str>,
     /// `None` is "no data".
     pub form: Option<Form>,
     /// Where the whole list stands.
@@ -479,14 +486,17 @@ fn by_id<S: Serializer>(blocks: &[Block], out: S) -> Result<S::Ok, S::Error> {
 }
 
 impl Form {
-    fn part(&self, at: At) -> Part {
-        match self {
-            Form::Counts(first, counts) => Part::Table(counts.table(first, at.names, at.now)),
+    fn parts(&self, at: At) -> Vec<Part> {
+        let part = match self {
+            Form::Counts(first, counts) => {
+                return counts.parts_of(counts.table(first, at.names, at.now));
+            }
             Form::Layers(counts) => counts.layers(),
             Form::Hours(hours) => hours.grid(),
             Form::Matrix(matrix) => matrix.grid(at.names),
             Form::Events(list) => Part::Table(events::table(at, &list.rows, true)),
-        }
+        };
+        vec![part]
     }
 
     /// It needs the whole width.
@@ -526,6 +536,17 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("targets", "blocks.targets"),
     ("services", "blocks.services"),
     ("events", "blocks.events"),
+    ("by-events", "blocks.by_events"),
+    ("new-and-back", "blocks.new_and_back"),
+    ("first", "blocks.first"),
+    ("again", "blocks.again"),
+    ("first-to-last", "blocks.first_to_last"),
+    ("by-followers", "blocks.by_followers"),
+    ("hours", "blocks.hours"),
+    ("mirrors", "blocks.mirrors"),
+    ("in-order", "blocks.in_order"),
+    ("reasons", "blocks.reasons"),
+    ("sizes", "blocks.sizes"),
 ];
 
 pub fn one(s: &One) -> Page {
@@ -536,13 +557,12 @@ pub fn one(s: &One) -> Page {
     let statistic = STATISTICS.iter().find(|one| one.count.key == s.statistic);
     let section = |block: &Block| {
         let list = format!("blocks.{}", shape::list_of(block.id));
-        let section = Section::of(block.id, block.name, list, block.form.as_ref(), |form| {
-            vec![form.part(at)]
-        });
+        let form = block.form.as_ref();
+        let section = Section::of(block.id, block.name, list, form, |form| form.parts(at));
         let section = if block.note.is_empty() {
             section
         } else {
-            section.note(block.note)
+            section.note(block.note.clone())
         };
         match (&block.all, block.form.as_ref().and_then(Form::rows)) {
             (Some(all), Some((shown, total))) => section.all(shown, total, all.clone()),

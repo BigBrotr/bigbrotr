@@ -3,7 +3,10 @@
 
 mod cited;
 mod delays;
+mod lists;
+mod losses;
 mod pubkeys;
+mod sets;
 mod tags;
 mod zaps;
 
@@ -23,7 +26,9 @@ use tokio::sync::OnceCell;
 
 pub(crate) use self::cited::WAYS;
 pub(crate) use self::delays::Delays;
+pub(crate) use self::losses::{Deleted, Lost, LostBy};
 pub(crate) use self::pubkeys::{Cohort, Step as Volume};
+pub(crate) use self::sets::{ForMost, Group};
 pub(crate) use self::tags::{Facets, OfTag, OfValue, TAG_TEXT, TagsAsked};
 use crate::ReadError;
 use crate::error::invalid;
@@ -36,6 +41,8 @@ const KINDS: usize = 8;
 /// So many relays are compared, and only those with so many events.
 const LARGEST: usize = 1_000;
 const LEAST: u64 = 1_000;
+/// A share of fewer events of a sample is not said.
+const ENOUGH: u64 = 1_000;
 
 /// The events of a month of `created_at`, or of a kind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -132,8 +139,16 @@ struct Newest {
     day: u16,
     /// Up to when it counted that day, in Unix seconds, when it was not over.
     open_until: Option<u64>,
-    /// Each with its day.
-    numbers: Vec<(u32, u16)>,
+    parts: Vec<PartOf>,
+}
+
+/// One of the counts that stand together.
+#[derive(Clone, Copy, Debug)]
+struct PartOf {
+    number: u32,
+    day: u16,
+    /// What it says of sets of relays is of one event in so many.
+    sample: u8,
 }
 
 /// The same as the client library reads it: it knows no tuple with names.
@@ -144,6 +159,7 @@ struct Counted {
     open_until: u32,
     counts: Vec<u32>,
     days: Vec<u16>,
+    samples: Vec<u8>,
 }
 
 /// One state of the counts, and what was read of it.
@@ -181,8 +197,8 @@ impl Night {
 
     /// `number IN (…)`, of the counts in which `is_in` is true for their day.
     fn numbers(&self, is_in: impl Fn(u16) -> bool) -> String {
-        let numbers = self.newest.numbers.iter().filter(|(_, day)| is_in(*day));
-        let numbers: Vec<String> = numbers.map(|(number, _)| number.to_string()).collect();
+        let numbers = self.newest.parts.iter().filter(|one| is_in(one.day));
+        let numbers: Vec<String> = numbers.map(|one| one.number.to_string()).collect();
         format!("number IN ({})", numbers.join(", "))
     }
 
@@ -193,15 +209,49 @@ impl Night {
     /// The same counts as they were at the end of `day`; `None`: the first count is of a later one.
     pub(crate) fn at(&self, day: Date) -> Option<Night> {
         let day = u16::try_from(day.days()).ok()?;
-        let numbers = self.newest.numbers.iter().filter(|(_, of)| *of <= day);
-        let numbers: Vec<(u32, u16)> = numbers.copied().collect();
-        let (number, day) = *numbers.iter().max_by_key(|(number, day)| (*day, *number))?;
+        let parts = self.newest.parts.iter().filter(|one| one.day <= day);
+        let parts: Vec<PartOf> = parts.copied().collect();
+        let PartOf { number, day, .. } = *parts.iter().max_by_key(|one| (one.day, one.number))?;
         Some(Night::new(Newest {
             number,
             day,
             open_until: self.newest.open_until.filter(|_| day == self.newest.day),
-            numbers,
+            parts,
         }))
+    }
+
+    /// The first day that was counted.
+    pub(crate) fn first_day(&self) -> Date {
+        let first = self.newest.parts.iter().map(|one| one.day).min();
+        Date::from_days(first.unwrap_or(self.newest.day).into())
+    }
+
+    /// The last full month on its day, as a partition value.
+    fn full_month(&self) -> u32 {
+        let next = Date::from_days(self.day().days() + 1).month_start();
+        value(Date::from_days(next.days() - 1))
+    }
+
+    /// What is counted of sets of relays is of one event in so many; 1: of all.
+    pub(crate) fn one_in(&self) -> u8 {
+        let number = self.newest.number;
+        let own = self.newest.parts.iter().find(|one| one.number == number);
+        own.map_or(1, |one| one.sample.max(1))
+    }
+
+    /// The share that `part` is of `all`, both events of the sample; `None` where there are too few to say it.
+    pub(crate) fn share(&self, part: u64, all: u64) -> Option<f64> {
+        let least = if self.one_in() > 1 { ENOUGH } else { 1 };
+        (all >= least).then(|| num::float(part) / num::float(all))
+    }
+
+    /// The same as it stands in a table.
+    pub(crate) fn share_value(&self, part: u64, all: u64) -> Value {
+        match self.share(part, all) {
+            Some(share) => share.into(),
+            None if self.one_in() > 1 => Value::TooFew,
+            None => Value::NoData,
+        }
     }
 
     pub(crate) async fn cells(&self, db: Reader<'_>) -> Result<&Cells, ReadError> {
@@ -307,7 +357,7 @@ impl Night {
     }
 
     /// The copies of each relay that are no longer found and were `days` before, less those that were found again; the most
-    /// first. `None`: no state is so old.
+    /// first. `None`: no state is so old. Of 30 days `lost_30_days` says more, and has each copy that was found again apart.
     pub(crate) async fn lost(
         &self,
         days: u16,
@@ -316,7 +366,7 @@ impl Night {
         let Some(before) = self.newest.day.checked_sub(days) else {
             return Ok(None);
         };
-        if !self.newest.numbers.iter().any(|(_, day)| *day <= before) {
+        if !self.newest.parts.iter().any(|one| one.day <= before) {
             return Ok(None);
         }
         let sql = format!(
@@ -331,18 +381,27 @@ impl Night {
 impl<'q> Reader<'q> {
     /// The newest state of the counts; `None` before the first night.
     pub(crate) async fn night(self) -> Result<Option<Arc<Night>>, ReadError> {
-        let sql = "SELECT number, day, if(toUnixTimestamp(until) < (toUInt64(day) + 1) * 86400, toUnixTimestamp(until), 0) AS open_until, \
-                          arrayMap(one -> one.1, numbers) AS counts, arrayMap(one -> one.2, numbers) AS days \
+        let sql = "WITH (SELECT (groupArray(number), groupArray(sample)) FROM bigbrotr.counted) AS of \
+                   SELECT number, day, if(toUnixTimestamp(until) < (toUInt64(day) + 1) * 86400, toUnixTimestamp(until), 0) AS open_until, \
+                          arrayMap(one -> one.1, numbers) AS counts, arrayMap(one -> one.2, numbers) AS days, \
+                          arrayMap(one -> of.2[indexOf(of.1, one.1)], numbers) AS samples \
                    FROM bigbrotr.counted ORDER BY number DESC LIMIT 1";
         let newest: Vec<Counted> = self.rows("the newest count", sql).await?;
         let Some(newest) = newest.into_iter().next() else {
             return Ok(None);
         };
+        let parts = newest.counts.into_iter().zip(newest.days);
+        let parts = parts.zip(newest.samples);
+        let part = |((number, day), sample)| PartOf {
+            number,
+            day,
+            sample,
+        };
         let newest = Newest {
             number: newest.number,
             day: newest.day,
             open_until: (newest.open_until > 0).then_some(newest.open_until.into()),
-            numbers: newest.counts.into_iter().zip(newest.days).collect(),
+            parts: parts.map(part).collect(),
         };
         let Some(shared) = &self.query.shared else {
             return Ok(Some(Arc::new(Night::new(newest))));
@@ -368,8 +427,7 @@ impl<'q> Reader<'q> {
         let Some(newest) = newest else {
             return Err(wrong("nothing is counted yet".to_owned()));
         };
-        let first = newest.newest.numbers.iter().map(|(_, day)| *day).min();
-        let first = Date::from_days(first.unwrap_or(newest.newest.day).into());
+        let first = newest.first_day();
         let night = newest.at(day);
         let night = night.ok_or_else(|| wrong(format!("the first count is of {first}")))?;
         Ok(Some(Arc::new(night)))
@@ -385,6 +443,12 @@ pub(crate) fn largest(all: &HashMap<u32, OfRelay>) -> Vec<OfRelay> {
     of
 }
 
+/// A month as a partition value.
+pub(crate) fn value(month: Date) -> u32 {
+    let (year, month, _) = month.ymd();
+    year.unsigned_abs() * 100 + month
+}
+
 /// The months of a chart up to that of `day`, each with its events; `None` for one without any.
 fn steps(day: Date, months: &[Sum]) -> (Date, Vec<Option<Sum>>) {
     let (year, month) = FIRST;
@@ -393,8 +457,7 @@ fn steps(day: Date, months: &[Sum]) -> (Date, Vec<Option<Sum>>) {
     let mut steps = Vec::new();
     let mut at = start;
     while at <= day.month_start() {
-        let (year, month, _) = at.ymd();
-        let sum = by_month.get(&(year.unsigned_abs() * 100 + month));
+        let sum = by_month.get(&value(at));
         steps.push(sum.copied().copied());
         at = at.next_month();
     }
@@ -420,6 +483,16 @@ pub(crate) fn copies(by_relays: &[(u32, u64)]) -> Counts {
         (101, u32::MAX),
     ];
     in_steps(&STEPS, by_relays)
+}
+
+/// The same where relays with nearly the same events count as one, from events of which one in `one_in` was counted.
+fn copies_apart(by_copies: &[(u32, u64)], one_in: u8) -> Counts {
+    const STEPS: [(u32, u32); 6] = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 100), (101, u32::MAX)];
+    Counts {
+        columns: vec![EVENTS.one_in(one_in)],
+        approximate: one_in > 1,
+        ..in_steps(&STEPS, by_copies)
+    }
 }
 
 /// The events by a number, in `steps` of it: from, to.
@@ -562,7 +635,13 @@ mod tests {
             number: 9,
             day: 40,
             open_until: None,
-            numbers: vec![(3, 31), (8, 39), (9, 40)],
+            parts: [(3, 31), (8, 39), (9, 40)]
+                .map(|(number, day)| PartOf {
+                    number,
+                    day,
+                    sample: 1,
+                })
+                .into(),
         });
         assert_eq!(night.all(), "number IN (3, 8, 9)");
         assert_eq!(night.numbers(|day| day > 31), "number IN (8, 9)");

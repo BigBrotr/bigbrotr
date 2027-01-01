@@ -37,6 +37,7 @@ fn offered(page: &str) -> Vec<String> {
         "author" => AUTHOR,
         "company" | "name" | "search" | "software" => "ferry",
         "country" => "FI",
+        "in_relay_lists" => "1",
         "nip" => "25",
         "relay" => "r3.example",
         "tag" => "t=ferry",
@@ -272,19 +273,43 @@ async fn a_relay_has_a_page_and_its_data() {
 
 /// What one night counted, of the last day before 2021-03-03: `relays`, each with so many events of kind 1 of February, and
 /// 1,000 of them on each two.
+/// Each relay with its events; what is counted of sets of relays is of one event in 16.
 fn counted(relays: &[(u32, u64)]) -> Vec<String> {
     let all: u64 = relays.iter().map(|(_, n)| n).sum();
     let mut sql = vec![
         // 2021-03-02
-        "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) VALUES \
-         (2, 18688, 1, 0, NULL, 0, [(2, 18688)], now64(3))"
+        "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, sample, ended) VALUES \
+         (2, 18688, 1, 0, NULL, 0, [(2, 18688)], 16, now64(3))"
             .to_owned(),
+        format!(
+            "INSERT INTO group_month (month, property, value, number, events, alone) VALUES \
+             (202102, '', '', 2, {all}, {all}), (202102, 'company', 'Larkfield', 2, {all}, 1000)"
+        ),
+        "INSERT INTO copies_apart (month, copies, number, events) VALUES (202102, 1, 2, 90)".to_owned(),
+        "INSERT INTO pubkey_followers (month, step, number, pubkeys, follows) VALUES (202103, 13, 2, 7, 75)".to_owned(),
+        format!("INSERT INTO relay_lists (month, relay_id, relays, number, pubkeys, writes) VALUES (202103, 0, 1, 2, {all}, {all})"),
         format!(
             "INSERT INTO copies_per_event (month, kind, by, relays, number, events) VALUES \
              (202102, 1, 'ever', 1, 2, {all}), (202102, 1, 'now', 1, 2, {all})"
         ),
     ];
-    for (id, n) in relays {
+    for (place, (id, n)) in relays.iter().enumerate() {
+        for insert in [
+            format!(
+                "relays_for_most (month, place, relay_id, number, events) VALUES (202102, {place}, {id}, 2, {n})"
+            ),
+            format!(
+                "relay_lists (month, relay_id, relays, number, pubkeys, writes) VALUES (202103, {id}, 0, 2, {n}, {n})"
+            ),
+            format!(
+                "events_on_lists (month, relay_id, number, events, found) VALUES (202103, {id}, 2, {n} / 2, 9)"
+            ),
+            format!(
+                "lost_30_days (month, relay_id, kind, why, number, copies) VALUES (202103, {id}, 1, 'any', 2, 5)"
+            ),
+        ] {
+            sql.push(format!("INSERT INTO {insert}"));
+        }
         sql.push(format!(
             "INSERT INTO relay_others_month (relay_id, month, others, number, events) VALUES ({id}, 202102, 1, 2, {n})"
         ));
@@ -621,7 +646,7 @@ async fn the_installation_opens_while_the_record_is_slow() {
 // truth: the rows of `counted`.
 #[tokio::test]
 async fn the_pages_of_the_counts_say_what_is_counted() {
-    const PAGES: [&str; 17] = [
+    const PAGES: [&str; 20] = [
         "/kinds",
         "/kind/1",
         "/statistics",
@@ -629,6 +654,9 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
         "/statistic/copies-per-event",
         "/statistic/events-in-common",
         "/statistic/no-longer-found",
+        "/statistic/relays-for-most-events",
+        "/statistic/relay-lists",
+        "/statistic/deletion-requests",
         "/statistic/relays-online",
         "/statistic/followers",
         "/statistic/active-pubkeys",
@@ -692,12 +720,21 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
     assert_eq!(
         (
             state("events"),
-            state("followers"),
-            state("no-longer-found")
+            state("relay-lists"),
+            state("most-active-pubkeys")
         ),
-        (json!("counted"), json!("no_data"), json!("no_data")),
+        (json!("counted"), json!("counted"), json!("no_data")),
         "{all}"
     );
+    for (path, words) in [
+        ("/statistics", "from one event in 16"),
+        ("/statistic/relays-for-most-events", "from one event in 16"),
+        ("/statistic/relay-lists", "too few events to say"),
+        ("/groups-of-relays", "from one event in 16"),
+    ] {
+        let page = get(addr, path).await;
+        assert!(page.text().contains(words), "{path}: {}", page.text());
+    }
     let two = "relay=r3.example&with=wss/r1.example";
     let compare = data(&format!("/compare?{two}")).await;
     assert_eq!(

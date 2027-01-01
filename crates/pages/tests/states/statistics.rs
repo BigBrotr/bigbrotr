@@ -42,6 +42,11 @@ pub(crate) fn full() -> All {
         Stand::Counted {
             now: course.now,
             values: course.values,
+            // the record of the example is a large one
+            one_in: match slug {
+                "relays-for-most-events" | "groups-of-relays" => 16,
+                _ => 1,
+            },
         }
     };
     let start = Date::new(2021, 1, 1).unwrap();
@@ -85,7 +90,7 @@ fn block(id: &'static str, name: &'static str, note: &'static str, form: Form) -
     Block {
         id,
         name,
-        note,
+        note: note.into(),
         form: Some(form),
         all: None,
     }
@@ -399,6 +404,56 @@ fn simple() -> [One; 4] {
     ]
 }
 
+/// A large record: what is counted of sets of relays is of one event in 16.
+fn relay_lists() -> One {
+    let found = Count::share("found_there", "Events found there").one_in(16);
+    let relay = |name: &str, n: u64, found| {
+        let values = vec![n.into(), (n - n / 9).into(), found];
+        (Thing::Relay(url(name)), values)
+    };
+    let rows = vec![
+        relay("longharbor", 402_771, 0.914.into()),
+        relay("ninefold", 318_204, 0.882.into()),
+        relay("tidewater", 41, Value::TooFew),
+    ];
+    let columns = vec![PUBKEYS, Count::new("for_writing", "For writing"), found];
+    let on_lists = Count::share("on_their_relays", "Events on the relays of the list");
+    one(
+        "relay-lists",
+        vec![
+            measure(
+                Count::new("pubkeys", "Pubkeys with a list"),
+                1_240_338.0,
+                None,
+                None,
+            ),
+            measure(on_lists.note("30 days").one_in(16), 0.874, None, None),
+        ],
+        None,
+        vec![block(
+            "relays",
+            "The relays that they name",
+            "",
+            Form::Counts("Relay", Counts::first(columns, rows, 2_204)),
+        )],
+    )
+}
+
+/// In the first 30 days nobody can say what became of the copies.
+fn deletion_requests() -> One {
+    let not_yet = Block {
+        note: "They are looked at 30 days after the request: first on 31 Jan 2027.".into(),
+        form: None,
+        ..block("relays", "By relay", "", Form::Hours(Hours(vec![])))
+    };
+    one(
+        "deletion-requests",
+        vec![measure(EVENTS, 1_204.0, None, None)],
+        None,
+        vec![not_yet],
+    )
+}
+
 pub(crate) fn states() -> Vec<super::Made> {
     let page = |name, answer: &One| super::made(name, answer, statistics::one);
     let [delay, copies, hours, cited] = simple();
@@ -415,5 +470,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         page("statistic-copies-per-event", &copies),
         page("statistic-hours-of-the-week", &hours),
         page("statistic-most-cited-events", &cited),
+        page("statistic-relay-lists", &relay_lists()),
+        page("statistic-deletion-requests", &deletion_requests()),
     ]
 }

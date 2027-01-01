@@ -6,10 +6,12 @@
 mod common;
 
 use bigbrotr_core::time::Date;
+use bigbrotr_core::url::canonical;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::shape::{Counts, OverTime};
-use bigbrotr_pages::statistics::{Form, One};
-use bigbrotr_query::{Query, ReadError};
+use bigbrotr_pages::shape::{Counts, Measure, OverTime};
+use bigbrotr_pages::statistics::{self, Form, One};
+use bigbrotr_pages::text::{self, Screen};
+use bigbrotr_query::{Query, ReadError, RelayAsked};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -20,8 +22,8 @@ async fn record() -> TempDb {
     let db = database().await;
     for sql in [
         format!(
-            "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) VALUES \
-             (4, {0}, 1, 0, NULL, 0, [(4, {0})], now64(3)), (7, {INS}, 1, 0, NULL, 0, [(4, {0}), (7, {INS})], now64(3))",
+            "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, sample, ended) VALUES \
+             (4, {0}, 1, 0, NULL, 0, [(4, {0})], 1, now64(3)), (7, {INS}, 1, 0, NULL, 0, [(4, {0}), (7, {INS})], 16, now64(3))",
             INS - 30
         ),
         "INSERT INTO copies_per_event (month, kind, by, relays, number, events) VALUES \
@@ -333,6 +335,247 @@ async fn the_statistics_of_pubkeys_and_hours() {
     assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
     let list = serde_json::to_value(q.statistics(Asked::default(), ANSWER).await.unwrap()).unwrap();
     assert_eq!(list["hours"].as_array().unwrap().len(), 168);
+}
+
+/// What the night of 30 November counted of sets of relays is of one event in 16, and that of 31 October of all.
+async fn sets(db: &TempDb) {
+    for sql in [
+        "INSERT INTO relays_for_most (month, place, relay_id, number, events) VALUES \
+         (202610, 0, 1, 4, 600), (202610, 1, 2, 4, 400), (202611, 0, 2, 7, 9500), (202611, 1, 1, 7, 500)"
+            .to_owned(),
+        "INSERT INTO group_month (month, property, value, number, events, alone) VALUES \
+         (202610, '', '', 4, 100, 100), (202610, 'company', 'Larkfield', 4, 60, 20), \
+         (202611, '', '', 7, 10000, 10000), (202611, 'company', 'Larkfield', 7, 8000, 3000), \
+         (202611, 'company', 'Seaworks', 7, 5000, 1000), (202611, 'software', 'strfry', 7, 300, 0)"
+            .to_owned(),
+        "INSERT INTO copies_apart (month, copies, number, events) VALUES (202611, 1, 7, 50), (202611, 4, 7, 10)"
+            .to_owned(),
+        "INSERT INTO events_on_lists (month, relay_id, number, events, found) VALUES \
+         (202611, 0, 7, 2000, 1500), (202611, 1, 7, 1500, 600), (202611, 2, 7, 400, 100)"
+            .to_owned(),
+        "INSERT INTO relay_lists (month, relay_id, relays, number, pubkeys, writes) VALUES \
+         (202611, 0, 2, 7, 30, 20), (202611, 0, 3, 7, 10, 10), (202611, 1, 0, 7, 25, 15), (202611, 2, 0, 7, 40, 30), \
+         (202611, 4294967295, 0, 7, 5, 5)"
+            .to_owned(),
+        "INSERT INTO pubkey_followers (month, step, number, pubkeys, follows) VALUES \
+         (202610, 12, 4, 50, 440), (202611, 0, 7, 100, 100), (202611, 12, 7, 3, 25), (202611, 13, 7, 7, 75)"
+            .to_owned(),
+        "INSERT INTO lost_30_days (month, relay_id, kind, why, number, copies) VALUES \
+         (202610, 1, 1, 'any', 4, 900), (202611, 1, 1, 'any', 7, 20), (202611, 2, 7, 'any', 7, 5), \
+         (202611, 1, 1, 'expired', 7, 4), (202611, 1, 1, 'found_again', 7, 2)"
+            .to_owned(),
+        format!(
+            "INSERT INTO deletion_day (month, day, kind, relay_id, number, copies, held) VALUES \
+             (202610, {0}, 1, 1, 7, 10, 4), (202610, {0}, 7, 2, 7, 6, 6)",
+            INS - 30
+        ),
+        "INSERT INTO relay_others_month (relay_id, month, others, number, events) VALUES (1, 202611, 0, 7, 40), (2, 202611, 1, 7, 30)"
+            .to_owned(),
+    ] {
+        run(db, &sql).await;
+    }
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO relay_fact (relay_url_id, name, value, since, seen_at) VALUES \
+             (1, 'network', '{\"asn\": 64501, \"company\": \"Larkfield\", \"cdn\": null}', now(), now()), \
+             (2, 'network', '{\"asn\": 64502, \"company\": \"Seaworks\", \"cdn\": \"Hider\"}', now(), now()), \
+             (1, 'document', '{\"doc\": {\"software\": \"https://example.com/a/Strfry.git\", \"version\": \"1.0\"}}', now(), now())",
+        )
+        .await
+        .unwrap();
+}
+
+/// As the terminal prints its page.
+fn printed(one: &One) -> String {
+    let screen = Screen {
+        width: 400,
+        color: false,
+        ascii: false,
+        all: true,
+    };
+    text::page(&statistics::one(one), &screen, None).unwrap()
+}
+
+fn facts(one: &One) -> Vec<(Option<f64>, Option<f64>)> {
+    let number = |one: &Measure| {
+        (
+            one.now.map(|now| now.now),
+            one.now.and_then(|now| now.before),
+        )
+    };
+    one.facts.iter().map(number).collect()
+}
+
+// Property: a number of a sample says that it is one; a sum of it is multiplied, a share is not, and a share of too few events is
+// not said. Of a day on which all were counted nothing of this stands. Source of truth: statistics.md, "Few are all, many are
+// a sample", and the rows that are written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statistics_of_sets_say_what_comes_from_a_sample() {
+    let db = record().await;
+    sets(&db).await;
+    let q = anonymous(&db).await;
+
+    let most = statistic(&q, "relays-for-most-events", &[]).await;
+    assert_eq!(
+        facts(&most),
+        [
+            (Some(1.0), Some(2.0)),
+            (Some(1.0), Some(1.0)),
+            (Some(2.0), Some(2.0))
+        ]
+    );
+    let Form::Counts(_, order) = form(&most, "in-order") else {
+        panic!("no counts");
+    };
+    assert_eq!(
+        serde_json::to_value(order).unwrap(),
+        json!({
+            "total": 2, "sample": {"together": 16, "adds": 16}, "first": 1, "next": null,
+            "rows": [
+                {"relay": "wss://2.example", "together": 0.95, "adds": 0.95},
+                {"relay": "wss://1.example", "together": 1.0, "adds": 0.05},
+            ],
+        })
+    );
+    let page = printed(&most);
+    assert!(page.contains("from one event in 16"), "{page}");
+    let then = statistic(&q, "relays-for-most-events", &[("as_of", "2026-10-31")]).await;
+    assert_eq!(facts(&then)[0], (Some(2.0), None));
+    let page = printed(&then);
+    assert!(!page.contains("from one event in"), "{page}");
+
+    let apart = statistic(&q, "copies-per-event", &[]).await;
+    let Form::Counts(_, apart) = form(&apart, "mirrors") else {
+        panic!("no counts");
+    };
+    let apart = serde_json::to_value(apart).unwrap();
+    assert_eq!(
+        (&apart["whole"], &apart["approximate"], &apart["rows"][0]),
+        (
+            &json!(960),
+            &json!(true),
+            &json!({"from": 1, "to": 1, "events": 800})
+        )
+    );
+
+    let lists = statistic(&q, "relay-lists", &[]).await;
+    let numbers: Vec<Option<f64>> = facts(&lists).into_iter().map(|one| one.0).collect();
+    assert_eq!(numbers, [40.0, 2.25, 30.0, 5.0, 0.75].map(Some));
+    assert_eq!(
+        counts(&lists, "relays"),
+        json!([
+            {"relay": "wss://2.example", "pubkeys": 40, "for_writing": 30, "found_there": null},
+            {"relay": "wss://1.example", "pubkeys": 25, "for_writing": 15, "found_there": 0.4},
+        ])
+    );
+    let page = printed(&lists);
+    assert!(page.contains("too few events to say"), "{page}");
+
+    let groups = q.groups(Asked::default(), 20, ANSWER).await.unwrap();
+    let only = serde_json::to_value(&groups.only_in_one).unwrap();
+    assert_eq!(
+        (&only["whole"], &only["rows"]),
+        (
+            &json!(160_000),
+            &json!([{"name": "Larkfield", "events": 48_000}, {"name": "strfry", "events": 0}])
+        )
+    );
+    let shares = |counts: &Option<Counts>| -> Vec<[Value; 3]> {
+        let of = |row: &Value| ["name", "found", "only"].map(|key| row[key].clone());
+        rows(counts).iter().map(of).collect()
+    };
+    let companies = shares(&groups.companies);
+    assert!(
+        companies.contains(&[json!("Larkfield"), json!(0.8), json!(0.3)]),
+        "{companies:?}"
+    );
+    // the night did not know this group, so nothing is known of it, and never 0
+    assert!(
+        companies.contains(&[json!("Hider"), json!(null), json!(null)]),
+        "{companies:?}"
+    );
+    assert_eq!(
+        shares(&groups.software),
+        [[json!("Strfry"), json!(0.03), json!(0.0)]]
+    );
+
+    let list = serde_json::to_value(q.statistics(Asked::default(), ANSWER).await.unwrap()).unwrap();
+    let now = |word: &str| list["over_time"]["now"][word]["now"].clone();
+    assert_eq!(
+        [
+            "relays-for-most-events",
+            "groups-of-relays",
+            "relay-lists",
+            "followers",
+            "no-longer-found"
+        ]
+        .map(now),
+        [json!(1.0), json!(0.3), json!(40.0), json!(7.0), json!(25.0)]
+    );
+    assert_eq!(
+        list["over_time"]["sample"],
+        json!({"relays-for-most-events": 16, "groups-of-relays": 16})
+    );
+}
+
+// Property: a copy that is gone counts once, whatever else is known of it; the copies that a request names are looked at 30 days
+// later, and before that nothing is said but the day on which something will be. Source of truth: the rows that are written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statistics_of_losses_and_followers() {
+    let db = record().await;
+    sets(&db).await;
+    let q = anonymous(&db).await;
+
+    let followers = statistic(&q, "followers", &[]).await;
+    assert_eq!(facts(&followers), [(Some(7.0), None), (Some(110.0), None)]);
+    let then = statistic(&q, "followers", &[("as_of", "2026-10-31")]).await;
+    assert_eq!(facts(&then), [(Some(0.0), None), (Some(50.0), None)]);
+
+    let gone = statistic(&q, "no-longer-found", &[]).await;
+    assert_eq!(facts(&gone)[..2], [(Some(25.0), None), (Some(2.0), None)]);
+    assert_eq!(
+        counts(&gone, "reasons")[0],
+        json!({"name": "expired", "copies": 4})
+    );
+    assert_eq!(
+        counts(&gone, "relays"),
+        json!([{"relay": "wss://1.example", "copies": 20}, {"relay": "wss://2.example", "copies": 5}])
+    );
+    assert_eq!(counts(&gone, "by-kind")[1], json!({"kind": 7, "copies": 5}));
+
+    let asked = statistic(&q, "deletion-requests", &[]).await;
+    assert_eq!(facts(&asked)[3..], [(Some(16.0), None), (Some(10.0), None)]);
+    assert_eq!(
+        counts(&asked, "relays")[0],
+        json!({"relay": "wss://1.example", "copies": 10, "still_found": 4, "share_still_found": 0.4})
+    );
+    let page = printed(&asked);
+    assert!(page.contains("from 31 Oct 2026 on"), "{page}");
+    let then = statistic(&q, "deletion-requests", &[("as_of", "2026-10-31")]).await;
+    assert_eq!(facts(&then)[3..], [(None, None), (None, None)]);
+    let page = printed(&then);
+    assert!(page.contains("first on 1 Dec 2026"), "{page}");
+
+    let url = canonical("wss://1.example").unwrap();
+    let relay = q.one_relay(&url, &RelayAsked::default(), ANSWER).await;
+    let relay = relay.unwrap();
+    let events = relay.events.unwrap();
+    assert_eq!(
+        (
+            relay.in_relay_lists,
+            events.no_longer_found,
+            events.found_again
+        ),
+        (Some(25), Some(20), Some(2))
+    );
+    assert_eq!(
+        (relay.found.deletions_asked, relay.found.deletions_done),
+        (Some(10), Some(6))
+    );
+    assert_eq!(
+        rows(&relay.no_longer_found)[0],
+        json!({"name": "expired", "copies": 4})
+    );
 }
 
 fn counts(one: &One, id: &str) -> Value {

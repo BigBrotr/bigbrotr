@@ -108,6 +108,10 @@ impl Query {
             Some(night) => db.part(|db| night.first_relays(None, db)).await,
             None => None,
         };
+        let lists = match &night {
+            Some(night) => db.part(|db| night.named_by(db)).await.flatten(),
+            None => None,
+        };
         let of_kind = match (&night, kind) {
             (Some(night), Some(kind)) => db.part(|db| night.of_kind(kind, db)).await,
             _ => None,
@@ -136,6 +140,8 @@ impl Query {
                     }),
                     no_document,
                     country: host.as_ref().and_then(|host| host.country.clone()),
+                    in_relay_lists: (lists.as_ref())
+                        .map(|all| all.get(&relay.id).copied().unwrap_or(0)),
                     events: counted.map(|of| of.events),
                     on_no_other_relay: counted
                         .map(|of| num::float(of.on_no_other) / num::float(of.events)),
@@ -230,6 +236,10 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
                 Some(most.is_some_and(|most| most >= least))
             })
         }
+        "in_relay_lists" => {
+            let least: u64 = value.parse().map_err(|_| "a number of pubkeys")?;
+            Box::new(move |one, _| Some(one.row.in_relay_lists? >= least))
+        }
         "kind" => {
             let _: u16 = value
                 .parse()
@@ -275,12 +285,13 @@ fn order(name: &str) -> Result<Order, ReadError> {
         "online" => |a, b| more(answered(&a.row.days), answered(&b.row.days)),
         "new" => |a, b| b.known_since.cmp(&a.known_since),
         "on_no_other_relay" => |a, b| more(a.row.on_no_other_relay, b.row.on_no_other_relay),
+        "in_relay_lists" => |a, b| b.row.in_relay_lists.cmp(&a.row.in_relay_lists),
         // the shortest one first
         "delay" => |a, b| more(a.row.delay_s.map(|s| -s), b.row.delay_s.map(|s| -s)),
         _ => {
             return Err(refused(
                 "order",
-                "events, name, online, on_no_other_relay, delay or new",
+                "events, name, online, on_no_other_relay, delay, in_relay_lists or new",
             ));
         }
     })

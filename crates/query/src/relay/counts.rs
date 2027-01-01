@@ -7,7 +7,7 @@ use bigbrotr_pages::relay::Events;
 use bigbrotr_pages::shape::{Counts, EVENTS, ON_NO_OTHER, OverTime};
 
 use crate::ReadError;
-use crate::counted::{Delays, Night, Sum, in_steps, kinds_of, over_months};
+use crate::counted::{Delays, Deleted, Lost, LostBy, Night, Sum, in_steps, kinds_of, over_months};
 use crate::reader::{Reader, whole};
 
 /// The steps of the number of other relays: from, to.
@@ -18,6 +18,10 @@ pub(super) struct Counted {
     pub(super) over_time: OverTime,
     pub(super) kinds: Counts,
     pub(super) copies: Counts,
+    /// What else is known of its copies that are gone.
+    pub(super) gone: Option<Counts>,
+    /// Its copies that requests to delete name, and those that it still had 30 days later.
+    pub(super) asked: Option<Deleted>,
 }
 
 impl Night {
@@ -50,6 +54,14 @@ impl Night {
         let first = first.map(|mut all| all.remove(&id).unwrap_or_default());
         let of_all = db.part(|db| self.delays(1, None, db)).await;
         let new = db.part(|db| self.new_on(id, db)).await;
+        let gone = db.part(|db| self.lost_30_days(Some(id), db)).await;
+        let asked = match self.asked_from() {
+            Some(_) => {
+                db.part(|db| self.deletions(LostBy::Relay, Some(id), db))
+                    .await
+            }
+            None => None,
+        };
         Ok(Some(Counted {
             events: Events {
                 total,
@@ -59,8 +71,8 @@ impl Night {
                 }),
                 last_at: None,
                 on_no_other_relay: Some(alone(&by_others)),
-                no_longer_found: None,
-                found_again: None,
+                no_longer_found: gone.as_ref().map(Lost::all),
+                found_again: gone.as_ref().map(Lost::found_again),
                 delay_s: first.as_ref().and_then(Delays::half_s),
                 delay_of_all_s: of_all.and_then(|all| all.in_30_days.half_s()),
                 first: (first.zip(new))
@@ -78,6 +90,9 @@ impl Night {
             ),
             kinds: kinds_of(&kinds(&by_kind)),
             copies: copies(&by_others),
+            gone: gone.as_ref().map(Lost::reasons),
+            // no row is no copy that a request names
+            asked: asked.map(|all| all.first().copied().unwrap_or_default()),
         }))
     }
 }

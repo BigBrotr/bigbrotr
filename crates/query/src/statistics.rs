@@ -2,7 +2,9 @@
 //! the nights counted, but for the relays that are online, which the newest checks say. One that no night counts yet says so.
 
 mod events;
+mod losses;
 mod pubkeys;
+mod sets;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,10 +20,9 @@ use bigbrotr_pages::statistics::{All, Block, Each, Form, One, Stand};
 use bigbrotr_pages::things::{Names, RelayState};
 use bigbrotr_pages::to::Place;
 
-use self::pubkeys::Followers;
 use crate::changes::{self, is_online};
 use crate::counted::{
-    Cells, Night, Number, OfRelay, Pair, Sum, Volume, WAYS, copies, largest, over_months,
+    Cells, Night, Number, OfRelay, Pair, Sum, Volume, WAYS, copies, largest, over_months, summed,
 };
 use crate::error::invalid;
 use crate::kind::{families, nips};
@@ -34,8 +35,6 @@ use crate::{Budget, Query, ReadError};
 const ZAP: u16 = 9735;
 const DELETION: u16 = 5;
 const VANISH: u16 = 62;
-/// So many days back a copy that is gone counts.
-const DAYS: u16 = 30;
 /// The hours of the week are an average of so many weeks.
 const WEEKS: u16 = 4;
 /// So many rows stand in a list of a page, and so many relays in the field of each two.
@@ -64,17 +63,15 @@ impl Query {
         let now_ms = clock::now_ms();
         let db = Reader::new(self, Sought::Event, budget);
         let night = db.night_of(&asked).await?;
-        // what the relays answered on a past day is not kept as a count, and neither is an old ranking
-        let (online, followers) = match asked.get("as_of") {
-            None => (
-                db.part(|db| self.online(now_ms, db)).await,
-                db.part(Followers::read).await,
-            ),
-            Some(_) => (None, None),
+        // what the relays answered on a past day is not kept as a count
+        let online = match asked.get("as_of") {
+            None => db.part(|db| self.online(now_ms, db)).await,
+            Some(_) => None,
         };
-        let followers = followers.flatten();
         let day = night.as_ref().map(|night| night.day());
-        let (mut cells, mut lost, mut same) = (None, None, None);
+        let (mut cells, mut gone, mut same) = (None, None, None);
+        let (mut followers, mut lists) = (None, None);
+        let (mut for_most, mut one_company) = (None, None);
         let (mut volume, mut cohorts, mut hours) = (None, None, None);
         let (mut delays, mut cited, mut most_cited) = (None, None, None);
         if let Some(night) = &night {
@@ -89,52 +86,70 @@ impl Query {
                 db.part(|db| night.most_cited_over_time(WAYS[0], db)).await,
             );
             cells = Some(night.cells(db).await?);
-            lost = db.part(|db| night.lost(DAYS, db)).await.flatten();
+            gone = db.part(|db| night.lost_by_month(db)).await;
+            (followers, lists) = (
+                db.part(|db| night.followers(db)).await,
+                db.part(|db| night.with_a_list(db)).await,
+            );
+            (for_most, one_company) = (
+                db.part(|db| sets::for_most_by_month(night, db)).await,
+                db.part(|db| night.only_with_one_company(db)).await,
+            );
             same = db.part(|db| night.same(db)).await;
         }
         let today = Date::from_days(day_of(now_ms).into());
-        let only_now = |now: Option<u64>| match now {
-            Some(now) => Stand::Counted {
-                now: Some(Moved {
-                    now: num::float(now),
-                    before: None,
-                }),
-                values: Vec::new(),
-            },
-            None => Stand::NoData,
+        // a count with no number, now or in a month, says nothing
+        let counted = |now: Option<Moved>, values: Vec<Option<f64>>, one_in: u8| {
+            let is_said = now.is_some() || values.iter().any(Option::is_some);
+            match is_said {
+                true => Stand::Counted {
+                    now,
+                    values,
+                    one_in,
+                },
+                false => Stand::NoData,
+            }
         };
+        let at_once = |now: f64| Moved { now, before: None };
+        let only_now = |now: Option<u64>| counted(now.map(num::float).map(at_once), Vec::new(), 1);
         let stand = |word: &str| {
             let of = |is_of: &dyn Fn(u16) -> bool, count: (Count, Number)| {
                 let (Some(cells), Some(day)) = (cells, day) else {
                     return Stand::NoData;
                 };
                 let made = over_months(day, &cells.months(is_of), &[count]);
-                made.counts
-                    .into_iter()
-                    .next()
-                    .map_or(Stand::NoData, |one| Stand::Counted {
-                        now: one.now,
-                        values: one.values,
-                    })
+                let one = made.counts.into_iter().next();
+                one.map_or(Stand::NoData, |one| counted(one.now, one.values, 1))
             };
             let of_pubkeys = |made: fn(Date, &[Volume]) -> OverTime| {
                 let (Some(volume), Some(day)) = (volume.as_deref(), day) else {
                     return Stand::NoData;
                 };
                 let one = made(day, volume).counts.into_iter().next();
-                one.map_or(Stand::NoData, |one| Stand::Counted {
-                    now: one.now,
-                    values: one.values,
-                })
+                one.map_or(Stand::NoData, |one| counted(one.now, one.values, 1))
             };
             // what it is now is not the last month of its line
             let now_and = |now: Option<f64>, over_time: Option<OverTime>| {
                 let one = over_time.and_then(|all| all.counts.into_iter().next());
-                one.map_or(Stand::NoData, |one| Stand::Counted {
-                    now: now.map(|now| Moved { now, before: None }),
-                    values: one.values,
-                })
+                let values = one.map(|one| one.values).unwrap_or_default();
+                counted(now.map(at_once), values, 1)
             };
+            // a number that is a state: it is now what the month that is not over has
+            let state = |over_time: Option<OverTime>| {
+                now_and(over_time.as_ref().and_then(pubkeys::newest), over_time)
+            };
+            // of the last full month, from a sample of a large record
+            let of_sets =
+                |by_month: Option<&[(u32, f64)]>,
+                 over_time: fn(Date, &[(u32, f64)]) -> OverTime| {
+                    let (Some(night), Some(by_month)) = (&night, by_month) else {
+                        return Stand::NoData;
+                    };
+                    let now = sets::latest(by_month);
+                    let values = over_time(night.day(), by_month).counts.into_iter().next();
+                    let values = values.map(|one| one.values).unwrap_or_default();
+                    counted(now, values, night.one_in())
+                };
             match word {
                 "delay" => now_and(
                     delays.as_ref().and_then(|all| all.in_30_days.half_s()),
@@ -152,10 +167,7 @@ impl Query {
                 "returning-pubkeys" => {
                     let cohorts = cohorts.as_deref().zip(day);
                     let now = cohorts.and_then(|(all, day)| pubkeys::after_one_month(day, all));
-                    now.map_or(Stand::NoData, |now| Stand::Counted {
-                        now: Some(now),
-                        values: Vec::new(),
-                    })
+                    counted(now, Vec::new(), 1)
                 }
                 "hours-of-the-week" => {
                     only_now(hours.as_ref().and_then(|all| all.iter().max().copied()))
@@ -164,11 +176,26 @@ impl Query {
                 "zaps" => of(&|kind| kind == ZAP, EVENTS_OF),
                 "deletion-requests" => of(&|kind| kind == DELETION, EVENTS_OF),
                 "copies-per-event" => of(&|_| true, (AVERAGE_COPIES, Sum::average)),
-                "no-longer-found" => {
-                    only_now(lost.as_ref().map(|all| all.iter().map(|(_, n)| n).sum()))
-                }
+                "no-longer-found" => state(
+                    gone.clone()
+                        .zip(day)
+                        .map(|(all, day)| losses::gone_over_time(day, all)),
+                ),
+                "relay-lists" => state(
+                    lists
+                        .clone()
+                        .zip(day)
+                        .map(|(all, day)| sets::lists_over_time(day, all)),
+                ),
+                "relays-for-most-events" => of_sets(for_most.as_deref(), sets::for_most_over_time),
+                "groups-of-relays" => of_sets(one_company.as_deref(), shares_over_time),
                 "events-in-common" => only_now(same),
-                "followers" => only_now(followers.as_ref().map(Followers::with_ten)),
+                "followers" => state(
+                    followers
+                        .as_deref()
+                        .zip(day)
+                        .map(|(all, day)| pubkeys::with_ten_over_time(day, all)),
+                ),
                 "relays-online" => only_now(online.as_ref().and_then(Online::online)),
                 _ => Stand::NoData,
             }
@@ -203,15 +230,11 @@ impl Query {
             over_time: None,
             blocks: Vec::new(),
         };
-        // what these two read is of now alone
+        // what this one reads is of now alone
         let is_now = one.asked.get("as_of").is_none();
         if word == "relays-online" {
             if is_now {
                 relays_online(&mut one, &self.online(now_ms, db).await?);
-            }
-        } else if word == "followers" {
-            if is_now {
-                pubkeys::followers(&mut one, db).await?;
             }
         } else if let Some(night) = &night {
             match word {
@@ -224,6 +247,7 @@ impl Query {
                     pubkeys::most_active(&mut one, night, kind, db).await?;
                 }
                 "returning-pubkeys" => pubkeys::returning(&mut one, night, db).await?,
+                "followers" => pubkeys::followers(&mut one, night, db).await?,
                 "hours-of-the-week" => {
                     let of = (kind_of(&one.asked)?, weeks_of(&one.asked)?);
                     pubkeys::hours(&mut one, night, of, db).await?;
@@ -237,14 +261,20 @@ impl Query {
                 }
                 "most-cited-events" => self.most_cited(&mut one, night, db).await?,
                 "deletion-requests" => {
-                    let vanish = Count::new("requests_to_vanish", "Requests to vanish");
-                    let of = [(DELETION, EVENTS), (VANISH, vanish)];
-                    of_kind(&mut one, night.day(), night.cells(db).await?, &of);
+                    let urls = self.addresses(now_ms, db).await?;
+                    losses::deletion_requests(&mut one, night, &urls, db).await?;
                 }
                 "no-longer-found" => {
-                    let lost = night.lost(DAYS, db).await?;
                     let urls = self.addresses(now_ms, db).await?;
-                    no_longer_found(&mut one, lost.as_deref(), &urls);
+                    losses::no_longer_found(&mut one, night, &urls, db).await?;
+                }
+                "relays-for-most-events" => {
+                    let urls = self.addresses(now_ms, db).await?;
+                    sets::for_most(&mut one, night, &urls, db).await?;
+                }
+                "relay-lists" => {
+                    let urls = self.addresses(now_ms, db).await?;
+                    sets::relay_lists(&mut one, night, &urls, db).await?;
                 }
                 "events-in-common" => {
                     let urls = self.addresses(now_ms, db).await?;
@@ -328,14 +358,40 @@ fn fact(count: Count, now: Option<f64>) -> Measure {
     }
 }
 
-fn block(id: &'static str, name: &'static str, note: &'static str, form: Form) -> Block {
+/// `form`: `None` is "no data".
+fn block(
+    id: &'static str,
+    name: &'static str,
+    note: &'static str,
+    form: impl Into<Option<Form>>,
+) -> Block {
     Block {
         id,
         name,
-        note,
-        form: Some(form),
+        note: note.into(),
+        form: form.into(),
         all: None,
     }
+}
+
+/// One number of each month.
+fn months(day: Date, count: Count, all: impl Iterator<Item = (u32, u64)>) -> OverTime {
+    let number: Number = |sum| Some(num::float(sum.events));
+    over_months(day, &summed(all), &[(count, number)])
+}
+
+/// A share of each month.
+fn shares(day: Date, count: Count, all: impl Iterator<Item = (u32, f64)>) -> OverTime {
+    // as thousandths of a thousandth: the sums of the months are whole numbers
+    const PARTS: f64 = 1e6;
+    let number: Number = |sum| Some(num::float(sum.events) / PARTS);
+    let all = all.map(|(month, share)| (month, num::whole(share * PARTS)));
+    over_months(day, &summed(all), &[(count, number)])
+}
+
+fn shares_over_time(day: Date, by_month: &[(u32, f64)]) -> OverTime {
+    let count = Count::share("only_there", "Only there");
+    shares(day, count, by_month.iter().copied())
 }
 
 /// The last month that is over, of the first count of `over_time`, and the one before it.
@@ -423,6 +479,13 @@ async fn copies_per_event(one: &mut One, night: &Night, db: Reader<'_>) -> Resul
         Form::Counts("Relays", copies(&by_relays)),
     ));
     if kind.is_none() {
+        let apart = night.mirrors_as_one(db).await?;
+        one.blocks.push(block(
+            "mirrors",
+            "Mirrors as one",
+            "The last full month. Relays with 99 % of the same events count as one.",
+            apart.map(|counts| Form::Counts("Relays", counts)),
+        ));
         one.blocks.push(Block {
             all: Some(Place::Kinds.into()),
             ..block(
@@ -472,33 +535,6 @@ fn relays_online(one: &mut One, now: &Online) {
         "At the last check.",
         Form::Counts("Error", Counts::parts(RELAYS, errors.collect(), failed)),
     ));
-}
-
-fn no_longer_found(one: &mut One, lost: Option<&[(u32, u64)]>, urls: &[(u32, String)]) {
-    let all = lost.map(|lost| lost.iter().map(|(_, n)| n).sum::<u64>());
-    one.facts = vec![fact(
-        Count::new("in_30_days", "In 30 days"),
-        all.map(num::float),
-    )];
-    let urls: HashMap<u32, &String> = urls.iter().map(|(id, url)| (*id, url)).collect();
-    let form = lost.zip(all).map(|(lost, all)| {
-        let row = |(id, n): &(u32, u64)| {
-            let url = (*urls.get(id)?).clone();
-            Some((Thing::Relay(url), vec![Value::from(*n)]))
-        };
-        let rows = lost.iter().filter_map(row).take(FIRST).collect();
-        Form::Counts(
-            "Relay",
-            Counts::first(vec![COPIES], rows, whole(lost.len())).of(all),
-        )
-    });
-    one.blocks.push(Block {
-        id: "relays",
-        name: "By relay",
-        note: "30 days.",
-        form,
-        all: None,
-    });
 }
 
 /// Of two relays, the share of the events of each that the other one has.

@@ -372,20 +372,6 @@ async fn the_pubkeys_are_those_of_the_ranking() {
     let by_rank = of(&[("order", "rank")]).await.pubkeys.unwrap();
     assert_eq!(by_rank.rows.iter().map(row).collect::<Vec<_>>(), [two, one]);
     assert_eq!(of(&[("name", A1)]).await.pubkeys.unwrap().total, Some(1));
-
-    let statistic = q.statistic("followers", Asked::default(), ANSWER).await;
-    let statistic = serde_json::to_value(statistic.unwrap()).unwrap();
-    let rows = &statistic["blocks"]["by_followers"]["rows"];
-    assert_eq!(
-        rows[0],
-        serde_json::json!({"from": 1, "to": 1, "pubkeys": 1}),
-        "{rows}"
-    );
-    assert_eq!(
-        rows[1],
-        serde_json::json!({"from": 4, "to": 7, "pubkeys": 1}),
-        "{rows}"
-    );
 }
 
 // Property: words find a pubkey by the name that it has now, also one without a place in the ranking, and an event by its

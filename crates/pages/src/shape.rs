@@ -23,6 +23,9 @@ use crate::say::{self, Unit};
 use crate::things::{self, Names, RelayState, Standing};
 use crate::to::{Place, To};
 
+/// What stands in place of a number that a sample is too small for.
+const TOO_FEW: &str = "too few events to say";
+
 /// What is counted: its name in the JSON and on a page, and what its numbers are.
 #[derive(Clone, Copy, Debug)]
 pub struct Count {
@@ -31,6 +34,8 @@ pub struct Count {
     /// Small words behind the name or the number: `half of the events within`.
     pub note: &'static str,
     pub unit: Unit,
+    /// It was counted on one event in so many; 1: on all.
+    pub one_in: u8,
 }
 
 impl Count {
@@ -48,6 +53,19 @@ impl Count {
             name,
             note: "",
             unit,
+            one_in: 1,
+        }
+    }
+
+    pub const fn one_in(self, one_in: u8) -> Count {
+        Count { one_in, ..self }
+    }
+
+    /// `from one event in 16`; empty when all were counted.
+    fn sample(self) -> String {
+        match self.one_in {
+            0 | 1 => String::new(),
+            n => format!("from one event in {n}"),
         }
     }
 
@@ -180,6 +198,8 @@ pub enum Value {
     Change(f64),
     /// By month, from the month of the date; the last month is not over.
     Months(Date, Vec<Option<u64>>),
+    /// A share of so few events of a sample that it says nothing.
+    TooFew,
     NoData,
 }
 
@@ -216,7 +236,7 @@ impl Value {
             Value::At(at) => json!(at),
             Value::Change(ratio) => json!(ratio),
             Value::Months(from, values) => json!({"from": month_key(*from), "values": values}),
-            Value::NoData => Json::Null,
+            Value::TooFew | Value::NoData => Json::Null,
         }
     }
 
@@ -236,6 +256,7 @@ impl Value {
                 line: false,
                 open: true,
             }),
+            Value::TooFew => quiet(TOO_FEW).into(),
             Value::NoData => no_data().into(),
         }
     }
@@ -297,6 +318,22 @@ impl Counts {
             whole: Some(all),
             ..self
         }
+    }
+
+    /// The table, and under it which of its numbers come from a sample.
+    pub(crate) fn parts_of(&self, table: Table) -> Vec<Part> {
+        let of = |one_in: u8| {
+            let columns = self.columns.iter().filter(|one| one.one_in == one_in);
+            let names: Vec<&str> = columns.map(|one| one.name).collect();
+            names.join(", ")
+        };
+        let sampled = self.columns.iter().find(|one| !one.sample().is_empty());
+        let mut parts = vec![Part::Table(table)];
+        parts.extend(sampled.map(|one| {
+            let words = format!("{}: {}.", of(one.one_in), one.sample());
+            Part::Line(quiet(words).into())
+        }));
+        parts
     }
 
     /// `name` is the head of the first column.
@@ -405,6 +442,19 @@ impl Serialize for Row<'_> {
     }
 }
 
+/// Each number that comes from a sample, with one event in how many.
+fn sample<'c, M: SerializeMap>(
+    map: &mut M,
+    counts: impl Iterator<Item = &'c Count>,
+) -> Result<(), M::Error> {
+    let sampled = counts.filter(|one| !one.sample().is_empty());
+    let sampled: BTreeMap<&str, u8> = sampled.map(|one| (one.key, one.one_in)).collect();
+    match sampled.is_empty() {
+        true => Ok(()),
+        false => map.serialize_entry("sample", &sampled),
+    }
+}
+
 impl Serialize for Counts {
     fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
         let rows: Vec<Row> = self.rows.iter().map(|row| Row(self, row)).collect();
@@ -416,6 +466,7 @@ impl Serialize for Counts {
         if self.approximate {
             map.serialize_entry("approximate", &true)?;
         }
+        sample(&mut map, self.columns.iter())?;
         map.serialize_entry("first", &self.first)?;
         map.serialize_entry("rows", &rows)?;
         map.serialize_entry("next", &self.next)?;
@@ -514,8 +565,10 @@ impl OverTime {
             Some(place) => text(name).to(place),
             None => text(name),
         }];
-        if !note.is_empty() {
-            name.push(quiet(format!(" {note}")));
+        for words in [note.to_owned(), course.count.sample()] {
+            if !words.is_empty() {
+                name.push(quiet(format!(" {words}")));
+            }
         }
         let now = course
             .now
@@ -584,6 +637,7 @@ impl Serialize for OverTime {
         map.serialize_entry("now", &Now(self))?;
         map.serialize_entry("open", &self.open)?;
         map.serialize_entry("read_from", &self.read_from)?;
+        sample(&mut map, self.counts.iter().map(|one| &one.count))?;
         map.serialize_entry("rows", &rows)?;
         map.end()
     }
@@ -665,8 +719,13 @@ pub struct Measure {
 
 impl Measure {
     pub(crate) fn fact(&self, names: &Names, is_first: bool) -> Fact {
+        let sample = self.count.sample();
         let Some(moved) = self.now else {
-            return Fact::new(self.count.name, no_data());
+            let none = match sample.is_empty() {
+                true => no_data(),
+                false => quiet(TOO_FEW),
+            };
+            return Fact::new(self.count.name, none);
         };
         let amount = say::exact(moved.now, self.count.unit);
         let amount = if is_first {
@@ -675,7 +734,11 @@ impl Measure {
             text(amount)
         };
         let mut more: Line = Vec::new();
-        for words in [moved.change(self.count.unit), self.count.note.to_owned()] {
+        for words in [
+            moved.change(self.count.unit),
+            self.count.note.to_owned(),
+            sample,
+        ] {
             if !words.is_empty() {
                 more.extend((!more.is_empty()).then(|| quiet(" ")));
                 more.push(quiet(words));
@@ -696,6 +759,7 @@ impl Serialize for Measure {
         let value = |n: f64| number(n, self.count.unit);
         map.serialize_entry("now", &self.now.map(|moved| value(moved.now)))?;
         map.serialize_entry("before", &self.now.and_then(|m| m.before).map(value))?;
+        sample(&mut map, std::iter::once(&self.count))?;
         for (key, value) in self.of.iter().flat_map(Thing::fields) {
             if key != "name" {
                 map.serialize_entry(key, &value)?;
@@ -731,7 +795,8 @@ described! {
         "properties": {
             "total": {"type": ["integer", "null"], "description": "Of the whole list; null when it is not known."},
             "whole": {"type": "integer", "description": "What the first number adds up to with all rows."},
-            "approximate": {"type": "boolean", "description": "The numbers can be too high by some events that are stored twice for a while; left out where they are exact."},
+            "approximate": {"type": "boolean", "description": "The numbers are not exact: they can be too high by some events that are stored twice for a while, or are made from a sample. Left out where they are exact."},
+            "sample": {"type": "object", "description": "The numbers that were counted on one event in so many, by their names; left out where all events were counted.", "additionalProperties": {"type": "integer"}},
             "first": {"type": "integer", "description": "The number of the first row that stands here, from 1."},
             "rows": {"type": "array", "items": {"type": "object", "properties": {}}},
             "next": {
@@ -747,6 +812,7 @@ described! {
             "now": {"type": "object", "description": "Each number now and at the time before."},
             "open": {"type": "boolean", "description": "The last day or month is not over."},
             "read_from": {"type": ["object", "null"], "description": "From which relays these are, where that matters."},
+            "sample": {"type": "object", "description": "The numbers that were counted on one event in so many, by their names; left out where all events were counted.", "additionalProperties": {"type": "integer"}},
             "rows": {
                 "type": "array",
                 "description": "A day or a month, and its numbers; `null` is a time without data.",
@@ -762,6 +828,7 @@ described! {
             "name": {"type": "string"},
             "now": {"type": ["number", "null"]},
             "before": {"type": ["number", "null"]},
+            "sample": {"type": "object", "description": "One event in so many was counted; left out where all were. Then `now` is `null` where so few events say nothing.", "additionalProperties": {"type": "integer"}},
         },
     };
 }
@@ -784,7 +851,7 @@ impl At<'_> {
         counts: &Option<Counts>,
     ) -> Section {
         Section::of(id, name, list_of(id), counts.as_ref(), |counts| {
-            vec![Part::Table(counts.table(first, self.names, self.now))]
+            counts.parts_of(counts.table(first, self.names, self.now))
         })
     }
 
@@ -824,17 +891,18 @@ impl Listed<'_> {
             let none = Part::Line(vec![no_data()]);
             return Section::new(self.id, self.name, vec![form, none]).open();
         };
-        let list = if counts.rows.is_empty() && self.asked.0.is_empty() {
-            Part::Line(vec![no_data()])
+        let mut parts = vec![form];
+        if counts.rows.is_empty() && self.asked.0.is_empty() {
+            parts.push(Part::Line(vec![no_data()]));
         } else if counts.rows.is_empty() {
             let all = text("All").to(self.place.clone());
-            Message::nothing(text("Nothing here is like this."), vec![all.into()])
+            let nothing = text("Nothing here is like this.");
+            parts.push(Message::nothing(nothing, vec![all.into()]));
         } else {
             let next = self.asked.next(self.place.clone(), &counts.next);
             let table = counts.table(self.first, at.names, at.now);
-            Part::Table(table.pages(counts.first, counts.total, next))
-        };
-        let parts = vec![form, list];
+            parts.extend(counts.parts_of(table.pages(counts.first, counts.total, next)));
+        }
         Section {
             list: list_of(self.id),
             ..Section::new(self.id, self.name, parts)

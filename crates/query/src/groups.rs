@@ -1,23 +1,33 @@
 //! The relays by what they have in common: the company and the country of their address, and the software, the operator and the
-//! NIPs that they state. What is found in one group alone needs a count of its own, which no night makes yet.
+//! NIPs that they state, and what is found in one group alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::groups::Groups;
-use bigbrotr_pages::shape::{Count, Counts, RELAYS, Thing, Value};
+use bigbrotr_pages::shape::{Count, Counts, EVENTS, RELAYS, Thing, Value};
 use bigbrotr_pages::things::{Names, RelayState};
 use bigbrotr_store::lookup;
 
 use crate::changes::online;
+use crate::counted::{Group as Counted, Night};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::{facts, standing::seconds, standing::standing};
 use crate::{Budget, Query, ReadError};
 
 /// So many groups of each sort stand beside the others.
 const FIRST: usize = 10;
+
+/// The sorts of groups whose events are counted, as the count names them and as the answer does.
+const SORTS: [(&str, &str); 5] = [
+    ("company", "companies"),
+    ("as_number", "as_numbers"),
+    ("country", "countries"),
+    ("software", "software"),
+    ("operator", "operators"),
+];
 
 /// Its key, its relays, and those of them that are online; `None` while none of them was checked.
 type Group = (String, u64, Option<u64>);
@@ -72,6 +82,8 @@ impl Query {
         let counted = night.relays(db).await?;
         let all = self.registry(db, now_ms).await?;
         let facts = db.registry(lookup::facts(&self.store, None)).await?;
+        let events = db.part(|db| night.groups(db)).await.unwrap_or_default();
+        let events = OfEvents::of(&night, &events);
         let all = all.iter().filter(|relay| relay.state != Life::Alias);
         let all = all.filter(|relay| counted.contains_key(&relay.id));
         let all: Vec<One> = all
@@ -88,7 +100,10 @@ impl Query {
                         .as_ref()
                         .and_then(|host| host.country.clone())
                         .unwrap_or_default(),
-                    company: host.and_then(|host| host.company).unwrap_or_default(),
+                    // before the own network of a relay stands one that hides it
+                    company: host
+                        .and_then(|host| host.behind.or(host.company))
+                        .unwrap_or_default(),
                     // each version is the same software
                     software: software.split(' ').next().unwrap_or_default().to_owned(),
                     operator: stated.pubkey.unwrap_or_default(),
@@ -103,7 +118,7 @@ impl Query {
                 &few
             };
             let groups = grouped(&all, |one| vec![key(one).clone()], name == "software");
-            Some(table(groups, thing, name, pages))
+            Some(table(groups, thing, name, pages, Some(&events)))
         };
         let known = |key: fn(&One) -> &String| {
             Some(whole(all.iter().filter(|one| !key(one).is_empty()).count()))
@@ -128,17 +143,80 @@ impl Query {
         } else {
             &few
         };
-        answer.nips = Some(table(nips, Thing::Nip, "nips", of_nips));
+        answer.nips = Some(table(nips, Thing::Nip, "nips", of_nips, None));
+        answer.only_in_one = events.only_in_one();
         if let Some(operators) = &answer.operators {
+            let only = answer.only_in_one.iter().flat_map(|counts| &counts.rows);
             let keys: Vec<PubKey> = operators
                 .rows
                 .iter()
+                .chain(only)
                 .filter_map(|(thing, _)| key_of(thing))
                 .collect();
             let names = db.part(|db| async move { db.names(&keys).await });
             answer.names = names.await.unwrap_or_default();
         }
         Ok(answer)
+    }
+}
+
+/// The events of the last full month that are on the relays of each group.
+struct OfEvents<'n> {
+    night: &'n Night,
+    /// By the sort and the name of the group.
+    groups: HashMap<(&'n str, &'n str), &'n Counted>,
+    /// The groups with the most events that are on no relay outside them, the most first.
+    first: Vec<&'n Counted>,
+    all: u64,
+}
+
+impl<'n> OfEvents<'n> {
+    fn of(night: &'n Night, all: &'n [Counted]) -> OfEvents<'n> {
+        let key = |one: &'n Counted| ((one.property.as_str(), one.value.as_str()), one);
+        let events = all.iter().find(|one| one.property.is_empty());
+        OfEvents {
+            night,
+            groups: all.iter().map(key).collect(),
+            first: (SORTS.iter())
+                .filter_map(|(sort, _)| all.iter().find(|one| one.property == *sort))
+                .collect(),
+            all: events.map_or(0, |one| one.events),
+        }
+    }
+
+    /// The share of all events that is on a relay of the group, and the share that is on no other relay. A group that no
+    /// count names is not known.
+    fn shares(&self, list: &str, key: &str) -> [Value; 2] {
+        let sort = SORTS.iter().find(|(_, name)| *name == list);
+        let value = match list {
+            "software" => key.to_lowercase(),
+            "as_numbers" => key.trim_start_matches("AS").to_owned(),
+            _ => key.to_owned(),
+        };
+        let group = sort.and_then(|(sort, _)| self.groups.get(&(*sort, value.as_str())));
+        match group {
+            Some(one) => [one.events, one.alone].map(|n| self.night.share_value(n, self.all)),
+            None => [Value::NoData, Value::NoData],
+        }
+    }
+
+    /// The largest group of each sort.
+    fn only_in_one(&self) -> Option<Counts> {
+        let one_in = self.night.one_in();
+        let times = |n: u64| n * u64::from(one_in);
+        let thing = |one: &Counted| match one.property.as_str() {
+            "operator" => Thing::Pubkey(one.value.clone()),
+            "as_number" => Thing::Name(format!("AS{}", one.value)),
+            _ => Thing::Name(one.value.clone()),
+        };
+        let mut first = self.first.clone();
+        first.sort_by_key(|one| std::cmp::Reverse(one.alone));
+        let rows = first.iter().map(|one| (thing(one), times(one.alone)));
+        let counts = Counts::parts(EVENTS.one_in(one_in), rows.collect(), times(self.all));
+        (self.all > 0).then_some(Counts {
+            approximate: one_in > 1,
+            ..counts
+        })
     }
 }
 
@@ -172,12 +250,25 @@ fn grouped(all: &[One], keys: impl Fn(&One) -> Vec<String>, folds: bool) -> Vec<
     groups
 }
 
-fn table(groups: Vec<Group>, thing: fn(String) -> Thing, name: &str, pages: &Pages) -> Counts {
+/// With `events`, also what is found on the relays of each group.
+fn table(
+    groups: Vec<Group>,
+    thing: fn(String) -> Thing,
+    name: &str,
+    pages: &Pages,
+    events: Option<&OfEvents>,
+) -> Counts {
     let row = |(key, relays, online): Group| {
         let online = online.map_or(Value::NoData, Value::from);
-        (thing(key), vec![relays.into(), online])
+        let mut values = vec![relays.into(), online];
+        values.extend(events.iter().flat_map(|events| events.shares(name, &key)));
+        (thing(key), values)
     };
-    let columns = vec![RELAYS, Count::new("online", "Online")];
+    let mut columns = vec![RELAYS, Count::new("online", "Online")];
+    columns.extend(events.iter().flat_map(|events| {
+        [("found", "Found there"), ("only", "Only there")]
+            .map(|(key, name)| Count::share(key, name).one_in(events.night.one_in()))
+    }));
     pages.counts(name, columns, groups.into_iter().map(row).collect())
 }
 

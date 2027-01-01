@@ -8,11 +8,11 @@ use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::{
     Count, Counts, EVENTS, Hours, Matrix, Measure, Moved, OverTime, PUBKEYS, Thing,
 };
-use bigbrotr_pages::statistics::{Block, Form, One};
+use bigbrotr_pages::statistics::{Form, One};
 
-use super::{block, fact, last_month};
+use super::{block, fact, last_month, months, shares};
 use crate::ReadError;
-use crate::counted::{Cohort, Night, Number, Volume, of_bits, over_months, summed};
+use crate::counted::{Cohort, Night, Volume, of_bits, value};
 use crate::reader::Reader;
 
 /// The share of the events that so many pubkeys signed is the number of "most active".
@@ -28,11 +28,6 @@ fn by_month(steps: &[Volume]) -> Vec<(u32, u64)> {
     steps.iter().map(|one| (one.month, one.pubkeys)).collect()
 }
 
-fn months(day: Date, count: Count, all: impl Iterator<Item = (u32, u64)>) -> OverTime {
-    let number: Number = |sum| Some(num::float(sum.events));
-    over_months(day, &summed(all), &[(count, number)])
-}
-
 pub(super) fn active_over_time(day: Date, steps: &[Volume]) -> OverTime {
     months(day, PUBKEYS, by_month(steps).into_iter())
 }
@@ -43,16 +38,10 @@ pub(super) fn most_active_over_time(day: Date, steps: &[Volume]) -> OverTime {
     for one in steps {
         by.entry(one.month).or_default().push(*one);
     }
-    // a share as thousandths of a thousandth: the sums of the months are whole numbers
-    const PARTS: f64 = 1e6;
-    let share = |(month, steps): (u32, Vec<Volume>)| {
-        let share = Volume::share_of_first(&steps, MOST)?;
-        Some((month, num::whole(share * PARTS)))
-    };
-    let shares = summed(by.into_iter().filter_map(share));
-    let number: Number = |sum| Some(num::float(sum.events) / PARTS);
+    let share =
+        |(month, steps): (u32, Vec<Volume>)| Some((month, Volume::share_of_first(&steps, MOST)?));
     let count = Count::share("of_first_100", "Of the first 100");
-    over_months(day, &shares, &[(count, number)])
+    shares(day, count, by.into_iter().filter_map(share))
 }
 
 /// The share of the new pubkeys of a month that signed an event in the month after it: of the newest month of which both are
@@ -71,11 +60,6 @@ pub(super) fn after_one_month(day: Date, cohorts: &[Cohort]) -> Option<Moved> {
 
 fn before(month: Date, months: u32) -> Date {
     (0..months).fold(month, |at, _| Date::from_days(at.days() - 1).month_start())
-}
-
-fn value(month: Date) -> u32 {
-    let (year, month, _) = month.ymd();
-    year.unsigned_abs() * 100 + month
 }
 
 /// The share of the pubkeys whose first event is of the month `first` that signed one in `later`.
@@ -248,55 +232,41 @@ fn field(day: Date, cohorts: &[Cohort]) -> Vec<(Thing, Vec<Option<f64>>)> {
     rows
 }
 
-/// The pubkeys of the newest ranking by their followers.
-pub(super) struct Followers {
-    /// By the number of bits of the number.
-    by_bits: Vec<(u32, u64)>,
-    /// Those with 10 followers or more.
-    with_ten: u64,
+/// From this step on a pubkey has 10 followers or more: 4 * log2(10) is 13.3, and of 9 it is 12.7.
+const TEN: u16 = 13;
+const WITH_TEN: Count = Count::new("with_10_or_more", "With 10 or more");
+
+/// The pubkeys with 10 followers or more, at the end of each month.
+pub(super) fn with_ten_over_time(day: Date, steps: &[Volume]) -> OverTime {
+    let ten = steps.iter().filter(|one| one.step >= TEN);
+    months(day, WITH_TEN, ten.map(|one| (one.month, one.pubkeys)))
 }
 
-impl Followers {
-    /// `None` when there is no ranking, whose graph has the followers.
-    pub(super) async fn read(db: Reader<'_>) -> Result<Option<Followers>, ReadError> {
-        let Some(run) = db.query.newest_run(db).await? else {
-            return Ok(None);
-        };
-        let sql = format!(
-            "SELECT toUInt32(if(followers = 0, 0, floor(log2(followers)) + 1)) AS bits, count() AS n, \
-                    countIf(followers >= 10) AS ten FROM bigbrotr.rank WHERE run = {} GROUP BY bits ORDER BY bits",
-            run.run
-        );
-        let rows: Vec<(u32, u64, u64)> = db.rows("pubkeys by their followers", &sql).await?;
-        Ok(Some(Followers {
-            with_ten: rows.iter().map(|(_, _, ten)| ten).sum(),
-            by_bits: rows.into_iter().map(|(bits, n, _)| (bits, n)).collect(),
-        }))
-    }
-
-    pub(super) fn with_ten(&self) -> u64 {
-        self.with_ten
-    }
+/// What a count over time has in the month that is not over: for a number that is a state, this is now.
+pub(super) fn newest(over_time: &OverTime) -> Option<f64> {
+    over_time.counts.first()?.values.last().copied().flatten()
 }
 
-pub(super) async fn followers(one: &mut One, db: Reader<'_>) -> Result<(), ReadError> {
-    let all = Followers::read(db).await?;
-    let ten = Count::new("with_10_or_more", "With 10 or more");
-    one.facts = vec![fact(ten, all.as_ref().map(|all| num::float(all.with_ten)))];
-    let counts = all.map(|all| {
-        let sum = all.by_bits.iter().map(|(_, n)| n).sum();
-        let rows = all.by_bits.into_iter();
-        let rows = rows.map(|(bits, n)| (of_bits(bits, 1, Unit::Count), n));
-        Counts::parts(PUBKEYS, rows.collect(), sum)
-    });
-    let form = counts.map(|counts| Form::Counts("Followers", counts));
-    one.blocks.push(Block {
-        id: "by-followers",
-        name: "By their followers",
-        note: "At the newest ranking.",
-        form,
-        all: None,
-    });
+pub(super) async fn followers(
+    one: &mut One,
+    night: &Night,
+    db: Reader<'_>,
+) -> Result<(), ReadError> {
+    let steps = night.followers(db).await?;
+    let over_time = with_ten_over_time(night.day(), &steps);
+    let month = value(night.day());
+    let now: Vec<Volume> = steps.into_iter().filter(|one| one.month == month).collect();
+    let all = (!now.is_empty()).then(|| num::float(Volume::pubkeys(&now)));
+    let ten = all.map(|_| newest(&over_time).unwrap_or(0.0));
+    let one_or_more = Count::new("with_followers", "With one or more");
+    one.facts = vec![fact(WITH_TEN, ten), fact(one_or_more, all)];
+    one.over_time = Some(over_time);
+    one.blocks.push(block(
+        "by-followers",
+        "By their followers",
+        "By the newest follow list of each pubkey.",
+        all.map(|_| Form::Counts("Followers", Volume::by_events(&now))),
+    ));
     Ok(())
 }
 
