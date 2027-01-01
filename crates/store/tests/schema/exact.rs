@@ -14,14 +14,14 @@ const KEYS: [(&str, &[&str]); 3] = [
         &[
             "created_at",
             "id",
-            "relay",
-            "seq",
+            "relay_url_id",
+            "change_number",
             "method",
-            "access",
+            "with_login",
             "import_id",
         ],
     ),
-    ("readings", &["relay", "started_at", "method"]),
+    ("readings", &["relay_url_id", "started_at", "looks_at"]),
 ];
 
 /// The aggregates that count a repeated row again.
@@ -282,7 +282,7 @@ fn plain_counts_are_refused() {
     file(ESTIMATE, &format!("{}{sum}", count("Q")));
     file(
         "crates/query/src/readings.rs",
-        "const W: &str = \"SELECT sum(received) FROM readings GROUP BY relay_url_id\";\n",
+        "const W: &str = \"SELECT sum(events_received) FROM readings GROUP BY relay_url_id\";\n",
     );
     file("crates/query/src/walk/ranked.rs", &count("S"));
     file("crates/query/src/walk/estimate/more.rs", &count("T"));

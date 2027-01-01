@@ -13,11 +13,11 @@ const D3: u16 = 20_762;
 /// The views of this file, each with an order that no two of its rows share. All but the last have the name of their table.
 const VIEWS: [(&str, &str); 6] = [
     ("author_counts", "pubkey"),
-    ("follow_span", "followed, follower, t_from, list_id"),
+    ("follow_spans", "followed, follower, valid_from, list_id"),
     ("mutes", "muted, muter"),
     ("rank", "position"),
     ("rank_runs", "run"),
-    ("relay", "relay_id"),
+    ("relay_urls", "relay_url_id"),
 ];
 
 /// A pair whose tables keep every row of an insert until a read merges them.
@@ -101,7 +101,13 @@ fn hex(b: u8) -> String {
 #[tokio::test]
 async fn views_of_empty_tables() {
     let db = database().await;
-    for view in ["author_counts", "follow_span", "mutes", "rank", "rank_runs"] {
+    for view in [
+        "author_counts",
+        "follow_spans",
+        "mutes",
+        "rank",
+        "rank_runs",
+    ] {
         assert_eq!(read(&db, view).await, [""; 0], "{view}");
         done(&db, view, D1).await;
         assert_eq!(read(&db, view).await, [""; 0], "{view} with a checkpoint");
@@ -134,9 +140,9 @@ async fn nip11(db: &TempDb, relay: u32, at: &str, doc: Option<u8>) {
 #[tokio::test]
 async fn relay_reads_its_latest_document() {
     let db = database().await;
-    let facts = "relay_id, software, version";
+    let facts = "relay_url_id, software, version";
     assert_eq!(
-        columns(&db, "relay", facts).await,
+        columns(&db, "relay_urls", facts).await,
         ["1 \\N \\N", "2 \\N \\N", "3 \\N \\N"]
     );
     for (doc, facts, rule) in [
@@ -163,12 +169,12 @@ async fn relay_reads_its_latest_document() {
     nip11(&db, 2, "2026-11-01 00:00:00.000", Some(2)).await;
     nip11(&db, 3, "2026-11-01 00:00:00.000", Some(3)).await;
     assert_eq!(
-        columns(&db, "relay", facts).await,
+        columns(&db, "relay_urls", facts).await,
         ["1 https://a.example/x 1.0", "2 y \\N", "3 \\N \\N"]
     );
     nip11(&db, 1, "2026-11-03 00:00:00.000", None).await;
     assert_eq!(
-        columns(&db, "relay", facts).await[0],
+        columns(&db, "relay_urls", facts).await[0],
         "1 \\N \\N",
         "the latest check got no document"
     );
@@ -234,12 +240,12 @@ async fn the_counts_the_lists_and_the_ranking() {
         ]
     };
     assert_eq!(
-        read(&db, "follow_span").await,
+        read(&db, "follow_spans").await,
         spans("\\N"),
         "no checkpoint"
     );
     done(&db, "list_span", D2).await;
-    assert_eq!(read(&db, "follow_span").await, spans("2026-11-04"));
+    assert_eq!(read(&db, "follow_spans").await, spans("2026-11-04"));
     run(
         &db,
         &format!(

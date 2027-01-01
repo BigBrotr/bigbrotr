@@ -174,25 +174,37 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// The copies of the event `id` at the instant `at` on `relay`, or on every one with `''`: `bb.copy_at` and `bb.copies_at`
+/// are this view without its reason, its cause and its moves.
+fn copies(relay: &str, id: &str, at: &str) -> String {
+    format!(
+        "bigbrotr.event_copies(relay = '{relay}', id = '{id}', at = {at}, \
+         event = (SELECT facts FROM bigbrotr.event_facts(id = '{id}')))"
+    )
+}
+
 /// A line for each relay of `from`, in the form of a `Case`, sorted.
 fn lines_of(from: &str) -> String {
     format!(
         "SELECT concat(replaceRegexpOne(relay, '^wss://(.*)[.]example$', '\\\\1'), ' ', if(id_only, 'id_only', state), ' ', \
-         coalesce(reason, cause, '-'), ' ', ifNull(toString((toUnixTimestamp64Milli(not_found_at) - {S0}) / {HOUR}), '-')) AS line FROM bb.{from} ORDER BY line"
+         coalesce(reason, cause, '-'), ' ', ifNull(toString((toUnixTimestamp64Milli(not_found_at) - {S0}) / {HOUR}), '-')) AS line FROM {from} ORDER BY line"
     )
 }
 
-/// The answer of `bb.copies_at`.
+/// The answer of every relay.
 async fn everywhere(db: &TempDb, id: &str, at: i64) -> Vec<String> {
     let at = format!("fromUnixTimestamp64Milli({at}, 'UTC')");
-    rows(db, &lines_of(&format!("copies_at(id = '{id}', at = {at})"))).await
+    rows(db, &lines_of(&copies("", id, &at))).await
 }
 
-/// The answer of `bb.copy_at` for the relay `host`.
+/// The answer of the relay `host` alone.
 async fn on(db: &TempDb, host: &str, id: &str, at: i64) -> Vec<String> {
     let at = format!("fromUnixTimestamp64Milli({at}, 'UTC')");
-    let one = format!("copy_at(relay = 'wss://{host}.example', id = '{id}', at = {at})");
-    rows(db, &lines_of(&one)).await
+    rows(
+        db,
+        &lines_of(&copies(&format!("wss://{host}.example"), id, &at)),
+    )
+    .await
 }
 
 /// The answers of `asked`, some at a time: a user has 16 slots.
@@ -200,7 +212,7 @@ async fn some_at_a_time<T>(asked: impl IntoIterator<Item = impl Future<Output = 
     stream::iter(asked).buffered(12).collect().await
 }
 
-/// Asks each case of `bb.copies_at`, and of `bb.copy_at` for the first relay that it names.
+/// Asks each case of every relay, and of the first one that it names alone.
 async fn judge(db: &TempDb, t: &mut Cases, state: &str, cases: &[Case]) {
     let host = |line: &str| line.split(' ').next().unwrap().to_owned();
     let all = some_at_a_time(cases.iter().map(|&(id, at, _)| everywhere(db, id, at))).await;
@@ -563,8 +575,8 @@ async fn words(db: &TempDb, events: &[Pruned]) -> BTreeMap<&'static str, Vec<Str
         let sql = format!(
             "SELECT trim(concat(ifNull(reason, state), ' ', JSONExtractRaw(proof, 'prune', 'id'), ' ', \
              JSONExtractString(proof, 'prune', 'what'))) \
-             FROM bb.copies_at(id = '{}', at = '2100-01-01 00:00:00.000') ORDER BY relay",
-            id_of(name)
+             FROM {} ORDER BY relay",
+            copies("", &id_of(name), "'2100-01-01 00:00:00.000'")
         );
         (name, rows(db, &sql).await)
     });
@@ -730,7 +742,7 @@ async fn cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64) {
 async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     let db = TempDb::without_fsync().await;
     crate::canon_loader(&db).await;
-    let at = "at = '2100-01-01 00:00:00.000'";
+    let at = "'2100-01-01 00:00:00.000'";
     let id = |n: u64| format!("lower(hex(SHA256('{n}')))");
     let mut ids = Vec::new();
     for n in [0, 1, 99_999, 100_000, 200_000] {
@@ -772,7 +784,8 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     }
     let of_one = |relay: u32, id: &str| {
         format!(
-            "SELECT concat(state, ' ', ifNull(reason, '-')) FROM bb.copy_at(relay = 'wss://r{relay}.example', id = '{id}', {at})"
+            "SELECT concat(state, ' ', ifNull(reason, '-')) FROM {}",
+            copies(&format!("wss://r{relay}.example"), id, at)
         )
     };
     let (got, read) = cost(&db, &of_one(1, &ids[0]), "one").await;
@@ -790,9 +803,8 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     assert_eq!(got, ["5"]);
     assert!(read < 100_000, "its changes: {read} rows");
     let everywhere = format!(
-        "SELECT concat(state, ' ', ifNull(cause, '-'), ' ', toString(count())) AS line FROM bb.copies_at(id = '{}', {at}) \
-         GROUP BY ALL ORDER BY line",
-        ids[4]
+        "SELECT concat(state, ' ', ifNull(cause, '-'), ' ', toString(count())) AS line FROM {} GROUP BY ALL ORDER BY line",
+        copies("", &ids[4], at)
     );
     assert_eq!(
         rows(&db, &everywhere).await,

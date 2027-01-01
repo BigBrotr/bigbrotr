@@ -340,7 +340,7 @@ mod tests {
             vec![]
         };
         serde_json::from_value(json!({
-            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "untagged_kinds": [], "restricted_kinds": [], "not_found": not_found,
+            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "untagged_kinds": [], "not_found": not_found,
             "missing": {}, "next": next, "plan": "id_index",
             "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
             "links": { "self": null }
@@ -493,7 +493,7 @@ mod tests {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
-                "untagged_kinds": [], "restricted_kinds": [],
+                "untagged_kinds": [],
                 "missing": {}, "plan": "by_time", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1,
                 "links": { "self": null }
             }))
@@ -538,7 +538,7 @@ mod tests {
     fn a_count_with_no_time_for_its_citation() {
         let doc: CountDoc = serde_json::from_value(json!({
             "format": "bigbrotr.count/1", "count": 12, "basis": "distinct_ids", "coverage": null, "cite": null,
-            "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [],
+            "skipped_kinds": [], "untagged_kinds": [],
             "missing": { "coverage": "over_budget", "cite": "over_budget" }, "plan": "by_time",
             "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1, "links": { "self": null }
         }))
@@ -570,7 +570,7 @@ mod tests {
         let doc = |by: &str, items: serde_json::Value| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
-                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [],
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "untagged_kinds": [],
                 "missing": {}, "plan": "kind_day",
                 "cost": { "rows": 1_204, "ms": 18 },
                 "as_of_ms": 1, "links": { "self": null }

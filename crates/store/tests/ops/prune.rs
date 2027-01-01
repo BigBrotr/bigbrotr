@@ -1,5 +1,5 @@
 //! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
-//! after a kill, the `removed` marker as `bb.copy_at` reads it, a second prune and collect beside it, and the SQL
+//! after a kill, the `removed` marker as `event_copies` reads it, a second prune and collect beside it, and the SQL
 //! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record
 //! is planted through the writer and with SQL written here; the checks read the engine (`system.parts`, the tables,
 //! `prune_log`, `job`) with SQL written here.
@@ -492,7 +492,7 @@ pub(crate) async fn canon_loader(db: &TempDb) {
     }
 }
 
-/// The URL and the answer of every relay that collect read up to `at` ms, from `bb.copies_at`, as the reader of the
+/// The URL and the answer of every relay that collect read up to `at` ms, from `event_copies`, as the reader of the
 /// test (`TempDb::reader`: the grants of `reader`, and query slots of its own).
 async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, String)> {
     presence_as(&db.clickhouse_as(&db.reader().await), db, e, at_ms).await
@@ -508,9 +508,10 @@ pub(crate) async fn presence_as(
     let target = Target {
         database: db.name().to_owned(),
     };
+    let id = hex::encode(e.id.0);
     ch.query(&target.statement(&format!(
-            "SELECT relay, state, ifNull(reason, '') FROM bb.copies_at(id = '{}', at = {at_ms}) ORDER BY relay",
-            hex::encode(e.id.0)
+            "SELECT relay, state, ifNull(reason, '') FROM bigbrotr.event_copies(relay = '', id = '{id}', at = {at_ms}, \
+             event = (SELECT facts FROM bigbrotr.event_facts(id = '{id}'))) ORDER BY relay"
         )))
         .fetch_all()
         .await
@@ -564,7 +565,7 @@ async fn kept_tables(db: &TempDb) -> BTreeMap<String, (u64, u64)> {
 
 // Property: after `keep` of 2024-11, `prune --before 2025-01` and a `prune --kinds` before 2025-02, every statistics
 // table (3 random rows in each) and every other table that a removal does not name equals its value before. For an
-// event of each removed window `bb.copy_at` answers `unknown` with the reason `removed`, on a relay that served it and
+// event of each removed window `event_copies` answers `not_checked` with the reason `removed`, on a relay that served it and
 // on a relay whose reading looked at its second and did not find it (`absent` before); a copy of the event
 // written after the removals, with an insert day after the day of the `prune_log` row, answers `served` on its relay,
 // and the other relay stays `unknown`, `removed`. Source of truth: docs/spec/config.md#prune ("every statistics table

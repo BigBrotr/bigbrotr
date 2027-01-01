@@ -1,6 +1,6 @@
 //! A restore of a damaged backup (docs/spec/deploy.md#restore, "A damaged backup"), from the service s3 of compose.yaml.
 //! A is the pair of the backup, B an empty pair. The truths: the rows of A, the bytes that the test changes at the
-//! target, `bb.copies_at` of B and the invariants of its `doctor`.
+//! target, `event_copies` of B and the invariants of its `doctor`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
@@ -104,7 +104,7 @@ async fn data_file(target: &Target, piece: &str) -> String {
     of_parts.max_by_key(|(_, size)| *size).unwrap().0
 }
 
-/// The first event of each `events`, as every relay of B answers it: the words of `bb.copies_at` and their reasons.
+/// The first event of each `events`, as every relay of B answers it: the words of `event_copies` and their reasons.
 async fn answers(db: &TempDb, e: &Event) -> BTreeSet<(String, String)> {
     let now: i64 = db
         .clickhouse()
@@ -145,7 +145,7 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 // its body, while the month beside it answers as before; no invariant of `doctor` is broken, and every body that came
 // back stays, also one that lost its copies. No relay is read at a time at which A did not read it. The plan names a
 // lack and not a changed byte. Source of truth: the rows of A, the bytes changed here, the events written here,
-// `bb.copies_at`. Red: remove `files::damage` and the `CHECK TABLE`.
+// `event_copies`. Red: remove `files::damage` and the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
     let a = two_months().await;

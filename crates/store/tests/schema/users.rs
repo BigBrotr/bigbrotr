@@ -29,20 +29,20 @@ const ROWS: [(&str, &str); 14] = [
     ),
     (
         "readings",
-        "(relay, method, outcome, reason) VALUES (1, 'live', 'interrupted', 'stopped')",
+        "(relay_url_id, looks_at, outcome, reason) VALUES (1, 'live', 'interrupted', 'program-stopped')",
     ),
     (
         "checks",
-        "(type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')",
+        "(type, host, relay_url_id, at, status) VALUES ('open', 1, 1, now64(3), 'ok')",
     ),
     (
         "relay_state_log",
-        "(relay, at, to_state) VALUES (1, now64(3), 'active')",
+        "(relay_url_id, at, to_state) VALUES (1, now64(3), 'active')",
     ),
     ("rounds", "(round, started) VALUES (1, now64(3))"),
     (
         "relay_latest",
-        "(host, relay, type, at) VALUES (1, 1, 'open', now64(3))",
+        "(host, relay_url_id, type, at) VALUES (1, 1, 'open', now64(3))",
     ),
     ("relay_urls", "(id, url) VALUES (1, 'wss://relay.example')"),
     ("hosts", "(id, name) VALUES (1, 'relay.example')"),
@@ -58,7 +58,7 @@ const ROWS: [(&str, &str); 14] = [
     ),
     (
         "relay_health_day",
-        "(relay, day, rounds, answered) VALUES (1, today(), 1, 1)",
+        "(relay_url_id, day, rounds, answered) VALUES (1, today(), 1, 1)",
     ),
 ];
 
