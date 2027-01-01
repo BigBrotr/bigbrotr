@@ -67,11 +67,9 @@ pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
     if let Some(wait) = p.retry_after_s {
         let _ = writeln!(s, "retry in {}", form::span(u64::from(wait) * 1_000));
     }
-    // the reason of a refused field says its right form: `fix` has no more to say
-    let ways = match p.errors.is_empty() {
-        true => p.fix.as_slice(),
-        false => &[],
-    };
+    // the reason of a refused field says its right form: only a command has more to say
+    let has_more = |fix: &&String| p.errors.is_empty() || fix.starts_with("bigbrotr ");
+    let ways: Vec<&String> = p.fix.iter().filter(has_more).collect();
     if !ways.is_empty() {
         s.push_str("ways forward:\n");
     }
@@ -98,6 +96,8 @@ fn shows(command: &str) -> Option<&'static str> {
         _ if command.starts_with("docker compose up -d --no-recreate ") => {
             Some("starts it when it does not run")
         }
+        "bigbrotr kinds" => Some("the number of each kind"),
+        _ if command.starts_with("bigbrotr search ") => Some("finds the pubkey"),
         _ if command.starts_with("docker compose ps ") => Some("running? restarting?"),
         _ if command.starts_with("docker compose logs ") => Some("the last error"),
         _ => None,

@@ -140,10 +140,10 @@ pub(crate) fn command(args: &ExportArgs, global: &Global, out: &Out) -> u8 {
 /// The command as it was typed, and its question.
 fn check(args: &ExportArgs, out: &Out) -> Result<(String, Filter), Failure> {
     let typed = caller::typed()?;
-    let filter = args
-        .question
-        .filter(clock::now_ms())
-        .map_err(|e| Failure::read(&e))?;
+    let filter = args.question.filter(clock::now_ms()).map_err(|e| {
+        let given = args.question.given.iter();
+        Failure::read(&e).finds(given.map(|(name, value)| (name.as_str(), value.as_str())))
+    })?;
     if filter.limit.is_some() {
         let reason = "an export has every event of its question; `bigbrotr events` takes a limit";
         let field = ProblemField::new("limit", reason.to_owned());

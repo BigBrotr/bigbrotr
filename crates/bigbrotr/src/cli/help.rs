@@ -342,7 +342,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "search",
         &[
             ("search nos.lol", "a name, an id, an address, a URL"),
-            ("search 'harbour lamp'", "words"),
+            ("search harbour lamp", "words"),
         ],
     ),
     ("overview", &[("overview", "")]),
@@ -499,11 +499,43 @@ pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
 /// The command tree with the help and the usage line of each command.
 pub(crate) fn command() -> Command {
     // The `cli` service names its engines; a binary beside no installation has no schema to name.
-    static VERSION: LazyLock<String> = LazyLock::new(|| {
-        let engine = |name| std::env::var_os(name).is_some();
-        long_version(engine("BIGBROTR_CLICKHOUSE_URL") || engine("BIGBROTR_POSTGRES_URL"))
-    });
+    static VERSION: LazyLock<String> = LazyLock::new(|| long_version(is_installed()));
     of(env!("CARGO_PKG_VERSION")).version(VERSION.as_str())
+}
+
+/// Whether this process runs in an installation, which names its engines.
+fn is_installed() -> bool {
+    let names = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"];
+    names.iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// With what a person begins: in an installation, and where there is none yet.
+const BEGIN: &[(&str, &str)] = &[
+    ("installation", "how it is, and what to do"),
+    ("overview", "what the record has"),
+    ("search WORDS", "an event, a pubkey, a relay, or a text"),
+    ("login-link", "the same pages in your browser"),
+];
+const BEGIN_NEW: &[(&str, &str)] = &[
+    ("init", "make an installation in this folder"),
+    ("init --relays 20 --keep new", "a small one, to try it"),
+];
+
+/// What `bigbrotr` with no word says.
+pub(crate) fn begin() -> String {
+    begin_in(is_installed())
+}
+
+fn begin_in(installed: bool) -> String {
+    let version = bigbrotr_net::VERSION;
+    let mut s = match installed {
+        true => format!("BigBrotr {version} is installed here.\n\nBegin with:\n"),
+        false => {
+            format!("BigBrotr {version}. {ABOUT}\n\nThere is no installation here. Begin with:\n")
+        }
+    };
+    commands(&mut s, if installed { BEGIN } else { BEGIN_NEW });
+    s + "\nAll commands: bigbrotr --help\n"
 }
 
 /// `0.5.0 · schema ch 0014 pg 0009 · x86_64-linux-musl`: the version that relays see, in an installation the schema to
@@ -744,7 +776,12 @@ fn examples(s: &mut String, path: &str) {
         return;
     };
     let _ = writeln!(s, "\nExamples:");
-    let lines: Vec<_> = examples
+    commands(s, examples);
+}
+
+/// Each command with what it is for, beside it where there is room.
+fn commands(s: &mut String, commands: &[(&str, &str)]) {
+    let lines: Vec<_> = commands
         .iter()
         .map(|(command, says)| (format!("bigbrotr {command}"), says))
         .collect();
@@ -856,6 +893,20 @@ pub(crate) mod tests {
         }
         let here = listed(&TREE).map(|c| c.get_name().to_owned());
         assert_eq!(now, here.collect::<BTreeSet<_>>());
+    }
+
+    // Property: the program alone says with what to begin, and each of these commands runs.
+    #[test]
+    fn the_program_alone_says_with_what_to_begin() {
+        for (installed, first) in [(true, "installation"), (false, "init")] {
+            let text = super::begin_in(installed);
+            let begin = text.lines().filter_map(|l| l.strip_prefix("  bigbrotr "));
+            let begin: Vec<&str> = begin.filter_map(|l| l.split("  ").next()).collect();
+            assert_eq!(begin.first(), Some(&first), "{text}");
+            for command in begin {
+                parse(&shell(&format!("bigbrotr {command}"))).unwrap();
+            }
+        }
     }
 
     // Property: each command that runs has one to three examples (`init`, whose flags are its questions, up to five), and

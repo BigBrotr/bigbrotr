@@ -47,6 +47,8 @@ One command form. Every command that a surface prints (a hint of the CLI, a `fix
 
 Each release adds the commands its need asks for: v0.3 keep (install, collect from every relay of the registry, keep the data), v0.4 read, v0.5 observatory, v0.6 surfaces.
 
+`bigbrotr` with no word is no error: it says with which commands a person begins, in an installation and in a folder that has none, and exits 0. `bigbrotr --help` has them all. Test: `the_program_alone_says_with_what_to_begin`.
+
 | Command | What it does | From |
 |---|---|---|
 | **Roles** | | |
@@ -464,7 +466,7 @@ A place of the product ([web.md](web.md)) has one word. Its page, its data behin
 | a parameter, `no_answer_for=7d` | an option: `--no-answer-for 7d` |
 | a section of the page, `#versions` | an option that prints this part alone: `--versions` |
 
-The first page, `/`, is `bigbrotr overview`, as its data is `/v1/overview`. `compare` takes its two to four relays as words: `compare nos.lol relay.example`. `tag t` is one name, and `tag t ferry` one value of it. `search WORDS` prints the one thing that the words name, as the page goes to it, or else what it found; with `--json` its address is in `opens`.
+The first page, `/`, is `bigbrotr overview`, as its data is `/v1/overview`. `compare` takes its two to four relays as words: `compare nos.lol relay.example`. `tag t` is one name, and `tag t ferry` one value of it. Several words after `search` are one question, and need no quotes. `search WORDS` prints the one thing that the words name, as the page goes to it, or else what it found; with `--json` its address is in `opens`.
 
 Where a parameter and a section have one name, the option is the parameter: `pubkeys --rank 1000`.
 
@@ -478,7 +480,7 @@ Each of them takes the options of this table too.
 | `--watch` | the same again every 2 s, until Ctrl-C |
 | `--signed` | where the place has a signed Nostr event: that event alone, as one line of JSON, for a client or for the check of its signature |
 
-The screen says at its end which parts it did not print. A list that goes on says so on stderr with the cursor for `--after`, so a pipe has the rows alone. The text of strangers is safe on a screen, and the JSON has each hidden character as its escape ([security.md#output](security.md#output)).
+The screen says at its end which parts it did not print, and under a list how much of it stands there. With `--csv` and `--json` a list that goes on says so on stderr, with the cursor for `--after`, so a pipe has the rows alone. The text of strangers is safe on a screen, and the JSON has each hidden character as its escape ([security.md#output](security.md#output)).
 
 `events` takes a whole filter of NIP-01 as its argument too, one JSON object in quotes, in place of the options that say the same (`--id`, `--author`, `--kind`, `--tag`, `--since`, `--until`, `--search`); `--relay`, `--order` and `--by` stand beside it: `events '{"kinds":[1],"#t":["ferry"]}' --relay nos.lol`. An option of a list takes its values with commas; `--tag` is given again for a second one. `events --follow` goes on with what comes from now on, in the order in which it came here, until Ctrl-C: a row each, with `--json` a line of JSON each. It starts at an earlier time with `--arrived-since`, and at the `next` of an answer with `--after`. Test: `places::a_command_is_the_address_of_its_place`.
 
@@ -486,7 +488,7 @@ An id of an event is hex, `note1…`, `nevent1…`, `naddr1…`, `kind:pubkey:d`
 
 `relay URL --checks` lists the connections to a relay, each with what it was opened for and what it got. `--type check`, `reading` or `live` lists those of one purpose, `--since` and `--until` those of one time ([api.md#time-values](api.md#time-values)).
 
-**Exit codes**: 0 with the answer, 4 when the record does not have what is named, 2 for a question that the place does not take, 1 when it cannot be answered now. An event whose index of ids is being rebuilt is never "not found": that is 1.
+**Exit codes**: 0 with the answer, 4 when the record does not have what is named, 2 for a question that the place does not take, 1 when it cannot be answered now. A name in the place of a pubkey, and a word in the place of a kind, are refused with the command that finds the right one: `bigbrotr search fiatjaf`, `bigbrotr kinds`. It does not guess a pubkey from a name. An event whose index of ids is being rebuilt is never "not found": that is 1.
 
 `relay` has commands of its own beside the place, which change something: [relay](#relay).
 

@@ -94,6 +94,11 @@ fn parameters(word: &str) -> Vec<(String, String)> {
     all
 }
 
+/// The parameters that the command `word` takes as words.
+fn as_words(word: &str) -> Vec<&'static str> {
+    of(word).flat_map(|known| known.words).copied().collect()
+}
+
 /// The parameters of `word` that a whole filter of NIP-01 stands for.
 fn of_a_filter(word: &str) -> Vec<&'static str> {
     let known = of(word).flat_map(|known| known.of_a_filter);
@@ -204,13 +209,15 @@ fn arguments(mut command: Command, word: &str) -> Command {
             .help(*says);
         command = command.arg(name.required(n < least));
     }
-    let as_words: Vec<&str> = of(word).flat_map(|known| known.words).copied().collect();
+    let as_words = as_words(word);
     let (first, options): (Vec<_>, Vec<_>) = parameters(word)
         .into_iter()
         .partition(|(name, _)| as_words.contains(&name.as_str()));
     for (name, says) in first {
         let argument = Arg::new(format!("given.{name}")).value_name(name.to_uppercase());
-        command = command.arg(argument.help(says));
+        // where one thing is asked, several words are that one
+        let most = if as_words.len() == 1 { usize::MAX } else { 1 };
+        command = command.arg(argument.help(says).num_args(1..=most));
     }
     let of_a_filter = of_a_filter(word);
     let is_by_filter = !of_a_filter.is_empty();
@@ -261,7 +268,11 @@ impl PlaceCmd {
                 .into_iter()
                 .flat_map(|(name, _)| {
                     let values = texts(format!("given.{name}")).into_iter().flatten();
-                    values.map(move |value| (name.clone(), value.clone()))
+                    let mut values: Vec<String> = values.cloned().collect();
+                    if as_words(word) == [name.as_str()] && !values.is_empty() {
+                        values = vec![values.join(" ")];
+                    }
+                    values.into_iter().map(move |value| (name.clone(), value))
                 })
                 .collect(),
             filter: text("filter".to_owned()),
@@ -367,6 +378,13 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
         let why = "these words name no place together".to_owned();
         return Failure::usage("wrong usage".to_owned(), why, fix).print(out);
     };
+    // a page asks for them in a form, and a terminal has none
+    let given = |name: &&str| cmd.parameters.iter().any(|(given, _)| given == name);
+    if cmd.word == "compare" && !["relay", "with"].iter().all(given) {
+        let fix = vec!["bigbrotr compare nos.lol relay.example".to_owned()];
+        let why = "it takes the addresses of two to four relays".to_owned();
+        return Failure::usage("which relays?".to_owned(), why, fix).print(out);
+    }
     let form = match cmd.rows {
         Some(separator) => Form::Rows(separator),
         None if cmd.follow && out.json() => Form::Lines,
@@ -427,7 +445,13 @@ pub(crate) fn command(cmd: &PlaceCmd, global: &Global, out: &Out) -> u8 {
 
 async fn ask(cmd: &PlaceCmd, known: &Known, asked: &Asked, app: &App) -> Result<Said, Failure> {
     let said = known.ask(app, asked).await;
-    said.map_err(|problem| Failure::place(problem.into_doc(), cmd.word))
+    said.map_err(|problem| {
+        let names = known.names.iter().map(|(name, _)| *name);
+        let names = names.zip(asked.names.iter().map(String::as_str));
+        let given = asked.parameters.iter();
+        let given = given.map(|(name, value)| (name.as_str(), value.as_str()));
+        Failure::place(problem.into_doc(), cmd.word).finds(names.chain(given))
+    })
 }
 
 /// Prints the answer, page after page with `--all` and `--follow`, again and again with `--watch`.
@@ -484,7 +508,10 @@ async fn print(
             return Ok(0);
         }
         if !(cmd.all || cmd.follow) {
-            out.line(&format!("more: --all, or --after {next}"));
+            // a screen says itself how many there are
+            if !matches!(asked.form, Form::Screen(_)) {
+                out.line(&format!("more: --all, or --after {next}"));
+            }
             return Ok(0);
         }
         if let Form::Screen(screen) = asked.form {
@@ -514,6 +541,26 @@ mod tests {
         let cmd = typed(words).unwrap_or_else(|e| panic!("{words}: {e}"));
         let (known, section) = cmd.place().unwrap();
         (known.address, section)
+    }
+
+    /// A refused field has the command that finds what it wants, and a secret key is repeated nowhere.
+    #[test]
+    fn a_refused_field_says_what_finds_it() {
+        let secret = format!("nsec1{}", "q".repeat(58));
+        for (name, value, way) in [
+            ("author", "fiatjaf", Some("bigbrotr search fiatjaf")),
+            ("author", "two words", Some("bigbrotr search 'two words'")),
+            ("author", &secret, None),
+            ("kind", "note", Some("bigbrotr kinds")),
+            ("since", "yesterday", None),
+        ] {
+            let given = vec![(name.to_owned(), value.to_owned())];
+            let refused = Question { given }.filter(0).unwrap_err();
+            let failure = Failure::read(&refused).finds([(name, value)].into_iter());
+            let ways = failure.problem.fix.iter().map(String::as_str);
+            let ways: Vec<&str> = ways.filter(|way| way.starts_with("bigbrotr ")).collect();
+            assert_eq!(ways, Vec::from_iter(way), "{name}");
+        }
     }
 
     /// The address of a place, its section and its parameters, each as a person types it.
@@ -566,8 +613,8 @@ mod tests {
             [given("relay", "nos.lol"), given("with", "relay.example")]
         );
         assert_eq!(
-            typed("search ferry").unwrap().parameters,
-            [given("q", "ferry")]
+            typed("search the ferry of 9").unwrap().parameters,
+            [given("q", "the ferry of 9")]
         );
         let cmd = typed("events --tag t=a,b --tag t=c --kind 1").unwrap();
         assert_eq!(

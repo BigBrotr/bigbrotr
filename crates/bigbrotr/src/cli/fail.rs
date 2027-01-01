@@ -4,7 +4,8 @@
 use std::io::IsTerminal;
 use std::path::Path;
 
-use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought, quoted};
+use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
@@ -116,6 +117,24 @@ impl Failure {
         }
     }
 
+    /// With the command that finds what a refused field wants: a pubkey by a name, a kind by its words. `given`: the fields
+    /// as they were typed.
+    pub(crate) fn finds<'a>(mut self, given: impl Iterator<Item = (&'a str, &'a str)>) -> Failure {
+        let refused = &self.problem.errors;
+        let is_refused = |name: &str| refused.iter().any(|error| error.field == name);
+        let pubkeys = given.filter(|(name, _)| ["author", "key"].contains(name));
+        let pubkeys = pubkeys.filter(|(name, _)| is_refused(name));
+        let mut pubkeys = pubkeys.flat_map(|(_, value)| value.split(','));
+        // a secret key is repeated nowhere
+        let name = pubkeys.find(|text| {
+            quoted(text).is_some() && !matches!(decode(text), Ok(Input::Author(_) | Input::Hex(_)))
+        });
+        let pubkey = name.map(|name| format!("bigbrotr search {}", shell_word(name)));
+        let kind = is_refused("kind").then(|| "bigbrotr kinds".to_owned());
+        self.problem.fix.extend(pubkey.into_iter().chain(kind));
+        self
+    }
+
     /// What the place `word` answers instead, in the words of a terminal.
     pub(crate) fn place(mut problem: ProblemDoc, word: &str) -> Failure {
         let exit = match problem.status {
@@ -127,7 +146,7 @@ impl Failure {
         problem
             .fix
             .retain(|fix| !fix.contains("/v1") && !fix.contains("Retry-After"));
-        if exit == 2 {
+        if exit == 2 && problem.errors.is_empty() {
             problem.fix.push(format!("bigbrotr {word} --help"));
         }
         Failure::exit(problem, exit)

@@ -105,7 +105,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
 
 /// Three commands that answer in the first minutes.
 const TRY: [&str; 3] = [
-    "bigbrotr relay list",
+    "bigbrotr relays",
     "bigbrotr sql \"SELECT kind, count() FROM bb.events GROUP BY kind\"",
     "bigbrotr status --watch",
 ];

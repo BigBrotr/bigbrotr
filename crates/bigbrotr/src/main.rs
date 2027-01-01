@@ -72,6 +72,9 @@ use settings::Settings;
 use settings::fit::Fit;
 
 fn main() -> ExitCode {
+    if std::env::args_os().len() < 2 {
+        return ExitCode::from(cli::own_text(&cli::help::begin()));
+    }
     let read = cli::help::matches();
     let cli = match read.and_then(|m| Cli::from_arg_matches(&m)) {
         Ok(cli) => cli,
