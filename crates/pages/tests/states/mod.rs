@@ -5,6 +5,7 @@
 mod kinds;
 mod pubkey;
 mod relay;
+mod statistics;
 mod world;
 
 use std::collections::BTreeMap;
@@ -796,6 +797,11 @@ fn made<A: Serialize>(name: &'static str, answer: &A, page: fn(&A) -> Page) -> M
 pub(crate) fn every_place() -> Vec<Made> {
     let events = all().into_iter();
     let events = events.map(|(name, event)| made(name, &event, bigbrotr_pages::event::page));
-    let others = [relay::states(), pubkey::states(), kinds::states()];
+    let others = [
+        relay::states(),
+        pubkey::states(),
+        kinds::states(),
+        statistics::states(),
+    ];
     events.chain(others.into_iter().flatten()).collect()
 }

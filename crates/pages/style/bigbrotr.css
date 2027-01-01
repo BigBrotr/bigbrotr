@@ -188,7 +188,7 @@ thead [aria-sort] { color: var(--ink); font-weight: 650; }
 .n { text-align: right; white-space: nowrap; }
 .nm { font-weight: 550; }
 tbody .nm { max-width: 18em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } tbody .nm.txt { max-width: 30em; }
-tbody .txt { white-space: normal; max-width: none; }
+tbody .txt { white-space: normal; max-width: none; } @media (min-width: 861px) { tbody .nm.txt { min-width: 150px; } }
 .txt a { color: var(--ink); font-weight: 400; }
 .nm small { color: var(--muted); font: var(--t-sm); margin-left: var(--s2); }
 .main { font-weight: 550; }

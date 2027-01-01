@@ -75,12 +75,11 @@ pub fn page(k: &Kind) -> Page {
         at.first_of("tags", "Tags", "Tag", &k.tags, of_this(Place::Tags)),
         at.counts("delay", "Delay", "To the first relay", &k.delay)
             .note("30 days."),
-        at.first_of(
+        at.counts(
             "pubkeys-by-events",
             "Pubkeys",
             "Pubkeys",
             &k.pubkeys_by_events,
-            of_this(Place::Pubkeys),
         )
         .note("30 days."),
     ];

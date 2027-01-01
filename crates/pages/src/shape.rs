@@ -442,6 +442,14 @@ pub struct ReadFrom {
     pub share_of_events: f64,
 }
 
+impl ReadFrom {
+    pub(crate) fn words(self) -> String {
+        let share = say::share(self.share_of_events);
+        let relays = [self.relays, self.of].map(say::count).join(" of ");
+        format!("From {relays} relays, which have {share} of the events.")
+    }
+}
+
 impl OverTime {
     fn series(&self, course: &Course) -> Series {
         Series {
@@ -456,8 +464,17 @@ impl OverTime {
 
     /// All counts in one table, and under it from which relays they are.
     pub(crate) fn table(&self, first: &str) -> Vec<Part> {
+        self.linked(first, |_| None)
+    }
+
+    /// The same, each name with a link to the place that `to` gives for its key.
+    pub(crate) fn linked(&self, first: &str, to: impl Fn(&str) -> Option<Place>) -> Vec<Part> {
         let row = |course: &Course| {
-            let mut name = vec![text(course.count.name)];
+            let name = text(course.count.name);
+            let mut name = vec![match to(course.count.key) {
+                Some(place) => name.to(place),
+                None => name,
+            }];
             if !course.count.note.is_empty() {
                 name.push(quiet(format!(" {}", course.count.note)));
             }
@@ -470,12 +487,10 @@ impl OverTime {
         };
         let table = Table::over_time(first, self.counts.iter().map(row).collect());
         let mut parts = vec![Part::Table(table)];
-        parts.extend(self.read_from.map(|read| {
-            let share = say::share(read.share_of_events);
-            let relays = [read.relays, read.of].map(say::count).join(" of ");
-            let words = format!("From {relays} relays, which have {share} of the events.");
-            Part::Line(vec![quiet(words)])
-        }));
+        parts.extend(
+            self.read_from
+                .map(|read| Part::Line(vec![quiet(read.words())])),
+        );
         parts
     }
 

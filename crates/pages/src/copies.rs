@@ -161,7 +161,7 @@ fn table(c: &Copies) -> Table {
         Column::new("First seen", Role::Less),
         Column::new("Last seen", Role::Less),
         Column::new("Last checked", Role::Side),
-        Column::new("How", Role::Side),
+        Column::new("How", Role::Text),
         Column::new("Answer", Role::Side),
         Column::new("In the relay list", Role::Less),
     ];

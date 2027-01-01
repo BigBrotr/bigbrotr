@@ -22,6 +22,7 @@ pub mod relay;
 pub mod relays;
 pub mod say;
 pub mod shape;
+pub mod statistics;
 pub mod style;
 pub mod tag;
 pub mod tags;
