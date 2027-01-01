@@ -5,7 +5,6 @@
   "checked_at": 1798750651,
   "checks": null,
   "copies": null,
-  "country": null,
   "days": [
     true,
     true,
@@ -15,7 +14,7 @@
   "excluded_since": null,
   "found": {
     "auth_asked": true,
-    "certificate_until": null,
+    "certificate": null,
     "deletions_asked": null,
     "deletions_done": null,
     "encrypted_direct_messages": null,
@@ -33,7 +32,7 @@
     "vanish_done": null
   },
   "found_in": "a relay list",
-  "hosting_company": null,
+  "host": null,
   "how_we_read": {
     "check_every_ms": 7200000,
     "connections_open": 0,
@@ -52,6 +51,7 @@
   "names": {},
   "nearly_the_same": [],
   "network": "clearnet",
+  "no_document": null,
   "no_longer_found": null,
   "now": {
     "since": null,
@@ -100,6 +100,7 @@
     "payment_required": true,
     "pubkey": null,
     "reactions_kept_days": null,
+    "seen_at": 1798747091,
     "software": "tidepool 0.9",
     "writes": "payment required"
   },

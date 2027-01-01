@@ -167,7 +167,10 @@ fn all_of(relay: &Relay) -> Vec<Fact> {
     let mut all = facts(relay);
     for (name, states, _) in stated(relay) {
         if all.iter().all(|fact| fact.name != name) {
-            all.push(Fact::new(name, of_document(relay.stated.as_ref(), states)));
+            all.push(Fact::new(
+                name,
+                of_document(relay.stated.as_ref(), relay.no_document, states),
+            ));
         }
     }
     all

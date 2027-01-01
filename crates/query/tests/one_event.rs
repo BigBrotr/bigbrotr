@@ -72,6 +72,22 @@ async fn record() -> TempDb {
             content.len()
         )
     };
+    // of three limits one is lower than any event, and one is no number
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
+               SELECT n, n || '.example', 'clearnet' FROM generate_series(1, 3) n; \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+                                    discovered_source, secret_path) OVERRIDING SYSTEM VALUE \
+               SELECT n, 'wss://' || n || '.example', 1, n, 'clearnet', 'active', 'unknown', now(), now(), 'event', false \
+               FROM generate_series(1, 3) n; \
+             INSERT INTO relay_fact (relay_url_id, name, value, since, seen_at) \
+               SELECT n, 'document', jsonb_build_object('doc', jsonb_build_object('limitation', \
+                        jsonb_build_object('max_message_length', most))), now(), now() \
+               FROM (VALUES (1, '64'::jsonb), (2, '1048576'::jsonb), (3, '\"64\"'::jsonb)) v (n, most)",
+        )
+        .await
+        .unwrap();
     let (note, coordinate) = (id(NOTE), format!("30023:{A1}:a'b"));
     let follows = format!(
         "[['p', '{A2}', 'wss://two.example'], ['p', '{A3}'], ['p', '{A2}'], ['p', 'no key']]"
@@ -278,6 +294,7 @@ async fn an_event_has_what_the_record_says_of_it() {
         (Some("però"), Some(4), "0a".repeat(64))
     );
     assert_eq!(e.names[A1], "Marta");
+    assert_eq!(e.relays_with_lower_limit, Some(1));
 
     // the relays
     let seen =
@@ -470,9 +487,8 @@ async fn an_event_has_what_the_record_says_of_it() {
     );
 
     // a part that fails takes no other with it
-    run(&db, "DROP VIEW nip11_facts").await;
     run(&db, "DROP TABLE readings").await;
     let e = get(&q, NOTE, &all).await;
-    assert!(e.relays.is_none() && e.copies.is_none() && e.relays_with_lower_limit.is_none());
+    assert!(e.relays.is_none() && e.copies.is_none());
     assert_eq!(e.replies, Some(2));
 }

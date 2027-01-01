@@ -6,6 +6,8 @@ use bigbrotr_pages::relay::{Change, Stated};
 use bigbrotr_pages::say;
 use serde_json::{Map, Value};
 
+use crate::reader::whole;
+
 const REACTION: u16 = 7;
 const DAY: u64 = 86_400;
 /// The characters of a text that are shown, and of a description.
@@ -14,8 +16,32 @@ const LONG: usize = 2_000;
 /// Some relays compute them again at each request.
 const VOLATILE: [&str; 2] = ["created_at_lower_limit", "created_at_upper_limit"];
 
-pub(crate) fn object(document: &str) -> Option<Map<String, Value>> {
-    serde_json::from_str(document).ok()
+/// A document as the history has it.
+pub(crate) enum Kept {
+    Whole(Map<String, Value>),
+    /// It had so many bytes, and the history keeps no such long one.
+    TooLong(u64),
+}
+
+impl Kept {
+    /// Of the value of a fact; what was no document states nothing.
+    pub(crate) fn of(value: &str) -> Option<Kept> {
+        let value: Value = serde_json::from_str(value).ok()?;
+        Some(match value.get("too_long").and_then(Value::as_u64) {
+            Some(bytes) => Kept::TooLong(bytes),
+            None => {
+                let doc = value.get("doc").and_then(Value::as_object);
+                Kept::Whole(doc.cloned().unwrap_or_default())
+            }
+        })
+    }
+
+    fn in_short(&self) -> String {
+        match self {
+            Kept::Whole(document) => say::many(whole(fields(document).len()), "field", "fields"),
+            Kept::TooLong(bytes) => format!("{}, too long to keep", say::size(*bytes)),
+        }
+    }
 }
 
 fn words(value: Option<&Value>, most: usize) -> Option<String> {
@@ -23,14 +49,13 @@ fn words(value: Option<&Value>, most: usize) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(most).collect())
 }
 
-/// What `document` states: the body, or the fields that the product keeps of one.
+/// What `document` states.
 pub(crate) fn stated(document: &Map<String, Value>) -> Stated {
     let text = |name: &str| words(document.get(name), TEXT);
     let limit = |name: &str| document.get("limitation")?.get(name);
     let is = |name: &str| limit(name)?.as_bool();
     let number = |name: &str| limit(name)?.as_u64();
-    let nips = ["supported_nips", "declared_nips"];
-    let nips = nips.iter().find_map(|name| document.get(*name)?.as_array());
+    let nips = document.get("supported_nips").and_then(Value::as_array);
     let mut nips: Vec<u16> = nips
         .into_iter()
         .flatten()
@@ -63,6 +88,7 @@ pub(crate) fn stated(document: &Map<String, Value>) -> Stated {
         reactions_kept_days: document.get("retention").and_then(reactions_kept),
         nips,
         software,
+        seen_at: 0,
     }
 }
 
@@ -135,10 +161,19 @@ fn reactions_kept(retention: &Value) -> Option<u64> {
 }
 
 /// What changed from each document to the next one; the newest first, as `documents`, each with its first second.
-pub(crate) fn changes(documents: &[(u64, Map<String, Value>)]) -> Vec<Change> {
+pub(crate) fn changes(documents: &[(u64, Kept)]) -> Vec<Change> {
     let mut all = Vec::new();
     for pair in documents.windows(2) {
         let [(at, after), (_, before)] = pair else {
+            continue;
+        };
+        let (Kept::Whole(after), Kept::Whole(before)) = (after, before) else {
+            all.push(Change {
+                at: *at,
+                field: "document".to_owned(),
+                before: before.in_short(),
+                after: after.in_short(),
+            });
             continue;
         };
         let (after, before) = (fields(after), fields(before));

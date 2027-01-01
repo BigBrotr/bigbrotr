@@ -32,13 +32,15 @@ pub struct Relay {
     /// Addresses that differ by one or two letters.
     pub nearly_the_same: Vec<String>,
     pub names: Names,
-    /// Its document (NIP-11); `null` when it gives none.
+    /// Its document (NIP-11); `null` when none was read.
     pub stated: Option<Stated>,
+    /// Why none was read.
+    pub no_document: Option<NoDocument>,
     pub found: Found,
     /// Other addresses that give the same events, and since when that is known.
     pub other_addresses: Vec<OtherAddress>,
-    pub hosting_company: Option<String>,
-    pub country: Option<String>,
+    /// Whose network its address is in, and where; `null` when that is not known.
+    pub host: Option<Host>,
     /// `clearnet`, `tor`
     pub network: &'static str,
     /// For each of the last 90 days whether it answered; `null` for a day without a check.
@@ -73,6 +75,27 @@ pub struct OtherAddress {
     pub since: u64,
 }
 
+/// Each relay that answers is asked for its document once a day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoDocument {
+    NotReadYet,
+    /// It refuses us, and not the document alone.
+    Refused,
+    /// It was asked, and gave none.
+    NoneCame,
+}
+
+impl NoDocument {
+    fn words(self) -> &'static str {
+        match self {
+            NoDocument::NotReadYet => "not read yet",
+            NoDocument::Refused => "refused",
+            NoDocument::NoneCame => "asked, none came",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub struct Stated {
     pub name: Option<String>,
@@ -92,6 +115,8 @@ pub struct Stated {
     pub reactions_kept_days: Option<u64>,
     pub nips: Vec<u16>,
     pub software: Option<String>,
+    /// When its document was last read.
+    pub seen_at: u64,
 }
 
 /// What its answers showed. `null` where nothing was found out.
@@ -121,7 +146,28 @@ pub struct Found {
     /// Searches (NIP-50), and how many of them found something.
     pub searches: Option<u64>,
     pub searches_with_events: Option<u64>,
-    pub certificate_until: Option<u64>,
+    pub certificate: Option<Certificate>,
+}
+
+/// Who runs the machine of a relay, by its address.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Host {
+    pub company: Option<String>,
+    pub as_number: Option<u64>,
+    /// `FI`
+    pub country: Option<String>,
+    /// A network that stands before the relay, so nothing is known of the relay's own.
+    pub behind: Option<String>,
+    pub seen_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Certificate {
+    /// `ok`, `expired`, `not_yet_valid`, `other_host`, `self_signed`, `incomplete_chain`, `unknown_issuer`, `revoked`, `bad`
+    pub verify: String,
+    pub until: Option<u64>,
+    pub issuer: Option<String>,
+    pub seen_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -320,11 +366,11 @@ pub fn page(r: &Relay) -> Page {
     answers.extend(r.checks.as_ref().map(|list| checks(r, list)));
     answers.extend(r.versions.as_ref().map(|list| {
         let section = versions(r, list);
-        match (list.total, &r.stated) {
-            (Some(0), None) => section.none("Its document was not read yet."),
-            (Some(0), Some(_)) => {
+        match (list.total, &r.stated, r.no_document) {
+            (Some(0), Some(_), _) => {
                 section.none("It did not change since the first time that we read it.")
             }
+            (Some(0), None, Some(why)) => section.none(&format!("Its document: {}.", why.words())),
             _ => section,
         }
     }));
@@ -468,6 +514,8 @@ pub(crate) fn facts(r: &Relay) -> Vec<Fact> {
         let fees = stated.and_then(|s| s.fees.clone()).map(quiet);
         Fact::new("Writes", writes).more(fees.into_iter().collect::<Line>())
     }));
+    let none = r.no_document.map(|why| quiet(why.words()));
+    facts.extend(none.map(|why| Fact::new("Document", why)));
     if let Some(e) = &r.events {
         let seconds = |s: f64| say::amount(s, crate::say::Unit::Seconds);
         facts.push(Fact::of("Delay", e.delay_s, |delay| {
@@ -504,14 +552,76 @@ pub(crate) fn facts(r: &Relay) -> Vec<Fact> {
         let since = format!("gives the same events, found {}", day(other.since, r));
         Fact::new("Other address", code(other.url.clone())).more(quiet(since))
     }));
-    let group = |name, value: &Option<String>| value.clone().map(|value| Fact::new(name, value));
-    facts.extend(group("Hosting company", &r.hosting_company));
-    facts.extend(group("Country", &r.country));
+    facts.extend(
+        r.host
+            .as_ref()
+            .map(|host| of_host(host, r))
+            .into_iter()
+            .flatten(),
+    );
     facts.push(Fact::new("Network", r.network));
     let found = r.found_in.map(|from| quiet(format!("from {from}")));
     let known = say::date(r.known_since).map_or(String::new(), say::day);
     facts.push(Fact::new("Known since", known).more(found.into_iter().collect::<Line>()));
     facts
+}
+
+/// What stays for days is asked once a day: behind an older answer stands its day.
+fn last_seen(seen_at: u64, now: u64) -> Option<String> {
+    (now.saturating_sub(seen_at) > 2 * 86_400)
+        .then(|| format!("as of {}", say::short_day(seen_at, now)))
+}
+
+fn of_host(host: &Host, r: &Relay) -> Vec<Fact> {
+    let seen = || last_seen(host.seen_at, r.as_of);
+    let fact = |name, value: String, more: [Option<String>; 2]| {
+        let more: Vec<String> = more.into_iter().flatten().collect();
+        let more: Line = match more.is_empty() {
+            true => vec![],
+            false => quiet(more.join(", ")).into(),
+        };
+        Fact::new(name, value).more(more)
+    };
+    let company = match &host.behind {
+        Some(network) => {
+            let behind = format!("behind {}", say::capital(network));
+            Some(fact(
+                "Hosting company",
+                "not known".to_owned(),
+                [Some(behind), seen()],
+            ))
+        }
+        None => host.company.clone().map(|company| {
+            let number = host.as_number.map(|number| format!("AS{number}"));
+            fact("Hosting company", company, [number, seen()])
+        }),
+    };
+    let country = host.country.clone();
+    let country = country.map(|country| fact("Country", country, [seen(), None]));
+    [company, country].into_iter().flatten().collect()
+}
+
+/// `valid to 2 Mar, by Larkfield CA`, `expired since 4 Jan`
+fn certificate(one: &Certificate, now: u64) -> String {
+    let at = |words: &str| {
+        one.until
+            .map(|until| format!("{words} {}", say::short_day(until, now)))
+    };
+    let state = match one.verify.as_str() {
+        "ok" => at("valid to").unwrap_or_else(|| "valid".to_owned()),
+        "expired" => at("expired since").unwrap_or_else(|| "expired".to_owned()),
+        "not_yet_valid" => "not valid yet".to_owned(),
+        "other_host" => "of another host".to_owned(),
+        "self_signed" => "signed by itself".to_owned(),
+        "incomplete_chain" => "a certificate of its chain is missing".to_owned(),
+        "unknown_issuer" => "of an issuer that is not known".to_owned(),
+        "revoked" => "revoked".to_owned(),
+        _ => "not readable".to_owned(),
+    };
+    let issuer = one.issuer.as_ref().map(|issuer| format!("by {issuer}"));
+    let seen = last_seen(one.seen_at, now);
+    let all = [Some(state), issuer, seen].into_iter().flatten();
+    all.collect::<Vec<_>>().join(", ")
 }
 
 /// On which of its last days it answered: words when all are alike, else one sign for each.
@@ -531,12 +641,15 @@ pub(crate) fn days(days: &[Option<bool>]) -> Cell {
     Cell::Signs(days.iter().map(sign).collect())
 }
 
-/// The three answers to a field of the document of a relay: its value, "not stated" where a document was read, and "No data"
-/// where none was ever read. Every page and every terminal takes it from here; the JSON has `null` for `stated` as a whole
-/// when none was read.
-pub(crate) fn of_document<S>(stated: Option<&S>, value: Option<String>) -> Bit {
+/// The answers to a field of the document of a relay: its value, "not stated" where a document was read, and else why none
+/// was. Every page and every terminal takes it from here; the JSON has `null` for `stated` as a whole when none was read.
+pub(crate) fn of_document<S>(
+    stated: Option<&S>,
+    none: Option<NoDocument>,
+    value: Option<String>,
+) -> Bit {
     match (stated, value) {
-        (None, _) => no_data(),
+        (None, _) => none.map_or_else(no_data, |why| quiet(why.words())),
         (Some(_), Some(value)) => text(value),
         (Some(_), None) => quiet("not stated"),
     }
@@ -650,8 +763,7 @@ pub(crate) fn stated(r: &Relay) -> Vec<Statement> {
         (
             "Certificate",
             None,
-            f.certificate_until
-                .map(|at| format!("valid to {}", day(at, r))),
+            f.certificate.as_ref().map(|one| certificate(one, r.as_of)),
         ),
     ]
 }
@@ -663,21 +775,35 @@ fn stated_and_found(r: &Relay) -> Option<Section> {
     if rows.is_empty() {
         return None;
     }
+    // without a document there is one column less, and no field of it that says nothing
+    let has_document = r.stated.is_some();
     let row = |(what, stated, found): Statement| -> Vec<Cell> {
-        vec![
-            what.into(),
-            of_document(r.stated.as_ref(), stated).into(),
-            found.unwrap_or_default().into(),
-        ]
+        let states = of_document(r.stated.as_ref(), r.no_document, stated);
+        let states = has_document.then(|| Cell::from(states));
+        let found = Cell::from(found.unwrap_or_default());
+        [what.into()]
+            .into_iter()
+            .chain(states)
+            .chain([found])
+            .collect()
     };
-    let columns = vec![
-        Column::new("What", Role::Name),
-        Column::new("States", Role::Side),
-        Column::new("Found", Role::Side),
-    ];
+    let states = has_document.then(|| Column::new("States", Role::Side));
+    let columns = [Column::new("What", Role::Name)]
+        .into_iter()
+        .chain(states)
+        .chain([Column::new("Found", Role::Side)])
+        .collect();
     let table = Table::new(columns, rows.into_iter().map(row).collect());
     let parts = vec![Part::Table(table)];
-    Some(Section::new("stated-and-found", "Stated and found", parts))
+    let section = Section::new("stated-and-found", "Stated and found", parts);
+    let seen = r
+        .stated
+        .as_ref()
+        .and_then(|stated| last_seen(stated.seen_at, r.as_of));
+    Some(match seen {
+        Some(seen) => section.note(format!("Its document {seen}.")),
+        None => section,
+    })
 }
 
 fn steps(steps: Steps) -> Vec<Line> {
@@ -871,14 +997,40 @@ fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
 mod tests {
     use super::*;
 
-    // Property: a field of the document has three answers, and "not stated" is said only of a document that was read.
+    // Property: "not stated" is said only of a document that was read, and else why none was.
     // Source of truth: the words of the product, "no data is said, never guessed".
     #[test]
     fn nothing_is_said_of_a_document_that_was_never_read() {
         let (read, value) = (Stated::default(), || Some("open".to_owned()));
-        let words = |stated: Option<&Stated>, value| of_document(stated, value).text;
-        assert_eq!(words(Some(&read), value()), "open");
-        assert_eq!(words(Some(&read), None), "not stated");
-        assert_eq!(words(None, None), "No data");
+        let words = |stated: Option<&Stated>, none, value| of_document(stated, none, value).text;
+        assert_eq!(words(Some(&read), None, value()), "open");
+        assert_eq!(words(Some(&read), None, None), "not stated");
+        let none = |why| words(None, Some(why), None);
+        assert_eq!(none(NoDocument::NotReadYet), "not read yet");
+        assert_eq!(none(NoDocument::Refused), "refused");
+        assert_eq!(none(NoDocument::NoneCame), "asked, none came");
+        assert_eq!(words(None, None, None), "No data");
+    }
+
+    // Source of truth: each word of `core::relay_fact` for a certificate that is not good, and "an old one with its day".
+    #[test]
+    fn a_certificate_says_what_it_is_and_an_old_answer_its_day() {
+        const DAY: u64 = 86_400;
+        // 1 Jan 2027
+        let (until, now) = (1_798_761_600, 1_798_761_600 + 100 * DAY);
+        let of = |verify: &str, seen_at| {
+            let one = Certificate {
+                verify: verify.to_owned(),
+                until: Some(until),
+                issuer: Some("R3".to_owned()),
+                seen_at,
+            };
+            certificate(&one, now)
+        };
+        assert_eq!(of("expired", now - DAY), "expired since 1 Jan, by R3");
+        assert_eq!(
+            of("ok", until - DAY),
+            "valid to 1 Jan, by R3, as of 31 Dec 2026"
+        );
     }
 }

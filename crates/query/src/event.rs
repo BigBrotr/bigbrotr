@@ -21,6 +21,7 @@ use bigbrotr_pages::event::{
     Written,
 };
 use bigbrotr_pages::list::List;
+use bigbrotr_store::lookup;
 
 use self::copies::{Change, Copy};
 use self::rows::{Held, Requested, Versions};
@@ -310,7 +311,8 @@ impl Query {
         if e.event.kind == FOLLOWS {
             e.follows = Some(self.follows(&e.event, asked, db, now).await);
         }
-        e.relays_with_lower_limit = db.part(|db| db.lower_limits(e.size)).await;
+        let lower = Box::pin(lookup::with_lower_limit(&self.store, e.size));
+        e.relays_with_lower_limit = db.part(|db| db.registry(lower)).await;
         let keys = named(&e);
         let names = db.part(|db| db.names(&keys)).await;
         e.names = names.unwrap_or_default();

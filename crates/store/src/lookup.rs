@@ -10,6 +10,7 @@ mod collection;
 pub(crate) mod cursor;
 mod door;
 mod evidence;
+mod facts;
 mod heard;
 mod nip11;
 mod others;
@@ -44,6 +45,7 @@ pub use collection::{Collections, Part};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use evidence::{LimitedCount, limited_rounds};
+pub use facts::{Fact, Facts, facts, with_lower_limit};
 pub use heard::{LiveReading, heard};
 pub use pages::{CheckFilter, ReadingFilter};
 pub use registry::{

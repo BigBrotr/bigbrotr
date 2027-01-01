@@ -9,10 +9,11 @@ use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::groups::Groups;
 use bigbrotr_pages::shape::{Count, Counts, RELAYS, Thing, Value};
 use bigbrotr_pages::things::{Names, RelayState};
+use bigbrotr_store::lookup;
 
 use crate::changes::online;
 use crate::reader::{Pages, Reader, whole};
-use crate::relay::{standing::seconds, standing::standing, stated};
+use crate::relay::{facts, standing::seconds, standing::standing};
 use crate::{Budget, Query, ReadError};
 
 /// So many groups of each sort stand beside the others.
@@ -25,6 +26,7 @@ type Group = (String, u64, Option<u64>);
 struct One {
     now: RelayState,
     company: String,
+    as_number: String,
     country: String,
     software: String,
     operator: String,
@@ -69,19 +71,24 @@ impl Query {
         };
         let counted = night.relays(db).await?;
         let all = self.registry(db, now_ms).await?;
-        let latest = db.latest(None).await?;
+        let facts = db.registry(lookup::facts(&self.store, None)).await?;
         let all = all.iter().filter(|relay| relay.state != Life::Alias);
         let all = all.filter(|relay| counted.contains_key(&relay.id));
         let all: Vec<One> = all
             .map(|relay| {
-                let latest = latest.get(&relay.id);
-                let document = latest.and_then(|last| stated::object(&last.document));
-                let stated = document.as_ref().map(stated::stated).unwrap_or_default();
+                let facts = facts.get(&relay.id);
+                let stated = facts::document(facts, |text| self.shown(text)).unwrap_or_default();
+                let host = facts::host(facts);
+                let as_number = host.as_ref().and_then(|host| host.as_number);
                 let software = stated.software.unwrap_or_default();
                 One {
                     now: standing(relay, now_ms).state,
-                    company: latest.map_or(String::new(), |last| last.company.clone()),
-                    country: latest.map_or(String::new(), |last| last.country.clone()),
+                    as_number: as_number.map_or(String::new(), |number| format!("AS{number}")),
+                    country: host
+                        .as_ref()
+                        .and_then(|host| host.country.clone())
+                        .unwrap_or_default(),
+                    company: host.and_then(|host| host.company).unwrap_or_default(),
                     // each version is the same software
                     software: software.split(' ').next().unwrap_or_default().to_owned(),
                     operator: stated.pubkey.unwrap_or_default(),
@@ -107,6 +114,7 @@ impl Query {
         answer.with_software = known(|one| &one.software);
         answer.with_operator = known(|one| &one.operator);
         answer.companies = of("companies", Thing::Name, |one| &one.company);
+        answer.as_numbers = of("as_numbers", Thing::Name, |one| &one.as_number);
         answer.countries = of("countries", Thing::Name, |one| &one.country);
         answer.software = of("software", Thing::Name, |one| &one.software);
         answer.operators = of("operators", Thing::Pubkey, |one| &one.operator);
@@ -182,6 +190,7 @@ mod tests {
         let one = |software: &str, now, nips: &[u16]| One {
             now,
             company: String::new(),
+            as_number: String::new(),
             country: String::new(),
             software: software.to_owned(),
             operator: String::new(),

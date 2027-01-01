@@ -8,7 +8,7 @@ use crate::list::List;
 use crate::page::{
     AsOf, Cell, Column, Message, Page, Part, Role, Section, Table, no_data, pairs, text,
 };
-use crate::relay::{days, of_document};
+use crate::relay::{NoDocument, days, of_document};
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts};
 use crate::things::{self, Names, Standing, standing};
@@ -42,8 +42,10 @@ pub struct Row {
     pub on_no_other_relay: Option<f64>,
     /// Half of its events came within so many seconds.
     pub delay_s: Option<f64>,
-    /// What its document (NIP-11) states; `null` when none was ever read.
+    /// What its document (NIP-11) states; `null` when none was read.
     pub stated: Option<Terms>,
+    /// Why none was read.
+    pub no_document: Option<NoDocument>,
     pub country: Option<String>,
     /// The events that it gave and that are not valid.
     pub not_valid: Option<u64>,
@@ -253,7 +255,7 @@ fn table(r: &Relays) -> Table {
         let number = |n: Option<u64>| n.map_or(String::new(), say::count);
         let stated = |field: fn(&Terms) -> Option<String>| {
             let terms = one.stated.as_ref();
-            Cell::from(of_document(terms, terms.and_then(field)))
+            Cell::from(of_document(terms, one.no_document, terms.and_then(field)))
         };
         vec![
             things::relay(&one.relay).into(),

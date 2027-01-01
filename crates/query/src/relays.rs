@@ -18,7 +18,7 @@ use crate::counted::Delays;
 use crate::error::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::{found_in, seconds, standing, words};
-use crate::relay::{DAYS, answered, day_of, last_days, stated};
+use crate::relay::{DAYS, answered, day_of, facts, last_days};
 use crate::{Budget, Query, ReadError, RowCount};
 
 const DAY: u64 = 86_400;
@@ -78,7 +78,7 @@ impl Query {
         let first = today.saturating_sub(DAYS - 1);
         let all = self.registry(db, now_ms).await?;
         // without these the filters by software, country and company would be false, so there is no answer
-        let latest = db.latest(None).await?;
+        let facts = db.registry(lookup::facts(&self.store, None)).await?;
         let days = db.part(|db| db.days(None, first)).await;
         // an empty list of days is "no data"
         let days = days.unwrap_or_default();
@@ -93,16 +93,17 @@ impl Query {
         };
         let one = |relay: &Registered| {
             let was_first = firsts.as_ref().and_then(|all| all.get(&relay.id));
-            let latest = latest.get(&relay.id);
+            let facts = facts.get(&relay.id);
             let counted = counted.and_then(|all| all.get(&relay.id));
-            let document = latest.and_then(|last| stated::object(&last.document));
-            let stated = document.as_ref().map(stated::stated);
+            let stated = facts::document(facts, |text| self.shown(text));
+            let host = facts::host(facts);
+            let now = standing(relay, now_ms);
+            let no_document = facts::no_document(facts, now.state);
             let nips = stated.as_ref().map(|stated| stated.nips.clone());
-            let country = latest.map(|last| last.country.clone());
             One {
                 row: Row {
                     relay: self.shown(&relay.url),
-                    now: standing(relay, now_ms),
+                    now,
                     days: last_days(days.get(&relay.id), first),
                     stated: stated.map(|stated| Terms {
                         writes: stated.writes,
@@ -110,7 +111,8 @@ impl Query {
                         max_limit: stated.max_limit,
                         software: stated.software,
                     }),
-                    country: country.filter(|country| !country.is_empty()),
+                    no_document,
+                    country: host.as_ref().and_then(|host| host.country.clone()),
                     events: counted.map(|of| of.events),
                     on_no_other_relay: counted
                         .map(|of| num::float(of.on_no_other) / num::float(of.events)),
@@ -119,7 +121,7 @@ impl Query {
                     not_valid: None,
                 },
                 nips: nips.unwrap_or_default(),
-                company: latest.map_or(String::new(), |last| last.company.clone()),
+                company: host.and_then(|host| host.company).unwrap_or_default(),
                 network: relay.network.as_str(),
                 known_since: seconds(relay.discovered_ms),
                 found_in: found_in(&relay.discovered_source),

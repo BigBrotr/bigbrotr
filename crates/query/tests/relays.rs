@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use bigbrotr_core::doc::RelayState as Life;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::relay::NoDocument;
 use bigbrotr_pages::relays::Relays;
 use bigbrotr_pages::shape::Counts;
 use bigbrotr_pages::things::RelayState;
@@ -21,8 +22,6 @@ use common::{ANSWER, anonymous, database, now, query, run};
 const DAY: u64 = 86_400;
 const DOCUMENT: &str = r#"{"name":"One","software":"https://x.example/strfry.git","version":"2","supported_nips":[1,11],"limitation":{"max_limit":500,"auth_required":false}}"#;
 const BEFORE: &str = r#"{"name":"One","software":"https://x.example/strfry.git","version":"1"}"#;
-/// What the census keeps of `DOCUMENT`.
-const FACTS: &str = r#"{"software":"https://x.example/strfry.git","version":"2","declared_nips":[1,11],"limitation":{"max_limit":500,"auth_required":false}}"#;
 
 fn url(url: &str) -> RelayUrl {
     canonical(url).unwrap()
@@ -94,91 +93,50 @@ async fn record() -> TempDb {
         &format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
     )
     .await;
-    checks(&db).await;
+    facts(&db).await;
     connections(&db).await;
     readings(&db).await;
     db
 }
 
-async fn checks(db: &TempDb) {
-    for (body, facts) in [(DOCUMENT, FACTS), (BEFORE, "")] {
-        let sql = format!(
-            "INSERT INTO docs (sha256, body, first_at, facts) VALUES (SHA256('{body}'), '{body}', now64(3), '{facts}')"
-        );
-        run(db, &sql).await;
-    }
-    // the newest check of 1 and two before; of its rows one is a skip, and one is of collect
-    let check = |relay: u32,
-                 kind: &str,
-                 round: u32,
-                 seconds: u64,
-                 status: &str,
-                 reason: &str,
-                 ms: &str,
-                 by: u8| {
-        format!(
-            "('{kind}', {relay}, {relay}, {}, {round}, 1, {by}, '{status}', '{reason}', {ms}, 4, 30, 40, 26, toIPv6('::ffff:192.0.2.1'), NULL, NULL, 0)",
-            ago(seconds)
-        )
-    };
-    let document = |relay: u32| {
-        format!(
-            "('nip11', {relay}, {relay}, {}, 9, 1, 1, 'ok', '', 5, NULL, NULL, NULL, NULL, NULL, SHA256('{DOCUMENT}'), NULL, 0)",
-            ago(60)
-        )
-    };
-    let certificate = format!(
-        "('ssl', 1, 0, {}, 9, 1, 1, 'ok', '', 5, NULL, NULL, NULL, NULL, NULL, NULL, unhex(repeat('0c', 32)), 443)",
-        ago(60)
-    );
+/// What stays for days at 1, and the three documents that it had: the one before is too long for the history.
+async fn facts(db: &TempDb) {
+    let document = |body: &str| format!(r#"{{"doc":{body},"unread":{{}},"bytes":{}}}"#, body.len());
     let rows = [
-        check(1, "open", 9, 60, "ok", "", "100", 1),
-        check(1, "read", 9, 59, "ok", "", "50", 1),
-        check(1, "open", 8, 7_260, "ok", "", "300", 1),
-        check(1, "read", 8, 7_259, "fail", "timeout", "NULL", 1),
-        check(1, "open", 7, 14_460, "fail", "http", "NULL", 1),
-        check(1, "open", 6, 20_000, "skip", "disabled", "NULL", 1),
-        check(1, "open", 0, 30, "ok", "", "1", 128),
-        document(1),
-        certificate,
-        check(3, "open", 9, 60, "fail", "no-name", "NULL", 1),
+        ("document", document(DOCUMENT)),
+        (
+            "certificate",
+            r#"{"verify":"ok","issuer":"R3","not_after_ms":2000000000000}"#.to_owned(),
+        ),
+        (
+            "network",
+            r#"{"asn":64501,"company":"Larkfield","prefix":"192.0.2.0/24","cdn":null}"#.to_owned(),
+        ),
+        (
+            "country",
+            r#"{"country":"FI","lat":60.2,"lon":24.9}"#.to_owned(),
+        ),
+    ];
+    for (name, value) in rows {
+        let sql = format!(
+            "INSERT INTO relay_fact (relay_url_id, name, value, since, seen_at) \
+             VALUES (1, '{name}', '{value}', now() - interval '10 days', now() - interval '1 hour')"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+    }
+    // 3 was asked before it went, and gave no document
+    let server = "INSERT INTO relay_fact (relay_url_id, name, value, since, seen_at) \
+                  VALUES (3, 'server', '{\"server\":\"nginx\"}', now() - interval '10 days', now() - interval '4 days')";
+    db.postgres().batch_execute(server).await.unwrap();
+    let had = |days: u64, value: &str| format!("(1, 'document', {}, '{value}')", ago(days * DAY));
+    let had = [
+        had(10, &document(DOCUMENT)),
+        had(20, &document(BEFORE)),
+        had(30, r#"{"too_long":300000}"#),
     ];
     let sql = format!(
-        "INSERT INTO checks (type, host, relay_url_id, at, round, monitor, written_by, status, reason, ms, dns_ms, tcp_ms, tls_ms, \
-                             upgrade_ms, ip, doc, cert, port) VALUES {}",
-        rows.join(", ")
-    );
-    run(db, &sql).await;
-    run(
-        db,
-        "INSERT INTO certs (fingerprint, not_after) VALUES (unhex(repeat('0c', 32)), toDateTime(2000000000))",
-    )
-    .await;
-    run(
-        db,
-        "INSERT INTO ip_info (ip, edition, as_org, country, cdn) VALUES \
-         (toIPv6('::ffff:192.0.2.1'), '2026-10', 'Before', 'FR', ''), (toIPv6('::ffff:192.0.2.1'), '2026-11', 'Larkfield', 'FI', '')",
-    )
-    .await;
-    // ended days: answered, no answer, one that says nothing, and the document of each
-    let today = now() / DAY;
-    let day = |ago: u64, answered: u8, failed: u8, unknown: u8, body: &str, norm: u8| {
-        format!(
-            "(1, toDate({}), {}, {answered}, {failed}, {unknown}, SHA256('{body}'), toFixedString('{norm}', 32))",
-            today - ago,
-            answered + failed + unknown
-        )
-    };
-    let days = [
-        day(20, 12, 0, 0, BEFORE, 1),
-        day(11, 0, 12, 0, BEFORE, 1),
-        day(10, 0, 0, 12, DOCUMENT, 2),
-        day(9, 1, 11, 0, DOCUMENT, 2),
-        day(200, 0, 12, 0, BEFORE, 1),
-    ];
-    let sql = format!(
-        "INSERT INTO relay_health_day (relay_url_id, day, rounds, answered, failed, unknown, doc, doc_norm) VALUES {}",
-        days.join(", ")
+        "INSERT INTO relay_facts (relay_url_id, name, at, value) VALUES {}",
+        had.join(", ")
     );
     run(db, &sql).await;
 }
@@ -339,8 +297,12 @@ async fn a_relay_has_what_its_rows_say() {
         .collect();
     assert_eq!(others, ["wss://tidewater.example/inbox"]);
     assert!(r.nearly_the_same.is_empty() && r.words.is_none());
-    assert_eq!(r.hosting_company.as_deref(), Some("Larkfield"));
-    assert_eq!(r.country.as_deref(), Some("FI"));
+    let host = r.host.as_ref().unwrap();
+    assert_eq!(
+        (host.company.as_deref(), host.as_number),
+        (Some("Larkfield"), Some(64_501))
+    );
+    assert_eq!(host.country.as_deref(), Some("FI"));
     assert_eq!(r.opened_in_ms, Some(100), "the lower of two in the middle");
     let stated = r.stated.as_ref().unwrap();
     assert_eq!(
@@ -374,7 +336,18 @@ async fn a_relay_has_what_its_rows_say() {
         .collect();
     assert_eq!(
         fields,
-        ["auth_required", "max_limit", "supported_nips", "version"]
+        [
+            "auth_required",
+            "max_limit",
+            "supported_nips",
+            "version",
+            "document"
+        ]
+    );
+    let long = versions.rows.last().unwrap();
+    assert_eq!(
+        (long.before.as_str(), long.after.as_str()),
+        ("293 KB, too long to keep", "3 fields")
     );
 
     let found = &r.found;
@@ -384,7 +357,11 @@ async fn a_relay_has_what_its_rows_say() {
         "3 of each of its four readings"
     );
     assert_eq!(found.not_valid.as_ref().unwrap().whole, Some(8));
-    assert_eq!(found.certificate_until, Some(2_000_000_000));
+    let certificate = found.certificate.as_ref().unwrap();
+    assert_eq!(
+        (certificate.verify.as_str(), certificate.until),
+        ("ok", Some(2_000_000_000))
+    );
     let back = r.read_back.as_ref().unwrap();
     assert!(back.is_first_event && back.live_since.is_some() && back.refused_at.is_none());
     // the same rows after a stop of collect: nobody hears the relay, and no time up to now counts as read
@@ -455,6 +432,7 @@ async fn a_relay_has_what_its_rows_say() {
     assert!((3 * DAY..3 * DAY + 3_600).contains(&silent), "{silent}");
     assert_eq!(down.words.as_deref(), Some("host name not found"));
     assert_eq!(down.nearly_the_same, ["wss://tidewater.example"]);
+    assert_eq!(down.no_document, Some(NoDocument::NoneCame));
     assert!(down.stated.is_none() && down.read_back.unwrap().refused_at.is_some());
 
     let excluded = one("wss://four.example", &usual).await.unwrap();
@@ -487,7 +465,11 @@ async fn all_relays_are_lines_in_an_order() {
         .find(|row| row.relay == "wss://tidewater.example");
     // no document of this one was ever read, which is not the same as one that states nothing
     let down = |row: &&bigbrotr_pages::relays::Row| row.relay == "wss://tidewatr.example";
-    assert!(list.relays.rows.iter().find(down).unwrap().stated.is_none());
+    let down = list.relays.rows.iter().find(down).unwrap();
+    assert_eq!(
+        (down.stated.is_none(), down.no_document),
+        (true, Some(NoDocument::NoneCame))
+    );
     let row = row.unwrap();
     let stated = row.stated.as_ref().unwrap();
     assert_eq!(stated.software.as_deref(), Some("strfry 2"));

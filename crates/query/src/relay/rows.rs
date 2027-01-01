@@ -17,21 +17,8 @@ use crate::reader::Reader;
 const DOCUMENTS: usize = 100;
 /// The readings that did not get to their end, the newest: what a month that is not whole says.
 const CUT_SHORT: usize = 500;
-/// The rows of the census; those of collect are about its own connections.
-const CENSUS: &str = "written_by < 128";
 /// 2020-11-01. What says to be older than the protocol is dated wrong.
 pub(super) const NOSTR: u64 = 1_604_188_800;
-
-/// What is known of a relay beside its checks.
-#[derive(Clone, Debug, Default, Row, Deserialize)]
-pub(crate) struct Latest {
-    pub(crate) relay: u32,
-    /// Its newest document (NIP-11): the body of one relay, the fields that the product keeps of all; `""` when it gave none.
-    pub(crate) document: String,
-    pub(crate) company: String,
-    /// ISO 3166; `""` for an address of a CDN, which says nothing of the relay.
-    pub(crate) country: String,
-}
 
 /// The checks of a relay in the last 30 days. What `relay_checks` has of its address is shown nowhere.
 #[derive(Clone, Debug, Row, Deserialize)]
@@ -107,27 +94,6 @@ fn only(of: Option<u32>) -> String {
 }
 
 impl Reader<'_> {
-    /// The document, the company and the country of the relay `of`, or of every one.
-    pub(crate) async fn latest(self, of: Option<u32>) -> Result<HashMap<u32, Latest>, ReadError> {
-        let (document, only) = match of {
-            Some(relay) => ("body", format!("WHERE relay_url_id = {relay}")),
-            None => ("facts", String::new()),
-        };
-        let sql = format!(
-            "SELECT c.relay_url_id AS relay, d.document AS document, i.company AS company, i.country AS country \
-             FROM (SELECT relay_url_id, max(address).ip AS ip, max(nip11).doc AS doc \
-                   FROM bigbrotr.check_day {only} GROUP BY relay_url_id) AS c \
-             LEFT JOIN (SELECT sha256, argMax({document}, rule_version) AS document FROM bigbrotr.docs \
-                        WHERE sha256 IN (SELECT max(nip11).doc FROM bigbrotr.check_day {only} GROUP BY relay_url_id) \
-                        GROUP BY sha256) AS d ON d.sha256 = c.doc \
-             LEFT JOIN (SELECT ip, argMax(if(cdn = '', toString(as_org), toString(cdn)), edition) AS company, \
-                               argMax(if(cdn = '', toStringCutToZero(country), ''), edition) AS country \
-                        FROM bigbrotr.ip_info GROUP BY ip) AS i ON i.ip = c.ip"
-        );
-        let rows: Vec<Latest> = self.rows("documents and hosts of the relays", &sql).await?;
-        Ok(rows.into_iter().map(|row| (row.relay, row)).collect())
-    }
-
     /// The newest check of the relay `of`, or of every one, and what the others of 30 days add.
     pub(crate) async fn last_checks(
         self,
@@ -219,33 +185,13 @@ impl Reader<'_> {
         self.rows("checks of a relay", &sql).await
     }
 
-    /// The documents of a relay (NIP-11), the newest first, each with the day on which it was there first. One that differs only
-    /// in what changes at each request is no other document.
-    pub(super) async fn documents(self, relay: u32) -> Result<Vec<(u16, String)>, ReadError> {
+    /// The newest of the documents that a relay had, each with the time from which on it had it.
+    pub(super) async fn documents(self, relay: u32) -> Result<Vec<(u64, String)>, ReadError> {
         let sql = format!(
-            "SELECT toUInt16(v.day) AS number, d.body FROM (\
-               SELECT day, doc, doc_norm, lagInFrame(doc_norm) OVER \
-                 (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS before \
-               FROM bigbrotr.relay_health_day FINAL WHERE relay_url_id = {relay} AND doc IS NOT NULL) AS v \
-             INNER JOIN (SELECT sha256, any(body) AS body FROM bigbrotr.docs \
-                         WHERE sha256 IN (SELECT assumeNotNull(doc) FROM bigbrotr.relay_health_day \
-                                          WHERE relay_url_id = {relay} AND doc IS NOT NULL) \
-                         GROUP BY sha256) AS d ON d.sha256 = v.doc \
-             WHERE ifNull(before != doc_norm, true) ORDER BY number DESC LIMIT {DOCUMENTS}"
+            "SELECT toUInt64(toUnixTimestamp(at)), value FROM bigbrotr.relay_facts FINAL \
+             WHERE relay_url_id = {relay} AND name = 'document' ORDER BY at DESC LIMIT {DOCUMENTS}"
         );
         self.rows("documents of a relay", &sql).await
-    }
-
-    /// Until when the newest certificate of a host is good, in Unix seconds.
-    pub(super) async fn certificate(self, host: u32, port: u16) -> Result<Option<u64>, ReadError> {
-        let sql = format!(
-            "SELECT toUInt64(toUnixTimestamp(not_after)) FROM bigbrotr.certs WHERE fingerprint = \
-               (SELECT argMax(assumeNotNull(cert), at) FROM bigbrotr.checks \
-                WHERE type = 'ssl' AND {CENSUS} AND host = {host} AND relay_url_id = 0 \
-                  AND port = {port} AND cert IS NOT NULL) LIMIT 1"
-        );
-        let found: Vec<u64> = self.rows("certificate of a relay", &sql).await?;
-        Ok(found.into_iter().next())
     }
 
     pub(super) async fn readings(self, urls: &[u32]) -> Result<Option<Readings>, ReadError> {

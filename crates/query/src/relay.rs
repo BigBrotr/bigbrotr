@@ -2,6 +2,7 @@
 //! other part is an extra, and one that is not read is `None`. What is counted by night is `None` until that night has run.
 
 mod counts;
+pub(crate) mod facts;
 mod reach;
 pub(crate) mod rows;
 pub(crate) mod standing;
@@ -19,14 +20,15 @@ use bigbrotr_core::url::{RelayUrl, canonical, without_secret_paths};
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relay::{
-    Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps, TYPES,
+    Check, Found, HowWeRead, NoDocument, OtherAddress, ReadBack, Relay, Stated, Steps, TYPES,
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
-use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered, Socket};
+use bigbrotr_store::lookup::{self, Candidate, Facts, LiveReading, Log, Registered, Socket};
 
 use self::rows::{Checked, LastCheck, Readings};
 use self::standing::{found_in, of_detail, seconds, standing, words};
+use self::stated::Kept;
 use crate::doors::of_relay;
 use crate::reader::{Pages, Reader, whole};
 use crate::relays::refused;
@@ -174,7 +176,12 @@ impl Query {
         let id = relay.id;
         let others = db.registry(lookup::addresses(&self.store, id)).await?;
         let urls: Vec<u32> = others.iter().map(|other| other.id).chain([id]).collect();
-        let latest = db.latest(Some(id)).await?.remove(&id);
+        let facts = db.part(|db| db.registry(lookup::facts(&self.store, Some(id))));
+        let facts = facts.await.map(|mut all| all.remove(&id));
+        // not read by us is not "never read from the relay"
+        let are_read = facts.is_some();
+        let facts = facts.flatten();
+        let facts = facts.as_ref();
         let last = db.part(|db| db.last_checks(Some(id), now_ms)).await;
         let last = last.and_then(|mut all| all.remove(&id));
         let first = today.saturating_sub(DAYS - 1);
@@ -191,17 +198,9 @@ impl Query {
         let is_live = read_back
             .as_ref()
             .is_some_and(|read| read.live_since.is_some());
-        let port = main.port();
-        let certificate = db
-            .part(|db| db.certificate(relay.host.0, port))
-            .await
-            .flatten();
 
         let now = standing(relay, now_ms);
-        let document = latest
-            .as_ref()
-            .and_then(|last| stated::object(&last.document));
-        let stated = document.as_ref().map(stated::stated);
+        let stated = facts::document(facts, |text| self.shown(text));
         let names = Query::names_beside(stated.as_ref(), db).await;
         let night = db.part(Reader::night).await.flatten();
         let counted = match &night {
@@ -217,8 +216,8 @@ impl Query {
             ),
             None => (None, None, None, None),
         };
-        let text = |text: &String| (!text.is_empty()).then(|| text.clone());
-        let has_answered = matches!(now.state, RelayState::Online | RelayState::AuthRequired);
+        let now_state = now.state;
+        let has_answered = matches!(now_state, RelayState::Online | RelayState::AuthRequired);
         Ok(Relay {
             as_of: seconds(now_ms),
             url: relay.url.clone(),
@@ -236,8 +235,11 @@ impl Query {
                 false => self.near(&relay.url, db).await,
             },
             names,
-            found: found(relay, last.as_ref(), readings.as_ref(), certificate),
+            found: found(relay, last.as_ref(), readings.as_ref(), facts),
             stated,
+            no_document: are_read
+                .then(|| facts::no_document(facts, now_state))
+                .flatten(),
             other_addresses: others
                 .iter()
                 .map(|other| OtherAddress {
@@ -245,8 +247,7 @@ impl Query {
                     since: seconds(other.since_ms),
                 })
                 .collect(),
-            hosting_company: latest.as_ref().and_then(|last| text(&last.company)),
-            country: latest.as_ref().and_then(|last| text(&last.country)),
+            host: facts::host(facts),
             network: relay.network.as_str(),
             answered: answered(&days),
             days,
@@ -255,9 +256,9 @@ impl Query {
             checks,
             read_back,
             versions: documents.map(|rows| {
-                let rows = rows.iter().filter_map(|(day, body)| {
-                    Some((u64::from(*day) * 86_400, stated::object(body)?))
-                });
+                let rows = rows
+                    .iter()
+                    .filter_map(|(at, value)| Some((*at, Kept::of(&self.shown(value))?)));
                 pages.cut("versions", stated::changes(&rows.collect::<Vec<_>>()))
             }),
             events,
@@ -448,10 +449,10 @@ fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Rela
         nearly_the_same: near,
         names: Names::new(),
         stated: None,
+        no_document: Some(NoDocument::NotReadYet),
         found: Found::default(),
         other_addresses: Vec::new(),
-        hosting_company: None,
-        country: None,
+        host: None,
         network: candidate.network.as_str(),
         days: Vec::new(),
         answered: None,
@@ -507,7 +508,7 @@ fn found(
     relay: &Registered,
     last: Option<&LastCheck>,
     readings: Option<&Readings>,
-    certificate_until: Option<u64>,
+    facts: Option<&Facts>,
 ) -> Found {
     let compared = readings.filter(|all| all.compared > 0);
     Found {
@@ -516,7 +517,7 @@ fn found(
         ids_listed: compared.map(|all| all.ids_listed),
         ids_not_given: compared.map(|all| all.ids_not_given),
         negentropy: readings.map(|all| all.compared),
-        certificate_until,
+        certificate: facts::certificate(facts),
         ..Found::default()
     }
 }

@@ -125,7 +125,6 @@
         "total": 6,
         "whole": 4812330
       },
-      "country": "Finland",
       "days": [
         true,
         true
@@ -153,7 +152,12 @@
       "excluded_since": null,
       "found": {
         "auth_asked": false,
-        "certificate_until": 1804021091,
+        "certificate": {
+          "issuer": "Larkfield CA",
+          "seen_at": 1798747091,
+          "until": 1804021091,
+          "verify": "ok"
+        },
         "deletions_asked": 100,
         "deletions_done": 96,
         "encrypted_direct_messages": 41204,
@@ -186,7 +190,13 @@
         "vanish_done": 8
       },
       "found_in": "a relay list",
-      "hosting_company": "Larkfield Hosting",
+      "host": {
+        "as_number": 64501,
+        "behind": null,
+        "company": "Larkfield Hosting",
+        "country": "Finland",
+        "seen_at": 1798747091
+      },
       "how_we_read": {
         "check_every_ms": 7200000,
         "connections_open": 1,
@@ -248,6 +258,7 @@
       },
       "nearly_the_same": [],
       "network": "clearnet",
+      "no_document": null,
       "no_longer_found": {
         "first": 1,
         "next": null,
@@ -416,6 +427,7 @@
         "payment_required": false,
         "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
         "reactions_kept_days": 90,
+        "seen_at": 1798747091,
         "software": "lantern 1.4.2",
         "writes": "open"
       },
@@ -499,7 +511,6 @@
         "total": 6,
         "whole": 4812330
       },
-      "country": "Finland",
       "days": [
         true,
         true
@@ -527,7 +538,12 @@
       "excluded_since": null,
       "found": {
         "auth_asked": false,
-        "certificate_until": 1804021091,
+        "certificate": {
+          "issuer": "Larkfield CA",
+          "seen_at": 1798747091,
+          "until": 1804021091,
+          "verify": "ok"
+        },
         "deletions_asked": 100,
         "deletions_done": 96,
         "encrypted_direct_messages": 41204,
@@ -560,7 +576,13 @@
         "vanish_done": 8
       },
       "found_in": "a relay list",
-      "hosting_company": "Larkfield Hosting",
+      "host": {
+        "as_number": 64501,
+        "behind": null,
+        "company": "Larkfield Hosting",
+        "country": "Finland",
+        "seen_at": 1798747091
+      },
       "how_we_read": {
         "check_every_ms": 7200000,
         "connections_open": 1,
@@ -622,6 +644,7 @@
       },
       "nearly_the_same": [],
       "network": "clearnet",
+      "no_document": null,
       "no_longer_found": {
         "first": 1,
         "next": null,
@@ -790,6 +813,7 @@
         "payment_required": false,
         "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
         "reactions_kept_days": 90,
+        "seen_at": 1798747091,
         "software": "lantern 1.4.2",
         "writes": "open"
       },

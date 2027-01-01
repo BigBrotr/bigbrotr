@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::reach::read_back;
 use super::rows::Checked;
 use super::standing::standing;
-use super::stated::{changes, stated};
+use super::stated::{Kept, changes, stated};
 use super::{DAYS, OfChecks, answered, check, is_near, last_days, median, near_to, not_valid};
 use bigbrotr_core::doc::{Health, Network, RelayState as Life};
 use bigbrotr_core::relay_check::{Standing, State};
@@ -127,11 +127,8 @@ fn a_document_states_what_has_its_type() {
     assert_eq!(s.reactions_kept_days, Some(2));
     let fees = "5,000 sats one time; 3 usd each 30 days; 0 sats an event of kind 4";
     assert_eq!(s.fees.as_deref(), Some(fees));
-    // the fields that the product keeps of each document
-    let kept = stated(&object(
-        json!({"declared_nips": [9], "limitation": {"payment_required": false}}),
-    ));
-    assert_eq!((kept.nips, kept.writes.as_deref()), (vec![9], Some("open")));
+    let free = stated(&object(json!({"limitation": {"payment_required": false}})));
+    assert_eq!(free.writes.as_deref(), Some("open"));
     assert_eq!(stated(&Map::new()).writes, None);
 }
 
@@ -151,7 +148,7 @@ fn a_change_is_a_field_that_says_something_else() {
             json!({"name": "a", "icon": null, "limitation": {"max_limit": 100}}),
         ),
     ];
-    let found = changes(&documents.map(|(at, document)| (at, object(document))));
+    let found = changes(&documents.map(|(at, document)| (at, Kept::Whole(object(document)))));
     let found: Vec<_> = found
         .iter()
         .map(|c| (c.at, c.field.as_str(), c.before.as_str(), c.after.as_str()))

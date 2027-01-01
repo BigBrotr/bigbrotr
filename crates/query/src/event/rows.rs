@@ -450,15 +450,4 @@ impl Reader<'_> {
         let rows: Vec<(String, bool)> = self.rows("lists that follow back", &sql).await?;
         Ok(rows.into_iter().collect())
     }
-
-    /// The relays whose NIP-11 document states a limit of a message below `size`.
-    pub(super) async fn lower_limits(self, size: u64) -> Result<u64, ReadError> {
-        let sql = format!(
-            "SELECT uniqExact(relay_url_id) FROM bigbrotr.nip11_facts \
-             WHERE JSONExtractUInt(facts, 'limitation', 'max_message_length') BETWEEN 1 AND {}",
-            size.saturating_sub(1)
-        );
-        let rows: Vec<u64> = self.rows("limits of the relays", &sql).await?;
-        Ok(rows.first().copied().unwrap_or(0))
-    }
 }

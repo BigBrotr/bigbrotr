@@ -23,6 +23,7 @@ fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
             on_no_other_relay: None,
             delay_s: None,
             stated: None,
+            no_document: None,
             country: None,
             not_valid: None,
         },

@@ -164,7 +164,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigb
     SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists,
     SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
-    SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.relay_checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
+    SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.relay_checks, SELECT ON bigbrotr.relay_facts, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
     SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_health_day,
     SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.current, SELECT ON bigbrotr.deletion,
     SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span, SELECT ON bigbrotr.kinds,

@@ -23,10 +23,13 @@ fn plain(name: &str, state: RelayState) -> Relay {
         nearly_the_same: vec![],
         names: Names::new(),
         stated: None,
+        no_document: Some(match state {
+            RelayState::Refuses => NoDocument::Refused,
+            _ => NoDocument::NotReadYet,
+        }),
         found: Found::default(),
         other_addresses: vec![],
-        hosting_company: None,
-        country: None,
+        host: None,
         network: "clearnet",
         days: vec![],
         answered: None,
@@ -117,8 +120,10 @@ pub(crate) fn many() -> Relay {
             reactions_kept_days: Some(90),
             nips: vec![1, 9, 11, 40, 50, 77],
             software: Some("lantern 1.4.2".into()),
+            seen_at: NOW - 3_600,
             ..Stated::default()
         }),
+        no_document: None,
         found: Found {
             auth_asked: Some(false),
             largest_event: Some(64_911),
@@ -139,15 +144,25 @@ pub(crate) fn many() -> Relay {
             negentropy: Some(720),
             searches: Some(2),
             searches_with_events: Some(0),
-            certificate_until: Some(NOW + 61 * DAY),
+            certificate: Some(Certificate {
+                verify: "ok".into(),
+                until: Some(NOW + 61 * DAY),
+                issuer: Some("Larkfield CA".into()),
+                seen_at: NOW - 3_600,
+            }),
             ..Found::default()
         },
         other_addresses: vec![OtherAddress {
             url: "wss://tidewater.example/inbox".into(),
             since: NOW - 19 * DAY,
         }],
-        hosting_company: Some("Larkfield Hosting".into()),
-        country: Some("Finland".into()),
+        host: Some(Host {
+            company: Some("Larkfield Hosting".into()),
+            as_number: Some(64_501),
+            country: Some("FI".into()),
+            behind: None,
+            seen_at: NOW - 3_600,
+        }),
         days: days(&[48], &[87]),
         answered: Some(0.989),
         opened_in_ms: Some(112),
@@ -296,8 +311,10 @@ fn auth_required() -> Relay {
             max_message_length: Some(131_072),
             nips: vec![1, 11, 42],
             software: Some("tidepool 0.9".into()),
+            seen_at: NOW - 3_600,
             ..Stated::default()
         }),
+        no_document: None,
         found: Found {
             auth_asked: Some(true),
             ..Found::default()
@@ -310,6 +327,22 @@ fn auth_required() -> Relay {
             &[&["d", "wss://ashyard.example/"], &["R", "auth"]],
         )),
         ..plain("ashyard", RelayState::AuthRequired)
+    }
+}
+
+/// The first minutes of an installation: each relay stands, and ten at once are asked for what stays for days.
+fn just_found() -> Relay {
+    Relay {
+        found: Found {
+            auth_asked: Some(false),
+            ..Found::default()
+        },
+        known_since: NOW - 240,
+        found_in: Some("the list that BigBrotr begins with"),
+        in_relay_lists: None,
+        opened_in_ms: Some(95),
+        versions: Some(list(0, vec![])),
+        ..plain("larktower", RelayState::Online)
     }
 }
 
@@ -379,6 +412,11 @@ fn row(name: &str, state: RelayState, events: u64, days: Vec<Option<bool>>) -> R
             max_limit: Some(500),
             software: Some("moorhen".into()),
         }),
+        no_document: match state {
+            RelayState::Online => None,
+            RelayState::Refuses => Some(NoDocument::Refused),
+            _ => Some(NoDocument::NotReadYet),
+        },
         country: Some("Finland".into()),
         not_valid: Some(events % 7),
     }
@@ -477,6 +515,7 @@ pub(crate) fn states() -> Vec<super::Made> {
     vec![
         relay("relay", many()),
         relay("relay-auth-required", auth_required()),
+        relay("relay-just-found", just_found()),
         relay("relay-refuses", refuses()),
         relay("relay-no-answer", never_answered()),
         relay("relay-excluded", excluded()),
