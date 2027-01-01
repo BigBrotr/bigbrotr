@@ -21,7 +21,7 @@ use bigbrotr_pages::relay::{
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
-use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered};
+use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered, Socket};
 
 use self::rows::{Checked, Latest, Readings};
 use self::standing::{found_in, of_check, seconds, standing, words};
@@ -115,6 +115,9 @@ impl Query {
         let readings = db.part(|db| db.readings(&urls)).await.flatten();
         let read_back = self.read_back(relay, &urls, readings.as_ref(), now_ms, db);
         let read_back = read_back.await;
+        let is_live = read_back
+            .as_ref()
+            .is_some_and(|read| read.live_since.is_some());
         let port = main.port();
         let certificate = db.part(|db| db.certificate(host, port)).await.flatten();
 
@@ -192,7 +195,7 @@ impl Query {
             no_longer_found: None,
             pubkeys: None,
             in_common: None,
-            how_we_read: how_we_read(relay, readings.as_ref(), now_ms),
+            how_we_read: how_we_read(relay, readings.as_ref(), is_live, now_ms),
             signed: None,
         })
     }
@@ -318,11 +321,15 @@ impl Query {
 
 /// How this installation reads `relay` now; its name and its contact are of the file, and serve adds them. `None` for one that it
 /// does not read.
-fn how_we_read(relay: &Registered, readings: Option<&Readings>, now_ms: i64) -> Option<HowWeRead> {
+fn how_we_read(
+    relay: &Registered,
+    readings: Option<&Readings>,
+    is_live: bool,
+    now_ms: i64,
+) -> Option<HowWeRead> {
     if relay.state == Life::Excluded {
         return None;
     }
-    let is_live = relay.socket == Some(Socket::Connected) && relay.no_live.is_none();
     let waits = relay.refused_until_ms.filter(|until| *until > now_ms);
     Some(HowWeRead {
         user_agent: String::new(),
