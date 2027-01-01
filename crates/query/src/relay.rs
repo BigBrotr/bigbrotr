@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::doc::{RelayState as Life, Sought};
 use bigbrotr_core::pace::RELAY_CONNS;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, canonical, without_secret_paths};
 use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::relay::{
     Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps,
@@ -224,11 +224,20 @@ impl Query {
         Ok(all)
     }
 
-    /// `url` as this reader may see it.
-    pub(crate) fn shown(&self, url: &str) -> String {
-        match canonical(url) {
-            Ok(url) if self.hides_paths => url.shown(),
-            _ => url.to_owned(),
+    /// `text` as this reader may see it. Each URL of a relay that an answer states, beside the bytes that an author signed,
+    /// comes from here, and so does each text in which one can stand.
+    pub(crate) fn shown(&self, text: &str) -> String {
+        match self.hides_paths {
+            true => without_secret_paths(text, false),
+            false => text.to_owned(),
+        }
+    }
+
+    /// The same of a text that was cut to `most` characters.
+    pub(crate) fn shown_cut(&self, text: &str, most: usize) -> String {
+        match self.hides_paths {
+            true => without_secret_paths(text, text.chars().count() >= most),
+            false => text.to_owned(),
         }
     }
 

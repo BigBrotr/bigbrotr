@@ -18,7 +18,7 @@ use crate::relay::standing::seconds;
 /// So many hashtags, and so many clients.
 const TAGS: u64 = 10;
 /// The characters of a value of a tag.
-const VALUE: u64 = 100;
+const VALUE: usize = 100;
 /// The end of a span that is not over.
 const OPEN: u64 = u64::MAX;
 const DAY: u64 = 86_400;
@@ -234,7 +234,8 @@ impl Reader<'_> {
             let of: Vec<_> = rows.iter().filter(|(of, ..)| of == name).collect();
             let total = of.first().map_or(0, |(.., total)| *total);
             let value = |(name, value, events, _): &&(String, String, u64, u64)| {
-                (Thing::Value(name.clone(), value.clone()), *events)
+                let value = self.query.shown_cut(value, VALUE);
+                (Thing::Value(name.clone(), value), *events)
             };
             Counts {
                 total: Some(total),

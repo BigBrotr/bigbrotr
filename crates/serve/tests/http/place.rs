@@ -245,13 +245,11 @@ fn counted(relays: &[(u32, u64)]) -> Vec<String> {
     sql
 }
 
-// Property: a stranger never gets the secret path of a relay from a place, as a page, as data or as a file: not of a relay
-// that has the event, not of another address of a relay, and no address leads to it by its path. The operator sees both, so
-// they are there to be hidden. An event is as its author signed it, so the list that names one is not among these. Source
-// of truth: docs/spec/security.md, "Hostile reader", and the two relays that are written here.
-#[tokio::test]
-async fn a_stranger_sees_no_secret_path() {
-    const OTHER: &str = "q4w8e1r7t3y9u2i6o5p0a4s8d1f7g3";
+/// The secret path of another address of a relay.
+pub(crate) const OTHER: &str = "q4w8e1r7t3y9u2i6o5p0a4s8d1f7g3";
+
+/// The story, in which two addresses of relays have a secret path, with what a night counted of them.
+pub(crate) async fn with_secret_relays() -> TempDb {
     let db: TempDb = story("mara", "text").await;
     db.postgres()
         .batch_execute(&format!(
@@ -284,6 +282,17 @@ async fn a_stranger_sees_no_secret_path() {
     {
         crate::record::run(&db, &sql).await;
     }
+    db
+}
+
+// Property: a stranger never gets the secret path of a relay from a place, as a page, as data or as a file: not of a relay
+// that has the event, not of another address of a relay, and no address leads to it by its path. The operator sees both, so
+// they are there to be hidden. An event is as its author signed it, so the list that names one is not among these. Source
+// of truth: docs/spec/security.md, "Hostile reader", and the two relays that are written here.
+#[tokio::test]
+async fn a_stranger_sees_no_secret_path() {
+    let db = with_secret_relays().await;
+    let note = id(NOTE);
     let addr = open(&db).await;
 
     // each address, and whether the operator finds a secret path at it
@@ -372,13 +381,8 @@ fn lasting(json: &str) -> Value {
     value
 }
 
-// Property: each place gives the terminal what `/v1` gives the operator: the whole answer, each list of a section, and the
-// same list as a file; each section prints, and none is an option that leads to nothing. Source of truth: the answers of
-// `/v1` on the record that `story` writes.
-#[tokio::test]
-async fn the_terminal_has_the_answers_of_the_api() {
-    let db: TempDb = story("mara", "text").await;
-    // without a row of collect the installation answers only in its first two minutes
+/// A row of collect: without one the installation answers only in its first two minutes.
+pub(crate) async fn collect_runs(db: &TempDb) {
     db.postgres()
         .batch_execute(
             "INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
@@ -387,6 +391,15 @@ async fn the_terminal_has_the_answers_of_the_api() {
         )
         .await
         .unwrap();
+}
+
+// Property: each place gives the terminal what `/v1` gives the operator: the whole answer, each list of a section, and the
+// same list as a file; each section prints, and none is an option that leads to nothing. Source of truth: the answers of
+// `/v1` on the record that `story` writes.
+#[tokio::test]
+async fn the_terminal_has_the_answers_of_the_api() {
+    let db: TempDb = story("mara", "text").await;
+    collect_runs(&db).await;
     let about = installation(&db.postgres_url()).await;
     let app = App::private(access(), query(&db, &db.reader().await).await, about);
     let app = Arc::new(app);

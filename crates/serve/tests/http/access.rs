@@ -332,6 +332,8 @@ const KEYS: [&str; 3] = [
 const UNKNOWN: &str = "e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2";
 const NOTE: u8 = 0x31;
 const LIST: u8 = 0x32;
+/// A follow list, with a relay beside the pubkey.
+const FOLLOWS: u8 = 0x33;
 const AUTHOR: [u8; 32] = [0xaa; 32];
 /// The first second of 2026-11-28, the insert day of the bodies.
 const AT: u64 = 1_795_824_000;
@@ -376,14 +378,15 @@ async fn paid_relays() -> TempDb {
         paid(KEYS[0]),
         paid(KEYS[1])
     );
-    let (note, list) = (id(NOTE), id(LIST));
+    let (note, list, follows) = (id(NOTE), id(LIST), id(FOLLOWS));
     let one = paid(KEYS[0]);
     let two = paid(KEYS[1]);
     for sql in [
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
              (1, unhex('{author}'), {AT}, unhex('{note}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS}), \
-             (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS})"
+             (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS}), \
+             (3, unhex('{author}'), {AT}, unhex('{follows}'), unhex(repeat('00', 64)), [['p', repeat('bb', 32), '{one}']], '', 0, 'full', {INS})"
         ),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
@@ -448,7 +451,7 @@ const LISTS: [&str; 6] = [
     "events-with-relays",
     "events",
 ];
-const RECORDS: [&str; 2] = ["note", "list"];
+const RECORDS: [&str; 3] = ["note", "list", "follows"];
 
 /// The document of one read of the core for this caller, two items to a page at most: `/v1/probe/<what>?url=…&cursor=…`.
 #[utoipa::path(get, path = "/v1/probe/{what}")]
@@ -549,8 +552,9 @@ async fn document(
         }
         "events" => serde_json::to_value(q.all_events(asked(&[]), None, 1, b).await?),
         "note" => serde_json::to_value(q.event(&note, &EventAsked::default(), b).await?),
-        "list" => {
-            let list = Input::Hex(EventId([LIST; 32]));
+        "list" | "follows" => {
+            let id = if what == "list" { LIST } else { FOLLOWS };
+            let list = Input::Hex(EventId([id; 32]));
             serde_json::to_value(q.event(&list, &EventAsked::default(), b).await?)
         }
         other => panic!("{other}"),
@@ -667,8 +671,21 @@ fn hidden(doc: Value) -> Value {
     }
 }
 
+/// Takes the tags and the content out of each event of `doc`, as they are what its author signed; gives them.
+pub(crate) fn signed(doc: &mut Value) -> Vec<Value> {
+    match doc {
+        Value::Object(fields) if fields.contains_key("sig") => ["tags", "content"]
+            .iter()
+            .filter_map(|name| fields.remove(*name))
+            .collect(),
+        Value::Object(fields) => fields.values_mut().flat_map(signed).collect(),
+        Value::Array(items) => items.iter_mut().flat_map(signed).collect(),
+        _ => Vec::new(),
+    }
+}
+
 // Property: a request without a token and one with a `read` token never get a part of a secret relay path: no document
-// and no cursor holds one, but for the bytes of an event as its author signed it. Each document is the one of the `ops`
+// and no cursor holds one, but for the tags and the content of an event, which every caller gets as its author signed them. Each document is the one of the `ops`
 // token with `/…` in place of the path and no links to that relay, page by page in the same order. By its full URL, and
 // by a part of the path in `q`, such a relay is not found, as one that the registry does not hold. Source of truth:
 // docs/spec/api.md#access; the URLs written here; and the document of the `ops` token, changed by `hidden`.
@@ -698,27 +715,25 @@ async fn public_hides_secret_paths() {
         if holds(&all) {
             named.push(what);
         }
-        for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
-            if what == "events" {
-                // The list of the author is an event: its bytes are what the signature covers, for every caller.
-                assert!(holds(&shown), "{what} {caller}");
-                let settle = |pages: &[Value]| {
-                    // a slow read ends a page of events early: the rows are the same, not where a page ends
-                    let rows = pages
-                        .iter()
-                        .filter_map(|page| page["events"]["rows"].as_array());
-                    let rows: Vec<&Value> = rows.flatten().collect();
-                    settled(if what == "events" {
-                        json!(rows)
-                    } else {
-                        json!(pages)
-                    })
-                };
-                assert_eq!(settle(&shown), settle(&all), "{what} {caller}");
-                continue;
+        let rows = |pages: Vec<Value>| -> Vec<Value> {
+            if what != "events" {
+                return pages;
             }
-            assert!(!holds(&shown), "{what} {url} {caller}: {shown:#?}");
-            let shows = |pages: &[Value]| hidden(settled(json!(pages)));
+            // a slow read ends a page of events early: the rows are the same, not where a page ends
+            let rows = pages
+                .iter()
+                .filter_map(|page| page["events"]["rows"].as_array());
+            rows.flatten().cloned().collect()
+        };
+        let mut all = json!(rows(all));
+        let of_authors = signed(&mut all);
+        for (caller, shown) in [("read", read), ("anonymous", anonymous)] {
+            let mut pages = json!(shown);
+            signed(&mut pages);
+            assert!(!holds(&[pages]), "{what} {url} {caller}: {shown:#?}");
+            let mut shown = json!(rows(shown));
+            assert_eq!(signed(&mut shown), of_authors, "{what} {url} {caller}");
+            let shows = |doc: &Value| hidden(settled(doc.clone()));
             assert_eq!(shows(&shown), shows(&all), "{what} {url} {caller}");
         }
     }
@@ -736,7 +751,8 @@ async fn public_hides_secret_paths() {
             "events-with-relays",
             "events",
             "note",
-            "list"
+            "list",
+            "follows"
         ]
     );
 

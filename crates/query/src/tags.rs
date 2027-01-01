@@ -11,7 +11,8 @@ use bigbrotr_pages::tags::Tags;
 use bigbrotr_pages::things::{Names, tags_in_nips};
 
 use crate::counted::{
-    Night, Number, OfTag, OfValue, Sum, TagsAsked, by_month, kinds_of, over_months, summed,
+    Night, Number, OfTag, OfValue, Sum, TAG_TEXT, TagsAsked, by_month, kinds_of, over_months,
+    summed,
 };
 use crate::error::invalid;
 use crate::reader::{Pages, Reader, whole};
@@ -62,7 +63,8 @@ impl Query {
         let months = months.await;
         let whole = db.part(|db| events_of(night, &choices, db)).await;
         answer.known = known.map(|rows| rows.first().map_or(0, |row| row.total));
-        let all = names(night, &pages, &rows, months.as_deref(), &nips);
+        let shown = |tag: &str| self.shown_cut(tag, TAG_TEXT);
+        let all = names(night, &pages, &rows, months.as_deref(), &nips, shown);
         answer.tags = Some(Counts { whole, ..all });
         if let Some(values) = values {
             let different = |tag: &str| {
@@ -200,6 +202,7 @@ fn names(
     rows: &[OfTag],
     months: Option<&[(String, u32, u64)]>,
     nips: &HashMap<&str, &str>,
+    shown: impl Fn(&str) -> String,
 ) -> Counts {
     let mut by_tag: BTreeMap<&str, Vec<(u32, u64)>> = BTreeMap::new();
     for (tag, month, events) in months.into_iter().flatten() {
@@ -218,7 +221,7 @@ fn names(
             Value::Thing(Thing::Kind(one.first_kind)),
             Value::Thing(Thing::Nip(nip.to_owned())),
         ];
-        (Thing::Tag(one.tag.clone()), values)
+        (Thing::Tag(shown(&one.tag)), values)
     };
     let columns = vec![
         EVENTS,

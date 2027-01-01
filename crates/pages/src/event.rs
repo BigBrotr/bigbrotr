@@ -203,7 +203,7 @@ pub struct Written {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Follow {
     pub pubkey: String,
-    /// The relay that the tag names.
+    /// The relay that the tag names; `null` when it names none.
     pub relay: Option<String>,
     pub last_event: Option<u64>,
     pub follows_back: Option<bool>,
@@ -1110,22 +1110,23 @@ fn tags(e: &Event) -> Option<Section> {
             "client" => (text(value), "client"),
             _ => (text(value), ""),
         };
-        let link = Place::TagValue(name.to_owned(), value.to_owned());
-        let shown = if matches!(name, "t" | "client") {
-            shown.to(link)
+        // a URL can hold a secret, which the author may say and a link of ours may not
+        let is_url = |words: &str| words.contains("://");
+        let shown = if matches!(name, "t" | "client") && !is_url(value) {
+            shown.to(Place::TagValue(name.to_owned(), value.to_owned()))
         } else {
             shown
+        };
+        let name = match is_url(name) {
+            true => text(name),
+            false => text(name).to(Place::Tag(name.to_owned())),
         };
         let value = if value.is_empty() {
             vec![]
         } else {
             vec![shown]
         };
-        vec![
-            text(name).to(Place::Tag(name.to_owned())).into(),
-            value.into(),
-            quiet_or_empty(what).into(),
-        ]
+        vec![name.into(), value.into(), quiet_or_empty(what).into()]
     };
     let columns = vec![
         Column::new("Name", Role::Name),

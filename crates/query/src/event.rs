@@ -15,7 +15,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Date;
-use bigbrotr_core::url::{RelayUrl, canonical, hide_path};
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::event::{
     Event, Follow, Growth, OnRelay, RelayList, Reply, Request, Seen, Signed, State, Version,
     Written,
@@ -314,10 +314,21 @@ impl Query {
         let keys = named(&e);
         let names = db.part(|db| db.names(&keys)).await;
         e.names = names.unwrap_or_default();
-        if self.hides_paths {
-            hide_paths(&mut e);
-        }
+        self.hide_paths(&mut e);
         Ok(e)
+    }
+
+    /// Each relay that the answer names, as this reader may see it. The event itself stays as its author signed it.
+    fn hide_paths(&self, e: &mut Event) {
+        let on = e.relays.iter_mut().flat_map(|list| &mut list.rows);
+        let on = on.map(|on| &mut on.relay);
+        let seen = [&mut e.first_seen, &mut e.last_seen];
+        let seen = seen.into_iter().flatten().map(|seen| &mut seen.relay);
+        let named = e.follows.iter_mut().flat_map(|list| &mut list.rows);
+        let named = named.filter_map(|follow| follow.relay.as_mut());
+        for url in on.chain(seen).chain(named) {
+            *url = self.shown(url);
+        }
     }
 
     async fn follows(
@@ -333,7 +344,9 @@ impl Query {
         let back = db.part(|db| db.follows_back(&keys, &event.pubkey)).await;
         let follow = |(key, relay): &(&str, Option<&str>)| Follow {
             pubkey: (*key).to_owned(),
-            relay: relay.map(str::to_owned),
+            relay: relay
+                .and_then(|relay| canonical(relay).ok())
+                .map(|relay| relay.as_str().to_owned()),
             last_event: last.as_ref().and_then(|last| last.get(*key).copied()),
             // one with no list here may have one elsewhere
             follows_back: back.as_ref().and_then(|back| back.get(*key).copied()),
@@ -506,17 +519,4 @@ fn named(e: &Event) -> Vec<PubKey> {
     let all: BTreeSet<String> = all.chain(writers).chain(follows).collect();
     let key = |key: String| Some(PubKey(hex::decode(key).ok()?.try_into().ok()?));
     all.into_iter().filter_map(key).collect()
-}
-
-/// For a reader who may not see the secret path of a relay. The event itself stays as its author signed it.
-fn hide_paths(e: &mut Event) {
-    let on = e.relays.iter_mut().flat_map(|list| &mut list.rows);
-    let on = on.map(|on| &mut on.relay);
-    let seen = [&mut e.first_seen, &mut e.last_seen];
-    let seen = seen.into_iter().flatten().map(|seen| &mut seen.relay);
-    on.chain(seen).for_each(|url| {
-        if canonical(url).is_ok_and(|relay| relay.secret_path()) {
-            *url = hide_path(url);
-        }
-    });
 }

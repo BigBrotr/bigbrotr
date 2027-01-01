@@ -1,10 +1,11 @@
 //! `url_canonical` (docs/spec/code.md#fuzz): canonical(canonical(u)) == canonical(u), also for an address typed without
 //! its scheme, and says itself that it is a relay; no userinfo, query or fragment is accepted; no special address is
-//! accepted; `hide_path` leaves no byte of the path.
+//! accepted; `hide_path` leaves no byte of the path; what `without_secret_paths` gives is no relay URL with a secret path.
 #![no_main]
 
 use bigbrotr_core::url::{
     HIDDEN_PATH, blocked, canonical, hide_path, names_relay, of_relay_path, reference,
+    without_secret_paths,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -13,6 +14,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let _ = (of_relay_path(input), names_relay(input));
+    for is_cut in [false, true] {
+        let shown = canonical(&without_secret_paths(input, is_cut));
+        assert!(!shown.is_ok_and(|url| url.secret_path()), "{input:?}");
+    }
     if let Ok(u) = reference(input) {
         assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
     }

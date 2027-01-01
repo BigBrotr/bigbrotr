@@ -24,7 +24,7 @@ use tokio::sync::OnceCell;
 pub(crate) use self::cited::WAYS;
 pub(crate) use self::delays::Delays;
 pub(crate) use self::pubkeys::{Cohort, Step as Volume};
-pub(crate) use self::tags::{Facets, OfTag, OfValue, TagsAsked};
+pub(crate) use self::tags::{Facets, OfTag, OfValue, TAG_TEXT, TagsAsked};
 use crate::ReadError;
 use crate::error::invalid;
 use crate::reader::{Reader, whole};

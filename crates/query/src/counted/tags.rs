@@ -44,7 +44,7 @@ pub(crate) struct Facets {
 /// Which names of tags a reader wants, and in which order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TagsAsked {
-    /// A part of the name.
+    /// A part of the name, which then is no URL.
     pub(crate) name: Option<String>,
     pub(crate) kind: Option<u16>,
     /// The names that a NIP defines, or all others.
@@ -53,6 +53,10 @@ pub(crate) struct TagsAsked {
     /// The column of the order, and the way.
     pub(crate) order: &'static str,
 }
+
+/// The nights cut the name and the value of a tag to so many characters, and the word of a report.
+pub(crate) const TAG_TEXT: usize = 64;
+const REPORT: usize = 32;
 
 /// A text of a stranger in a statement.
 fn quoted(text: &str) -> String {
@@ -79,7 +83,7 @@ impl Night {
         let mut only = String::new();
         if let Some(name) = &asked.name {
             only += &format!(
-                " AND positionCaseInsensitiveUTF8(tag, {}) > 0",
+                " AND positionCaseInsensitiveUTF8(tag, {}) > 0 AND position(tag, '://') = 0",
                 quoted(name)
             );
         }
@@ -144,7 +148,9 @@ impl Night {
         let rows: Vec<(String, u64, u64)> = db.rows("tags of a kind", &sql).await?;
         let total = rows.first().map_or(0, |(.., total)| *total);
         Ok((
-            rows.into_iter().map(|(tag, n, _)| (tag, n)).collect(),
+            rows.iter()
+                .map(|(tag, n, _)| (db.query.shown_cut(tag, TAG_TEXT), *n))
+                .collect(),
             total,
         ))
     }
@@ -163,7 +169,7 @@ impl Night {
                     .length
                     .extend(value.parse().ok().map(|bits| (bits, n))),
                 "note" => facets.note.push((value, n)),
-                _ => facets.report.push((value, n)),
+                _ => facets.report.push((db.query.shown_cut(&value, REPORT), n)),
             }
         }
         Ok(facets)
@@ -202,7 +208,7 @@ impl Night {
         db.rows("tags of 30 days", &sql).await
     }
 
-    /// The values of `tag` in the 30 days with `text` in them, the first `limit`, and how many there are of those that are kept.
+    /// The values of `tag` in the 30 days with `text` in them and no URL, which a part of a secret path would find; the first `limit`, and how many there are of those that are kept.
     pub(crate) async fn values_with(
         &self,
         tag: &str,
@@ -212,7 +218,8 @@ impl Night {
     ) -> Result<(Vec<(String, u64)>, u64), ReadError> {
         let sql = format!(
             "SELECT value, toUInt64(sum(pubkeys)) AS n, count() OVER () FROM bigbrotr.tag_value_30_days \
-             WHERE {} AND tag = {} AND positionCaseInsensitiveUTF8(value, {}) > 0 GROUP BY value HAVING sum(pubkeys) > 0 \
+             WHERE {} AND tag = {} AND positionCaseInsensitiveUTF8(value, {}) > 0 \
+               AND position(value, '://') = 0 GROUP BY value HAVING sum(pubkeys) > 0 \
              ORDER BY n DESC, value LIMIT {limit}",
             self.of_30_days(),
             quoted(tag),
@@ -239,6 +246,10 @@ impl Night {
             self.of_30_days(),
             among(tags)
         );
-        db.rows("values of tags", &sql).await
+        let mut values: Vec<OfValue> = db.rows("values of tags", &sql).await?;
+        for one in &mut values {
+            one.value = db.query.shown_cut(&one.value, TAG_TEXT);
+        }
+        Ok(values)
     }
 }

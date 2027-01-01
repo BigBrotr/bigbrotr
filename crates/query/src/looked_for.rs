@@ -91,10 +91,11 @@ impl Query {
             }
             Named::Relay(urls) => {
                 let db = Reader::new(self, Sought::Relay, budget);
-                for url in &urls {
+                // who may not see a secret path does not learn either that it is known here
+                let urls = urls.iter();
+                for url in urls.filter(|url| !(self.hides_paths && url.secret_path())) {
                     let found = self.main_of(url.as_str(), clock::now_ms(), db).await?;
                     if found.is_some() {
-                        // a secret path is known to the one who wrote it, and its page says what it may
                         answer.opens = Some(Place::Relay(url.as_str().to_owned()).into());
                         break;
                     }

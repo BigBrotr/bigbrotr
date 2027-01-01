@@ -9,6 +9,7 @@ mod common;
 mod record;
 
 mod access;
+mod hidden;
 mod http;
 mod openapi;
 mod pages;

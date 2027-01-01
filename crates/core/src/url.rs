@@ -21,6 +21,35 @@ pub fn hide_path(url: &str) -> String {
     format!("{shown}{HIDDEN_PATH}")
 }
 
+/// `text` as everybody may see it: each relay URL in it loses what looks like a secret (R11), all that comes after its host.
+/// `is_cut`: the text ends where somebody cut it, so a path at its end can be the start of a secret and goes too.
+pub fn without_secret_paths(text: &str, is_cut: bool) -> String {
+    if let Ok(url) = canonical(text)
+        && url.secret_path()
+    {
+        return url.shown();
+    }
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find("://") {
+        let (scheme, after) = rest.split_at(at + 3);
+        let end = after.find(|c: char| c.is_whitespace() || c == '"');
+        let (url, behind) = after.split_at(end.unwrap_or(after.len()));
+        let (host, tail) = url.split_at(url.find(['/', '\\', '?', '#']).unwrap_or(url.len()));
+        let lower = scheme.to_ascii_lowercase();
+        let is_relay = lower.ends_with("ws://") || lower.ends_with("wss://");
+        let can_be_one = is_cut && behind.is_empty() && tail.len() > 1;
+        let is_secret = || tail.split(|c: char| "/\\?#&=,".contains(c)).any(secret);
+        out.push_str(scheme);
+        out.push_str(host);
+        out.push_str(match is_relay && (can_be_one || is_secret()) {
+            true => HIDDEN_PATH,
+            false => tail,
+        });
+        rest = behind;
+    }
+    out + rest
+}
+
 /// A relay URL in canonical form. `canonical` is its only constructor, so every value passed the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelayUrl {

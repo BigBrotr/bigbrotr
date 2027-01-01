@@ -287,8 +287,9 @@ pub(crate) fn start(row: &Row, names: &Names) -> String {
                 .tags
                 .iter()
                 .find(|tag| matches!(tag.first(), Some(n) if n == "p" || n == "e"));
+            // some write the relay there, which is no reason
             let why = report
-                .and_then(|tag| tag.get(2))
+                .and_then(|tag| tag.get(2).filter(|why| !why.contains("://")))
                 .map_or(String::new(), |why| format!(": {why}"));
             format!(
                 "Report of {}{why}",

@@ -194,7 +194,7 @@ pub fn tags_in_nips() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// `t a hashtag`
 pub(crate) fn tag(name: &str) -> Line {
-    let name_ = text(name).to(Place::Tag(name.to_owned()));
+    let name_ = of_tag(name, Place::Tag(name.to_owned()));
     match tag_meaning(name).0 {
         "" => vec![name_],
         what => vec![name_, quiet(format!(" {what}"))],
@@ -203,7 +203,15 @@ pub(crate) fn tag(name: &str) -> Line {
 
 /// `ferry`, a value of the tag `t`.
 pub(crate) fn value(tag: &str, value: &str) -> Bit {
-    text(value).to(Place::TagValue(tag.to_owned(), value.to_owned()))
+    of_tag(value, Place::TagValue(tag.to_owned(), value.to_owned()))
+}
+
+/// The name or a value of a tag, which opens its page; one that lost a secret path opens nothing.
+fn of_tag(words: &str, place: Place) -> Bit {
+    match words.contains(HIDDEN_PATH) {
+        true => text(words),
+        false => text(words).to(place),
+    }
 }
 
 /// `ferry hashtag`, `Pier client`
