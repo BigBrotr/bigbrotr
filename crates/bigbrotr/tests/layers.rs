@@ -734,7 +734,9 @@ fn clock_findings(root: &Path) -> Vec<String> {
 fn record_insert_findings(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut sources = files(root, "crates", &["rs", "sql"]);
-    sources.retain(|(p, _)| p.contains("/src/") || p.contains("/sql/"));
+    // A test makes its record by hand, in a file of its own.
+    sources
+        .retain(|(p, _)| (p.contains("/src/") && !p.ends_with("tests.rs")) || p.contains("/sql/"));
     for (path, text) in sources {
         if WRITER_FILES.iter().any(|w| path.starts_with(w)) {
             continue;

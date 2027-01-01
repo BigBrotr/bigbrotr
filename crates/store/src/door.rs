@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::keep::{Keep, Removed, Rule};
 use bigbrotr_core::time::Date;
-use bigbrotr_core::{PubKey, unix_ms};
+use bigbrotr_core::{PubKey, clock, unix_ms};
 
 use crate::dedupe::fallback::Key;
 use crate::pg::Again;
@@ -120,13 +120,14 @@ pub async fn not_read(store: &Store, lost: &[NotRead]) -> Result<(), Error> {
     if lost.is_empty() {
         return Ok(());
     }
+    let now = clock::now_ms();
     let row = |lost: &NotRead| {
         let kinds: Vec<String> = (lost.kinds.iter())
             .map(|(a, b)| format!("({a}, {b})"))
             .collect();
         let [from, to] = [lost.ended.0, lost.ended.1].map(|at| unix_ms(at).max(0));
         format!(
-            "({}, {}, [{}], fromUnixTimestamp64Milli({from}), fromUnixTimestamp64Milli({to}), '{}', now64(3))",
+            "({}, {}, [{}], fromUnixTimestamp64Milli({from}), fromUnixTimestamp64Milli({to}), '{}', fromUnixTimestamp64Milli({now}))",
             lost.created.0,
             lost.created.1,
             kinds.join(", "),
