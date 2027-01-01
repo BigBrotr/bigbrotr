@@ -32,11 +32,11 @@ use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::url::RelayUrl;
 
 use crate::locator::Incomplete;
-#[cfg(feature = "testkit")]
-use crate::locator::Locator;
 use crate::migrations::Target;
 use crate::reading::Read;
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store};
+#[cfg(feature = "testkit")]
+use crate::{ch_error, locator::Locator};
 
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
