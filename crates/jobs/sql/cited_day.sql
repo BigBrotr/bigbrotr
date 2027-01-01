@@ -10,7 +10,7 @@ WITH
                    CAST({taken:String}, 'Array(Tuple(UInt64, UInt64, Array(Tuple(UInt16, UInt16))))')) AS is_cut,
   names AS (
     SELECT created_at, kind,
-           if(kind = 9735, unhex(JSONExtractString(arrayFirst(t -> t[1] = 'description', tags)[2], 'pubkey')), toString(pubkey)) AS who,
+           if(kind = 9735, unhex(JSONExtractString(arrayFirst(t -> t[1] = 'description', tags)[2], 'pubkey')), substring(pubkey, 1, 32)) AS who,
            arrayFilter(t -> t[1] IN ('e', 'q') AND match(t[2], '^[0-9a-f]{64}$'), tags) AS known,
            arrayFilter(t -> t[1] = 'e', known) AS e,
            multiIf(kind IN (1, 1111), arrayConcat(arrayFilter(t -> t[4] = 'reply', e), arrayFilter(t -> t[4] = 'root', e),

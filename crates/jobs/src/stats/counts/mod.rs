@@ -9,7 +9,9 @@
 //! stops at any place leaves rows that nobody reads, and the next run starts it again under another number. A sum of the
 //! numbers up to a day is the state of that day: each day for some months, and then the end of each month.
 //!
-//! A new result is a table in `0001_record.sql`, a file of its name in `sql/` and a line in `RESULTS`.
+//! A new result is a table in `0001_record.sql`, a file of its name in `sql/` and a line in `RESULTS`. An id and a pubkey can end
+//! with a zero, which the engine drops where a `FixedString` becomes a `String`, also in `toString`, in a join and in `IN (SELECT`:
+//! compare two of the same type.
 
 #[cfg(test)]
 mod tests;

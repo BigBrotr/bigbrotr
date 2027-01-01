@@ -72,7 +72,7 @@ struct Event {
     id: [u8; 32],
     created_at: u64,
     kind: u16,
-    /// Its pubkey is the letter of this place in the alphabet, 32 times.
+    /// The place of its `pubkey` in the alphabet.
     pubkey: u8,
     tags: Vec<Vec<String>>,
     bytes: u32,
@@ -115,13 +115,13 @@ impl Taken {
 }
 
 /// The pubkey a, and the event of these bytes.
-const ID: &str = "6161616161616161616161616161616161616161616161616161616161616161";
+const ID: &str = "6161610061616100616161616161616161616161616161616161616161616100";
 /// The request of a zap that the pubkey b paid.
-const PAID: &str = r#"{"kind":9734,"pubkey":"6262626262626262626262626262626262626262626262626262626262626262","tags":[]}"#;
+const PAID: &str = r#"{"kind":9734,"pubkey":"6262620062626200626262626262626262626262626262626262626262626200","tags":[]}"#;
 
 fn tag(dice: &mut Dice) -> Vec<String> {
-    const OTHER: &str = "6262626262626262626262626262626262626262626262626262626262626262";
-    const ANON: &str = r#"{"kind":9734,"pubkey":"6363636363636363636363636363636363636363636363636363636363636363","tags":[["anon"]]}"#;
+    const OTHER: &str = "6262620062626200626262626262626262626262626262626262626262626200";
+    const ANON: &str = r#"{"kind":9734,"pubkey":"6363630063636300636363636363636363636363636363636363636363636300","tags":[["anon"]]}"#;
     let tags: [&[&str]; 20] = [
         &["e", OTHER, "", "root"],
         &["e", OTHER],
@@ -147,9 +147,22 @@ fn tag(dice: &mut Dice) -> Vec<String> {
     dice.of(&tags).iter().map(|&t| t.to_owned()).collect()
 }
 
-/// The letter of the place `n` in the alphabet, so many times.
-fn letters(n: u8, times: usize) -> String {
-    String::from_utf8(vec![b'a' + n; times]).unwrap()
+/// A pubkey: the letter of the place `n` in the alphabet, and a zero where a short form of it ends, for the engine drops zeros at the
+/// end of bytes that become a text.
+fn pubkey(n: u8) -> [u8; 32] {
+    let mut pubkey = [b'a' + n; 32];
+    (pubkey[3], pubkey[7], pubkey[31]) = (0, 0, 0);
+    pubkey
+}
+
+/// Its first bytes as `says` has them.
+fn letters(n: u8, bytes: usize) -> String {
+    as_text(&pubkey(n)[..bytes])
+}
+
+fn as_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    text.trim_end_matches('\0').to_owned()
 }
 
 /// floor(4 * log2(n))
@@ -228,6 +241,9 @@ impl World {
             let mut id = [0; 32];
             id[0] = n;
             id[1..9].copy_from_slice(&dice.next().to_le_bytes());
+            if n % 5 == 0 {
+                (id[3], id[7]) = (0, 0);
+            }
             world.events.push(Event {
                 id,
                 created_at,
@@ -698,7 +714,7 @@ impl World {
                 event.pubkey
             };
             for (how, id) in all {
-                let id = String::from_utf8(hex::decode(id).unwrap()).unwrap();
+                let id = as_text(&hex::decode(id).unwrap());
                 cited
                     .entry((month, day, id))
                     .or_default()
@@ -871,7 +887,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
             format!(
                 "({}, unhex('{}'), {}, unhex('{}'), {}, 30, {}, {day})",
                 e.kind,
-                hex::encode([b'a' + e.pubkey; 32]),
+                hex::encode(pubkey(e.pubkey)),
                 e.created_at,
                 hex::encode(e.id),
                 sql_of(&e.tags),
