@@ -443,7 +443,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
             db,
             &format!(
                 "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, with_auth, import_id, \
-                 first, kind) VALUES {}",
+                 first, kind) SETTINGS max_partitions_per_insert_block = 0 VALUES {}",
                 rows.join(", ")
             ),
         )
@@ -602,6 +602,38 @@ async fn a_sum_of_nights_is_the_whole_record() {
     stream::iter(1..=seeds)
         .for_each_concurrent(4, |seed| live(seed, None))
         .await;
+}
+
+// Property: one night counts events of more months than ClickHouse takes in one insert by itself (100): strangers choose the
+// months. Source of truth: `World::results`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_night_counts_any_number_of_months() {
+    let mut world = World::default();
+    for n in 0..101 {
+        let mut id = [0; 32];
+        id[0] = n;
+        let created_at = 1_577_836_800 + u64::from(n) * 31 * DAY;
+        world.events.push(Event {
+            id,
+            created_at,
+            kind: 1,
+        });
+        world.rows.extend([1, 2].map(|url| Row {
+            event: usize::from(n),
+            url,
+            change: 0,
+            method: "live",
+            with_auth: false,
+            import: 0,
+            day: D,
+        }));
+    }
+    let months: BTreeSet<u32> = world.events.iter().map(Event::part).collect();
+    assert_eq!(months.len(), 101);
+    let db = database().await;
+    arrives(&db, &world, D).await;
+    run(&db, after(D, 0)).await.unwrap();
+    assert_eq!(says(&db).await, world.results(&[(D, D + 1)]));
 }
 
 // Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.

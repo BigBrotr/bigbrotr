@@ -567,6 +567,7 @@ fn want_of_jobs(memory: u64, threads: u64) -> (Vec<(String, String)>, String) {
             row("max_bytes_before_external_group_by", spill.clone()),
             row("max_bytes_before_external_sort", spill),
             row("max_memory_usage", memory.to_string()),
+            row("max_partitions_per_insert_block", "0".to_owned()),
             row("workload", "jobs".to_owned()),
         ],
         format!(

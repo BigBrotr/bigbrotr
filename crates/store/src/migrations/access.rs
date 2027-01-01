@@ -138,8 +138,8 @@ mod tests {
             "    CREATE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 2;",
             "<query>CREATE USER census IDENTIFIED WITH sha256_hash BY 'hash-of-census' SETTINGS use_statistics = 0</query>",
             "<query>CREATE SETTINGS PROFILE bb_jobs SETTINGS max_memory_usage = 796186712, \
-             max_bytes_before_external_group_by = 398093356, max_bytes_before_external_sort = 398093356, workload = \
-             'jobs'</query>",
+             max_bytes_before_external_group_by = 398093356, max_bytes_before_external_sort = 398093356, \
+             max_partitions_per_insert_block = 0, workload = 'jobs'</query>",
         ] {
             assert!(xml.contains(line), "{line}\n{xml}");
         }

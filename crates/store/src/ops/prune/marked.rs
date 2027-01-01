@@ -264,7 +264,6 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
                  SELECT {id}, part, kind, pubkey, created_at, id FROM ({}) {PER_PARTITION}",
                 marks.select(slice, to)
             ))
-            .with_setting("max_partitions_per_insert_block", "0")
             .with_setting("max_bytes_ratio_before_external_join", JOIN_SHARE)
             .execute()
             .await

@@ -27,6 +27,7 @@ CREATE SETTINGS PROFILE bb_jobs SETTINGS
     max_memory_usage = {job_bytes},
     max_bytes_before_external_group_by = {job_spill},
     max_bytes_before_external_sort = {job_spill},
+    max_partitions_per_insert_block = 0,  -- strangers choose the months of a day
     workload = 'jobs';
 
 -- The writer users. A grant names the database or one system table, never system.* or *.*.
