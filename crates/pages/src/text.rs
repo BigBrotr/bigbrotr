@@ -95,7 +95,7 @@ impl Out<'_> {
     fn bit(&self, bit: &Bit, paint: Paint) -> Vec<Piece> {
         let paint = match bit.look {
             Look::Plain | Look::Strong | Look::Code => paint,
-            Look::Quiet => Paint::Muted,
+            Look::Quiet | Look::Below => Paint::Muted,
             Look::Care => Paint::Care,
             Look::Way => return Vec::new(),
             Look::Sign(sign) => {

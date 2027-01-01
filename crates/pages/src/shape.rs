@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::filter::{Asked, Choice};
 use crate::page::{
     Cell, Column, CountedTo, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section,
-    Series, Sign, Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
+    Series, Sign, Step, Table, Text, Where, below, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, Names, RelayState, Standing};
@@ -570,7 +570,7 @@ impl OverTime {
         }];
         for words in [note.to_owned(), course.count.sample()] {
             if !words.is_empty() {
-                name.push(quiet(format!(" {words}")));
+                name.push(below(format!(" {words}")));
             }
         }
         let now = course

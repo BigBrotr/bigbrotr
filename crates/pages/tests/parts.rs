@@ -181,7 +181,7 @@ fn a_table_gives_up_its_lesser_columns_first() {
         ]
     };
     let table = |rows: Vec<Vec<Cell>>| Table::new(columns(), rows);
-    on_screen(Part::Table(table(vec![])), &[]);
+    on_page(Part::Table(table(vec![])), &["<p>None.</p>"]);
     on_screen(
         Part::Table(table(vec![row("tide.example")])),
         &[
@@ -198,10 +198,10 @@ fn a_table_gives_up_its_lesser_columns_first() {
         !page.contains("Nothing"),
         "a column that is empty in every row stands there"
     );
-    assert!(page.contains(
-        r#"<th role="columnheader" class="n main nb" aria-sort="descending">Events ↓</th>"#
-    ));
-    assert!(page.contains(r#"<td role="cell" class="lo nb" data-l="software">"#));
+    assert!(
+        page.contains(r#"<th scope="col" class="n main nb" aria-sort="descending">Events ↓</th>"#)
+    );
+    assert!(page.contains(r#"<td class="lo nb" data-l="software">"#));
 
     // the column that the rows stand by stays, though it is the last
     let columns = ["Relay", "Kind", "Found on"].map(|name| Column::new(name, Role::Side));
@@ -243,6 +243,15 @@ fn a_table_gives_up_its_lesser_columns_first() {
             .1
             .ends_with("51 to 100 of 1,234; --all")
     );
+}
+
+#[test]
+fn what_a_reader_cannot_see_stands_right_for_a_screen_reader() {
+    // no step is missing between the title of the page and the head of a part
+    on_page(Part::Title("Text".into()), &["<h2>Text</h2>"]);
+    // a tag can have an empty name
+    let (page, _) = both(Part::Line(text("").to(Place::Kind(1)).into()), &SCREEN);
+    assert_eq!(page, "<p></p>");
 }
 
 #[test]

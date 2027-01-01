@@ -69,8 +69,11 @@ html { -webkit-text-size-adjust: 100%; background: var(--bg); }
 body { margin: 0; background: var(--bg); color: var(--ink); font: var(--t-md); font-variant-numeric: tabular-nums lining-nums; }
 h1, h2, h3, p, dl, dd, figure, ul, ol, pre, fieldset { margin: 0; padding: 0; border: 0; }
 ul, ol { list-style: none; }
-a { color: var(--accent); text-decoration: none; }
-a:hover { text-decoration: underline; text-underline-offset: 3px; }
+a { color: var(--accent); text-decoration: none; text-underline-offset: 3px; }
+/* between words the colour alone does not show a link; a list of links needs no line */
+:where(h1, p, dd, li) a { text-decoration: underline max(1px, .04em); }
+:where(.more, .pager, .pop, .key) a { text-decoration: none; }
+a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 b { font-weight: 650; }
 .w { max-width: calc(var(--page) + 2 * var(--gut)); margin: 0 auto; padding: 0 var(--gut); container: page / inline-size; }
@@ -81,7 +84,7 @@ b { font-weight: 650; }
 .sm { font: var(--t-sm); }
 .nb { white-space: nowrap; }
 .gap { margin-top: var(--s6); }
-#menu { display: none; }
+#menu, #all { display: none; } /* their labels stand on a narrow page only */
 .vh { position: absolute !important; width: 1px !important; height: 1px !important; min-width: 0; padding: 0 !important; border: 0 !important; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* controls */
@@ -128,7 +131,7 @@ section { margin-top: var(--s8); }
 .sec { border-top: var(--rule) solid var(--ink); padding: var(--s3) 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s4); }
 h2 { font: var(--t-h2); font-weight: 700; letter-spacing: -.015em; }
 h2.group { margin-top: 112px; font: 34px/40px var(--text); font-weight: 750; letter-spacing: -.02em; } h2.group + section { margin-top: var(--s4); } @media (max-width: 860px) { h2.group { margin-top: 72px; font-size: 27px; line-height: 34px; } }
-h3 { font: var(--t-md); font-weight: 650; padding: var(--s5) 0 var(--s1); } h3:first-child { padding-top: 0; }
+h3, section > h2 { font: var(--t-md); font-weight: 650; letter-spacing: normal; padding: var(--s5) 0 var(--s1); } :is(h3, section > h2):first-child { padding-top: 0; }
 h2 span { font-weight: 400; color: var(--muted); }
 .sec p { flex: 1 1 0; min-width: 180px; font: var(--t-sm); color: var(--ink-2); }
 .pop { position: relative; font: var(--t-sm); }
@@ -201,7 +204,7 @@ tbody .txt { white-space: normal; max-width: none; } @media (min-width: 861px) {
 .b rect { fill: var(--amount); }
 .b .has { fill: var(--has); }
 .days { width: 130px; min-width: 100px; vertical-align: middle; }
-.time { width: 46%; vertical-align: middle; } tr:has(.time) .nm > .mu { display: block; font: var(--t-sm); overflow: hidden; text-overflow: ellipsis; }
+.time { width: 46%; vertical-align: middle; } .below { display: block; font: var(--t-sm); overflow: hidden; text-overflow: ellipsis; }
 .time small { display: block; font: var(--t-xs); color: var(--muted); }
 .first { width: 9em; }
 
@@ -256,7 +259,7 @@ th .axis text { font: var(--t-sm); }
 .text { font: var(--t-lg); margin-bottom: var(--s5); max-width: 720px; overflow-wrap: anywhere; white-space: pre-line; }
 .text:has(+ .rest) { margin-bottom: var(--s3); } details.rest { margin-bottom: var(--s5); }
 .text.short { font: var(--t-h2); font-weight: 450; line-height: 1.45; }
-summary { cursor: pointer; color: var(--accent); }
+summary { line-height: 24px; cursor: pointer; color: var(--accent); }
 .code { font: var(--t-mono); background: var(--surface); border: 1px solid var(--line); padding: var(--s3) var(--s4); margin-top: var(--s2); overflow-x: auto; }
 .wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -271,7 +274,7 @@ summary { cursor: pointer; color: var(--accent); }
 .msg p { color: var(--ink-2); }
 .msg.err h2 { color: var(--err); }
 .sec + .two .msg { border: 0; padding-top: 0; }
-.msg ul { padding-top: var(--s2); }
+.msg ul { padding-top: var(--s2); line-height: 24px; }
 
 /* log in: one field, and nothing about the installation */
 .login { max-width: 380px; margin: 14vh auto; padding: 0 16px; }
@@ -313,7 +316,7 @@ summary { cursor: pointer; color: var(--accent); }
   .facts > * + * { order: -1; margin: 0 0 var(--s6); }      /* a relay, a user: the facts come before the field */
   .bar .in { gap: 0; padding-bottom: var(--s2); } .places .apart::before { display: none; } .bar label { display: block; margin-left: auto; line-height: 40px; padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--radius); }
   .bar #menu:focus-visible + label { outline: 2px solid var(--accent); } .bar form { padding: var(--s2) 0 0; }
-  #menu { display: block; } .places { display: none; } #menu:checked ~ .places { display: grid; grid-template-columns: 1fr 1fr; order: 4; width: 100%; gap: 0 var(--s4); padding-top: var(--s2); }
+  #menu, #all { display: block; } .places { display: none; } #menu:checked ~ .places { display: grid; grid-template-columns: 1fr 1fr; order: 4; width: 100%; gap: 0 var(--s4); padding-top: var(--s2); }
   .places a, .places .apart { line-height: 44px; margin: 0; border-top: 1px solid var(--line); } .places a[aria-current] { box-shadow: none; color: var(--accent); }
   .head { grid-template-columns: minmax(0, 1fr); padding: var(--s5) 0 var(--s4); } .head .asof { grid-column: 1; } .search input, .search button { height: 52px; font-size: 17px; padding: 0 var(--s4); }
   .key { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s4) var(--s3); } .key dt { white-space: normal; }
@@ -324,7 +327,7 @@ summary { cursor: pointer; color: var(--accent); }
   .filter label { flex-basis: 44%; } .filter .order, .filter:has(#all:checked) .x { display: block; } .filter .x { display: none; } .filter label.all { display: block; flex: 1 1 auto; color: var(--accent); line-height: var(--control); }
   .list thead .axis { display: none; } .list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .list tbody tr { display: flex; flex-wrap: wrap; gap: 1px var(--s4); padding: 11px 0; border-bottom: 1px solid var(--line); } .list tbody tr::before { content: ""; order: 3; flex: 1 0 100%; }
-  .list :is(tbody th, td) { order: 4; width: auto; padding: 0; border: 0; font: var(--t-sm); text-align: left; } .list :is(tbody th, td):empty { display: none; }
+  .list :is(tbody th, td) { order: 4; width: auto; padding: 0; border: 0; font: var(--t-sm); line-height: 24px; text-align: left; } /* 24px: a finger finds one link */ .list :is(tbody th, td):empty { display: none; }
   .list td[data-l]::before { content: attr(data-l) " "; color: var(--muted); }
   .list .lo { display: block; } .list .b.lo { display: none; }
   .list tbody .nm { order: 1; flex: 1 1 52%; min-width: 0; font: var(--t-md); font-weight: 550; white-space: normal; max-width: none; } .list tbody .txt { flex-basis: 100%; } .list tr:has(> .main) .txt { flex-basis: 52%; } .list tr:has(> .main[data-l]) .nm:not(.txt) { flex-basis: 40%; } .list .nm small { display: block; margin: 0; }

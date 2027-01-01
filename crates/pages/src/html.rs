@@ -261,7 +261,13 @@ fn section(page: &Page, section: &Section, out: &mut Markup) {
         out.raw("</div>");
     }
     for one in &section.parts {
-        part(one, out);
+        match one {
+            // no head stands between it and the title of the page
+            Part::Title(title) if section.name.is_empty() => {
+                out.raw("<h2>").text(title).raw("</h2>");
+            }
+            _ => part(one, out),
+        }
         if one.has_gap() {
             out.raw(r#"<p class="gaps">"#);
             bit(&crate::page::gap(), out);
@@ -340,13 +346,15 @@ fn bit(bit: &Bit, out: &mut Markup) {
         Look::Plain | Look::Way => ("", ""),
         Look::Strong => ("<b>", "</b>"),
         Look::Quiet => (r#"<span class="mu">"#, "</span>"),
+        Look::Below => (r#"<span class="mu below">"#, "</span>"),
         Look::Code => (r#"<span class="mono">"#, "</span>"),
         Look::Care => (r#"<span class="due">"#, "</span>"),
         Look::Sign(Sign::Unknown) => (r#"<span class="unk">"#, "</span>"),
         Look::Sign(sign) => (mark(sign), ""),
     };
     out.raw(open);
-    match &bit.to {
+    // a strange name can be empty, and nobody finds a link without a word
+    match bit.to.as_ref().filter(|_| !bit.text.trim().is_empty()) {
         Some(to) => out
             .raw("<a")
             .attr("href", &to.address())
@@ -485,10 +493,11 @@ fn label(column: &Column) -> Option<String> {
     })
 }
 
+/// It needs no `role`: the narrow form sets `display` on the rows, and each browser since Safari 17 keeps them a table.
 fn table(table: &Table, out: &mut Markup) {
-    out.raw(r#"<table class="list" role="table"><thead role="rowgroup"><tr role="row">"#);
+    out.raw(r#"<table class="list"><thead><tr>"#);
     for (i, column) in table.columns.iter().enumerate() {
-        out.raw(r#"<th role="columnheader""#).class(&class(column));
+        out.raw(r#"<th scope="col""#).class(&class(column));
         out.raw(match column.order {
             Some(Order::Up) => r#" aria-sort="ascending">"#,
             Some(Order::Down) => r#" aria-sort="descending">"#,
@@ -505,21 +514,16 @@ fn table(table: &Table, out: &mut Markup) {
         }
         out.raw("</th>");
     }
-    out.raw(r#"</tr></thead><tbody role="rowgroup">"#);
+    out.raw("</tr></thead><tbody>");
     for (i, row) in table.rows.iter().enumerate() {
-        out.raw(r#"<tr role="row""#)
-            .class(if is_rest(row) { "rest" } else { "" });
+        out.raw("<tr").class(if is_rest(row) { "rest" } else { "" });
         if let Some(anchor) = table.anchors.get(i) {
             out.attr("id", anchor);
         }
         out.raw(">");
         for (column, value) in table.columns.iter().zip(row) {
             let names = matches!(column.role, Role::Name | Role::Words);
-            out.raw(if names {
-                r#"<th role="rowheader""#
-            } else {
-                r#"<td role="cell""#
-            });
+            out.raw(if names { r#"<th scope="row""# } else { "<td" });
             out.class(&class(column));
             let empty = matches!(value, Cell::Line(line) if line.is_empty());
             if let (Some(label), false) = (label(column), empty) {

@@ -324,6 +324,10 @@ impl Part {
                 let first = cut(&mut layers.start, layers.step, &mut layers.values, n);
                 first.map(|date| layers.step.name(date))
             }),
+            // a head over no rows says nothing
+            Part::Table(table) if table.rows.is_empty() => {
+                return vec![Part::Line(text("None.").into())];
+            }
             // the counts of a table stand on one time
             Part::Table(table) => {
                 let all = table
@@ -407,6 +411,8 @@ pub enum Look {
     /// The number that a person comes for.
     Strong,
     Quiet,
+    /// Quiet, on a line of its own under the name of a row.
+    Below,
     /// An id, an address, a command.
     Code,
     /// A word that only leads on to another page; a terminal leaves it out.
@@ -462,6 +468,10 @@ pub fn strong(text: impl Into<String>) -> Bit {
 
 pub fn quiet(text: impl Into<String>) -> Bit {
     Bit::new(text, Look::Quiet)
+}
+
+pub fn below(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Below)
 }
 
 pub fn code(text: impl Into<String>) -> Bit {
