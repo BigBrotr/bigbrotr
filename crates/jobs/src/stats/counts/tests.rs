@@ -1,4 +1,4 @@
-use super::{Count, Last, Old, Slice, Standing, due_count, slices};
+use super::{Count, Last, Old, Slice, Standing, due_count, mirrors, most_events, slices};
 
 /// Counted up to the day 100 from the day 90 on, with the removal 7, and two months that can be counted again.
 fn counted() -> Standing {
@@ -203,4 +203,27 @@ fn slices_hold_every_hour() {
     for (hours, want) in cases {
         assert_eq!(slices(hours, 10), want, "{hours:?}");
     }
+}
+
+// Property: the relay with most events comes first, then always the one that adds most to those before it, of two that add the
+// same the one with the lower number, and none that adds nothing. Source of truth: the sets, by hand.
+#[test]
+fn each_relay_adds_what_those_before_it_lack() {
+    let sets = [
+        (vec![1, 2], 10),
+        (vec![2, 3], 5),
+        (vec![3], 4),
+        (vec![4, 5], 4),
+        (vec![1], 1),
+    ];
+    assert_eq!(most_events(&sets), (vec![2, 3, 4, 1], vec![15, 4, 4, 1]));
+    assert_eq!(most_events(&[]), (Vec::new(), Vec::new()));
+}
+
+// Property: relays that are mirrors of each other, also by way of a third one, are all of the one with the lowest number.
+// Source of truth: the pairs, by hand.
+#[test]
+fn mirrors_of_mirrors_are_one() {
+    let pairs = [(3, 9), (2, 5), (5, 9), (7, 8)];
+    assert_eq!(mirrors(&pairs), (vec![3, 5, 8, 9], vec![2, 2, 7, 2]));
 }

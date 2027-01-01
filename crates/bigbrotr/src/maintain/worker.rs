@@ -16,8 +16,9 @@ use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
 use bigbrotr_jobs::nip85;
+use bigbrotr_jobs::stats::counts::{self, Limits};
 use bigbrotr_jobs::stats::run::{self as block, Session};
-use bigbrotr_jobs::stats::{counts, day, health, rebuild as tables};
+use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::door::{self, What};
@@ -647,7 +648,7 @@ impl Worker {
 
     /// The next day of the counts, or a month of them again from nothing.
     async fn counts(&self, now: SystemTime) -> Result<Turn, Error> {
-        let run = counts::run(self.job(Full::EndsLast), now, self.k());
+        let run = counts::run(self.job(Full::EndsLast), now, Limits::of(self.k()));
         let Some(done) = Box::pin(run).await? else {
             return Ok(Turn::Waits(Waits::Other));
         };

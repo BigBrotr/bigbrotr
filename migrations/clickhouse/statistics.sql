@@ -96,6 +96,16 @@ CREATE TABLE IF NOT EXISTS pubkeys_changed (
   now     Array(Tuple(month UInt32, day UInt16, kind UInt16, events Int64)) COMMENT 'What it signed, as it is now.'
 ) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
+-- One event in some, since the start of the last full month, with the relays that have it
+CREATE TABLE IF NOT EXISTS sampled (
+  number  UInt32         COMMENT 'counted.number.',
+  event   UInt32         COMMENT 'The event: its number in the sample.',
+  month   UInt32         COMMENT 'Month of created_at.',
+  day     UInt16         COMMENT 'Day of created_at, from 1970-01-01.',
+  pubkey8 FixedString(8) COMMENT 'The first 8 bytes of the pubkey; zeros: only the id is known.',
+  relays  Array(UInt32)  COMMENT 'The relays that have it.'
+) ENGINE = MergeTree PARTITION BY number ORDER BY tuple() SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)

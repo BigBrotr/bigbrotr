@@ -16,6 +16,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::clock;
@@ -43,9 +45,10 @@ pub enum From {
     Receipts,
     /// The days of each pubkey of which one changed (`pubkeys_changed`).
     Pubkeys,
-    /// The 30 days up to the counted one: the whole state each time, less what was said before. A result by day is made with a
-    /// month from nothing for each day of it, too: what came later than 30 days after is in it from then on.
-    Last30Days,
+    /// What the record says now, of the last 30 days, of the last full month or of the newest lists: the whole state each time,
+    /// less what was said before. One with days in its key is made with a month from nothing for each day of it, too: what came
+    /// later than 30 days after is in it from then on.
+    State,
 }
 
 /// Each result with its sums: every other column is its key. In the order in which a count makes them.
@@ -70,17 +73,13 @@ pub const RESULTS: &[(&str, &[&str], From)] = &[
     ("pubkey_volume", &["pubkeys", "events"], From::Pubkeys),
     ("pubkey_cohort", &["pubkeys"], From::Pubkeys),
     ("pubkey_life", &["pubkeys"], From::Pubkeys),
-    ("pubkeys_30_days", &["pubkeys", "events"], From::Last30Days),
+    ("pubkeys_30_days", &["pubkeys", "events"], From::State),
     (
         "tag_30_days",
         &["events", "pubkeys", "tag_values"],
-        From::Last30Days,
+        From::State,
     ),
-    (
-        "tag_value_30_days",
-        &["events", "pubkeys"],
-        From::Last30Days,
-    ),
+    ("tag_value_30_days", &["events", "pubkeys"], From::State),
     (
         "cited_day",
         &[
@@ -91,8 +90,16 @@ pub const RESULTS: &[(&str, &[&str], From)] = &[
             "quotes",
             "zaps",
         ],
-        From::Last30Days,
+        From::State,
     ),
+    ("lost_30_days", &["copies"], From::State),
+    ("deletion_day", &["copies", "held"], From::State),
+    ("pubkey_followers", &["pubkeys", "follows"], From::State),
+    ("relay_lists", &["pubkeys", "writes"], From::State),
+    ("events_on_lists", &["events", "found"], From::State),
+    ("group_month", &["events", "alone"], From::State),
+    ("copies_apart", &["events"], From::State),
+    ("relays_for_most", &["events"], From::State),
 ];
 
 fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
@@ -101,13 +108,11 @@ fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str]
 }
 
 const LOCK: &str = "counts";
-const WORKING: [&str; 3] = ["touched", "changed", "pubkeys_changed"];
+const WORKING: [&str; 4] = ["touched", "changed", "pubkeys_changed", "sampled"];
 /// Every so many days a month is counted from nothing.
 const MONTH_EVERY: u16 = 7;
 /// So many days after its end, the days of a month have one number, that of its last day.
 const DAYS_KEPT: u16 = 90;
-/// The rows of `touched` that one slice takes at most: about 1 GB of memory.
-const SLICE: u64 = 2_000_000;
 /// The rows of `pubkey_day` of which the pubkeys are counted at once: about 1 GB of memory.
 const PUBKEY_DAYS: u64 = 7_000_000;
 const HOUR: u64 = 3_600;
@@ -118,6 +123,32 @@ const OPEN_RESTS: u64 = 10;
 const OPEN_EVERY: u64 = 60;
 /// The question where the counts stand.
 const LAST: &str = "counts_last";
+
+/// How much a count takes at once, and of how much it takes a sample.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The rows of `touched` in one slice.
+    pub slice: u64,
+    /// The sets of relays are counted on all events when the last full month and the last 30 days have at most so many:
+    /// with 2 threads and 4 GB, 12 M events took 2.3 GiB and 2.5 minutes, 24 M 2.3 GiB and 5 minutes, 47 M 2.7 GiB and 12 minutes;
+    pub whole: u64,
+    /// ...and else on one in so many.
+    pub sample: u8,
+    /// Relays with fewer events in common in a month are no mirrors.
+    pub mirror: u64,
+}
+
+impl Limits {
+    /// Of a machine that can take `rows` at once; 2 M of them are about 1 GB of memory.
+    pub fn of(rows: u64) -> Limits {
+        Limits {
+            slice: rows.min(2_000_000),
+            whole: 40_000_000,
+            sample: 16,
+            mirror: 10_000,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Count {
@@ -152,6 +183,7 @@ struct Last {
     map: u32,
     removal: u64,
     first_day: u16,
+    sample: u8,
     /// Of the last month that was counted from nothing.
     month_day: Option<u16>,
     month: Option<u32>,
@@ -280,9 +312,9 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     Ok(due_count(&standing(job, &session, now).await?).is_some())
 }
 
-/// Makes the count that is due at `now`, in slices of at most `most` rows. `None`: there is none, another process counts,
+/// Makes the count that is due at `now`. `None`: there is none, another process counts,
 /// or a removal went between, and the next run begins again.
-pub async fn run(job: Job<'_>, now: SystemTime, most: u64) -> Result<Option<Done>, Error> {
+pub async fn run(job: Job<'_>, now: SystemTime, limits: Limits) -> Result<Option<Done>, Error> {
     let session = Session::open(job).await?;
     if !session.try_lock(LOCK).await? {
         return Ok(None);
@@ -291,7 +323,7 @@ pub async fn run(job: Job<'_>, now: SystemTime, most: u64) -> Result<Option<Done
     let standing = standing(job, &session, now).await?;
     let mut done = None;
     if let Some(count) = due_count(&standing)
-        && let Some(wrong) = one(job, &session, &standing, count, now, most.min(SLICE)).await?
+        && let Some(wrong) = one(job, &session, &standing, count, now, limits).await?
     {
         done = Some(Done {
             count,
@@ -367,7 +399,7 @@ async fn one(
     standing: &Standing,
     count: Count,
     now: SystemTime,
-    most: u64,
+    limits: Limits,
 ) -> Result<Option<Wrong>, Error> {
     // Before the first count the results hold nothing, so no removal up to now has anything to take out of them.
     let last = standing.last.clone().unwrap_or_else(|| Last {
@@ -434,13 +466,13 @@ async fn one(
     };
     let run =
         async |file: &str, more: &[(&str, Value)]| run_sql(sql::load(file)?, file, more).await;
-    let end = async |wrong: u64| {
-        let ended = clock::now_ms();
-        run(
-            "counts_end",
-            &[("wrong", wrong.into()), ("ended", ended.into())],
-        )
-        .await
+    let end = async |wrong: u64, sample: u8| {
+        let row = [
+            ("wrong", wrong.into()),
+            ("sample", sample.into()),
+            ("ended", clock::now_ms().into()),
+        ];
+        run("counts_end", &row).await
     };
 
     forget(job, session).await?;
@@ -448,7 +480,7 @@ async fn one(
         for (table, ..) in RESULTS {
             statement(job, session, &fold(table), &params, "counts_fold").await?;
         }
-        end(0).await?;
+        end(0, last.sample).await?;
         return Ok(Some(Vec::new()));
     }
     run("counts_touched", &[]).await?;
@@ -460,7 +492,7 @@ async fn one(
     }
     const HOURS: &str = "counts_hours";
     let hours: Vec<(u64, u64)> = read(job, sql::load(HOURS)?, &params, HOURS).await?;
-    for Slice { a, b, part, parts } in slices(&hours, most) {
+    for Slice { a, b, part, parts } in slices(&hours, limits.slice) {
         empty(job, session, "changed", number).await?;
         let slice = [
             ("a", a.into()),
@@ -543,12 +575,35 @@ async fn one(
             (first * 24 * HOUR, (u64::from(day) + 1) * 24 * HOUR - 1)
         }
     };
-    for (table, _) in of(From::Last30Days) {
-        run(table, &[("a", a.into()), ("b", b.into())]).await?;
+    const EVENTS: &str = "counts_sample";
+    let events: Vec<u64> = read(job, sql::load(EVENTS)?, &params, EVENTS).await?;
+    let sample = match events.iter().sum::<u64>() <= limits.whole {
+        true => 1,
+        false => limits.sample,
+    };
+    run("sampled", &[("sample", sample.into())]).await?;
+    const SETS: &str = "relay_sets";
+    let sets: Vec<(Vec<u32>, u64)> = read(job, sql::load(SETS)?, &params, SETS).await?;
+    let (relays, adds) = most_events(&sets);
+    const MIRRORS: &str = "mirrors";
+    let least = ("mirror", limits.mirror.into());
+    let pairs: Vec<_> = params.iter().cloned().chain([least]).collect();
+    let pairs: Vec<(u32, u32)> = read(job, sql::load(MIRRORS)?, &pairs, MIRRORS).await?;
+    let (mirrors, of_mirror) = mirrors(&pairs);
+    let state = [
+        ("a", a.into()),
+        ("b", b.into()),
+        ("relays", relays.into()),
+        ("adds", adds.into()),
+        ("mirrors", mirrors.into()),
+        ("of", of_mirror.into()),
+    ];
+    for (table, _) in of(From::State) {
+        run(table, &state).await?;
     }
     let mut wrong = Wrong::new();
     if month.is_some() {
-        let lasting = RESULTS.iter().filter(|r| r.2 != From::Last30Days);
+        let lasting = RESULTS.iter().filter(|r| r.2 != From::State);
         let left = lasting.map(|(table, sums, _)| left(table, sums));
         let sql = left.collect::<Vec<_>>().join(" UNION ALL ");
         wrong = read(job, &sql, &params, "counts_wrong").await?;
@@ -558,7 +613,7 @@ async fn one(
         return Ok(None);
     }
     let rows: u64 = wrong.iter().map(|(_, n)| n).sum();
-    end(rows).await?;
+    end(rows, sample).await?;
     statement(
         job,
         session,
@@ -571,6 +626,56 @@ async fn one(
         empty(job, session, table, number).await?;
     }
     Ok(Some(wrong))
+}
+
+/// The relay with the most events, then each time the one that adds the most to those before it, and what each adds. Of two
+/// that add as much it is the one with the lower number. `sets`: the relays that have the same events, and how many these are.
+fn most_events(sets: &[(Vec<u32>, u64)]) -> (Vec<u32>, Vec<u64>) {
+    let mut left: BTreeMap<u32, (u64, Vec<usize>)> = BTreeMap::new();
+    for (n, (relays, events)) in sets.iter().enumerate() {
+        for relay in relays {
+            let (adds, its) = left.entry(*relay).or_default();
+            *adds += events;
+            its.push(n);
+        }
+    }
+    let mut is_had = vec![false; sets.len()];
+    let mut order = (Vec::new(), Vec::new());
+    while let Some((&relay, &(adds, _))) =
+        (left.iter()).max_by_key(|(relay, (adds, _))| (*adds, Reverse(**relay)))
+        && adds > 0
+    {
+        order.0.push(relay);
+        order.1.push(adds);
+        for n in left.remove(&relay).map(|(_, its)| its).unwrap_or_default() {
+            if !std::mem::replace(&mut is_had[n], true) {
+                for other in &sets[n].0 {
+                    if let Some((adds, _)) = left.get_mut(other) {
+                        *adds -= sets[n].1;
+                    }
+                }
+            }
+        }
+    }
+    order
+}
+
+/// Each relay that is a mirror of one with a lower number, and the lowest of them. A mirror of a mirror is one too.
+fn mirrors(pairs: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
+    let mut of: BTreeMap<u32, u32> = BTreeMap::new();
+    let first = |of: &BTreeMap<u32, u32>, mut relay| {
+        while let Some(lower) = of.get(&relay) {
+            relay = *lower;
+        }
+        relay
+    };
+    for (one, other) in pairs {
+        let (one, other) = (first(&of, *one), first(&of, *other));
+        if one != other {
+            of.insert(one.max(other), one.min(other));
+        }
+    }
+    of.keys().map(|relay| (*relay, first(&of, *relay))).unzip()
 }
 
 /// Deletes the rows that do not count: those of a count that stopped, and those that a fold replaced. A fold leaves them to
