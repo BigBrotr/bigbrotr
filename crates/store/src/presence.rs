@@ -323,7 +323,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
                  argMax(r.read_back_to, r.ended_at) AS read_back_to, any(r.created_to) AS created_to, \
                  any(r.kinds) AS kinds \
                FROM readings AS r GROUP BY relay_url_id, started_at, looks_at \
-               HAVING is_live OR read_back_to < created_to ORDER BY relay_url_id, started_at, looks_at \
+               HAVING if(is_live, started_ms < ended_ms, read_back_to < created_to) ORDER BY relay_url_id, started_at, looks_at \
                SETTINGS optimize_aggregation_in_order = 1, max_threads = 2";
     let rows = store.clickhouse().query(sql).fetch::<Row>();
     let looked = |r: Row| Looked {

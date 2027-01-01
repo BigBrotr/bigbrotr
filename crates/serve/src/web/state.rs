@@ -71,6 +71,7 @@ pub fn outcome(of: ReadingOutcome) -> &'static str {
         ReadingOutcome::Complete => "complete",
         ReadingOutcome::Interrupted => "interrupted",
         ReadingOutcome::Refused => "refused",
+        ReadingOutcome::Open => "open",
     }
 }
 
@@ -78,7 +79,7 @@ pub fn outcome(of: ReadingOutcome) -> &'static str {
 pub fn read(of: ReadingOutcome) -> Html {
     let form = match of {
         ReadingOutcome::Complete => Lens::Ok,
-        ReadingOutcome::Interrupted => Lens::Part,
+        ReadingOutcome::Interrupted | ReadingOutcome::Open => Lens::Part,
         ReadingOutcome::Refused => Lens::Down,
     };
     lens(form, outcome(of))

@@ -373,7 +373,11 @@ impl Windows {
         };
         let read = covered(with(ReadingOutcome::Complete));
         let mut list = Vec::new();
-        for outcome in [ReadingOutcome::Interrupted, ReadingOutcome::Refused] {
+        for outcome in [
+            ReadingOutcome::Open,
+            ReadingOutcome::Interrupted,
+            ReadingOutcome::Refused,
+        ] {
             let asked = union(with(outcome).flat_map(|(ranges, _): (Vec<Range>, _)| ranges));
             list.extend(within(&without(&asked, &read), range, outcome));
         }
@@ -410,6 +414,7 @@ fn word(outcome: ReadingOutcome) -> &'static str {
         ReadingOutcome::Complete => "complete",
         ReadingOutcome::Interrupted => "interrupted",
         ReadingOutcome::Refused => "refused",
+        ReadingOutcome::Open => "open",
     }
 }
 

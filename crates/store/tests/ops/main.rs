@@ -111,12 +111,7 @@ pub fn read(relay: RelayId, window: Window, until_ms: i64) -> ReadingRows {
         relay,
         started_ms: until_ms - 60_000,
         ended_ms: until_ms,
-        of: What::Past {
-            listed: None,
-            window,
-            end: End::Complete,
-            judged: Judged::default(),
-        },
+        of: What::past(window, End::Complete, None, Judged::default()),
         access: Access::Anon,
         kinds: KindRuns::all(),
         received: 0,

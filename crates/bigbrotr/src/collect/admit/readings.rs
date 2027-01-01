@@ -13,7 +13,7 @@ use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::KnownId;
 use bigbrotr_store::presence::{Copy, Place};
 use bigbrotr_store::writer::{
-    Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What,
+    Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What,
 };
 use tokio::sync::oneshot;
 
@@ -132,9 +132,11 @@ impl Readings {
 
     pub(super) fn began(&mut self, b: Began) {
         if b.looks_at == LooksAt::Live {
+            let hears = Told::Hears(b.relay, b.started_ms, kinds(&b));
+            self.out.told.push(hears);
             self.out
-                .told
-                .push(Told::Hears(b.relay, b.started_ms, kinds(&b)));
+                .items
+                .extend(rows(&live_row(&b, None, Stop::Open), &[]));
             self.live.insert(b.relay, b);
             return;
         }
@@ -232,7 +234,9 @@ impl Readings {
     /// A live reading goes on.
     pub(super) fn so_far(&mut self, e: &Ended) {
         if let Some(b) = self.live.get(&e.relay) {
-            self.out.items.extend(rows(&live_row(b, e, None), &[]));
+            self.out
+                .items
+                .extend(rows(&live_row(b, Some(e), Stop::Open), &[]));
         }
     }
 
@@ -241,11 +245,13 @@ impl Readings {
             let Some(b) = self.live.remove(&e.relay) else {
                 return;
             };
-            let why = match e.end {
-                End::Short { reason, .. } if reason != Reason::Stopped => Some(reason),
-                _ => None,
+            let stop = match e.end {
+                End::Short { reason, .. } if reason != Reason::Stopped => Stop::Short(reason),
+                _ => Stop::Whole,
             };
-            self.out.items.extend(rows(&live_row(&b, &e, why), &[]));
+            self.out
+                .items
+                .extend(rows(&live_row(&b, Some(&e), stop), &[]));
             self.out.told.push(Told::Looked(Looked {
                 relay: e.relay,
                 access: e.access,
@@ -315,8 +321,7 @@ impl Readings {
         if let Some((from, gone)) = step.judged {
             open.judged = open.judged.min(from);
             open.rooms.retain(|(until, _)| *until < from);
-            // What stopped it is not known yet: a later row says it.
-            let row = open.row(Reason::Stopped);
+            let row = open.row(Stop::Open);
             self.out.items.extend(rows(&row, &gone));
             self.out.told.push(Told::Looked(Looked {
                 relay,
@@ -373,28 +378,29 @@ impl Readings {
             End::Short { reason, .. } => reason,
             End::Complete => Reason::Stopped,
         };
-        let row = open.row(why);
+        let row = open.row(Stop::Short(why));
         self.out.items.extend(rows(&row, &[]));
-        if let What::Past { end, .. } = row.of {
-            e.end = end;
-        }
+        e.end = match open.is_whole() {
+            true => End::Complete,
+            false => End::Short {
+                reached: open.judged,
+                reason: why,
+            },
+        };
         let is_new = open.past.is_new();
         self.out.told.push(Told::Ended { e, is_new });
     }
 }
 
 impl Open {
-    /// Its row as far as it is judged; `why` it is not whole, if it is not.
-    fn row(&mut self, why: Reason) -> Reading {
+    fn is_whole(&self) -> bool {
+        self.judged <= self.began.window.t_from
+    }
+
+    /// Its row as far as it is judged; `stop` holds when it is not whole.
+    fn row(&mut self, stop: Stop) -> Reading {
         let (began, e) = (&self.began, self.so_far.as_ref());
         self.row_ms = e.map_or(0, |e| e.ended_ms).max(self.row_ms + 1);
-        let end = match self.judged <= began.window.t_from {
-            true => End::Complete,
-            false => End::Short {
-                reached: self.judged,
-                reason: why,
-            },
-        };
         Reading {
             relay: began.relay,
             started_ms: began.started_ms,
@@ -402,7 +408,8 @@ impl Open {
             of: What::Past {
                 listed: e.and_then(|e| e.listed),
                 window: began.window,
-                end,
+                reached: self.judged.clamp(began.window.t_from, began.window.t_to),
+                stop,
                 judged: Judged {
                     unserved: e.map_or(0, |e| e.unserved),
                     ..self.past.found()
@@ -417,17 +424,18 @@ impl Open {
     }
 }
 
-fn live_row(b: &Began, e: &Ended, why: Option<Reason>) -> Reading {
+/// `e`: what it heard up to now; `None` at its start.
+fn live_row(b: &Began, e: Option<&Ended>, stop: Stop) -> Reading {
     Reading {
         relay: b.relay,
         started_ms: b.started_ms,
-        ended_ms: e.ended_ms,
-        of: What::Live(why),
+        ended_ms: e.map_or(b.started_ms, |e| e.ended_ms),
+        of: What::Live(stop),
         access: b.access,
         kinds: kinds(b),
-        received: e.received,
-        rejected: rejected(Some(e)),
-        bytes: e.bytes,
+        received: e.map_or(0, |e| e.received),
+        rejected: rejected(e),
+        bytes: e.map_or(0, |e| e.bytes),
     }
 }
 

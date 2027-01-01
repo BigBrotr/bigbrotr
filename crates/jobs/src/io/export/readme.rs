@@ -289,10 +289,11 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
     limits.extend(manifest.coverage.as_ref().map(|coverage| {
         let of = coverage.readings;
         let ended = format!(
-            "The coverage: {} got to the end, {} were interrupted and {} refused.",
+            "The coverage: {} got to the end, {} were interrupted, {} refused, and of {} no end was seen.",
             counted(of.complete, "reading"),
             thousands(of.interrupted),
-            thousands(of.refused)
+            thousands(of.refused),
+            thousands(of.open)
         );
         match &coverage.months {
             Some([first, last]) => format!(

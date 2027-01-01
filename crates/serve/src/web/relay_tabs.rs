@@ -627,7 +627,8 @@ impl Reading {
     }
 }
 
-const OUTCOMES: [ReadingOutcome; 3] = [
+const OUTCOMES: [ReadingOutcome; 4] = [
+    ReadingOutcome::Open,
     ReadingOutcome::Complete,
     ReadingOutcome::Interrupted,
     ReadingOutcome::Refused,

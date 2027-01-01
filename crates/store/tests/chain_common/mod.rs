@@ -170,12 +170,7 @@ pub(crate) fn reading(relay: RelayId, window: Window, nth: i64) -> Reading {
         relay,
         started_ms: STARTED_MS + nth,
         ended_ms: STARTED_MS + nth + LASTED_MS,
-        of: What::Past {
-            listed: None,
-            window,
-            end: End::Complete,
-            judged: Judged::default(),
-        },
+        of: What::past(window, End::Complete, None, Judged::default()),
         access: Access::Anon,
         kinds: KindRuns::all(),
         received: 0,

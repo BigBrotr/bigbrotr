@@ -43,7 +43,7 @@ use crate::url::ClickHouseUrl;
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, PresenceChange, Reading, ReadingRows,
-    Refused, StateLogRow, What, Writer, lower, lower_to,
+    Refused, StateLogRow, Stop, What, Writer, lower, lower_to,
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
@@ -1250,7 +1250,7 @@ pub fn heard(relay: RelayId, started_ms: i64, ended_ms: i64) -> ReadingRows {
         relay,
         started_ms,
         ended_ms,
-        of: What::Live(None),
+        of: What::Live(Stop::Open),
         access: Access::Anon,
         kinds: KindRuns::all(),
         received: 0,

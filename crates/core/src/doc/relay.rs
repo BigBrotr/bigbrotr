@@ -1154,11 +1154,13 @@ pub struct ReadingsDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ReadingOutcome {
-    /// It got to its end. One of live that goes on has this word too.
+    /// It got to its end.
     Complete,
     Interrupted,
     /// The relay said no.
     Refused,
+    /// No end was seen: it goes on, or the program was killed.
+    Open,
 }
 
 /// One reading of a relay: what was asked, how far it got, and why it ended.

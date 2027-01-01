@@ -338,7 +338,7 @@ impl Source {
         &self,
         job: Job<'_>,
         select: &Select,
-    ) -> Result<(u64, u64, u64, Option<u64>, Option<u64>), Error> {
+    ) -> Result<(u64, u64, u64, u64, Option<u64>, Option<u64>), Error> {
         let sql = self.fill(include_str!("sql/covered.sql"), select, Form::Parquet, "1");
         let found = run::rows(
             job,

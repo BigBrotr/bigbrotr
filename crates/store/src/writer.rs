@@ -51,7 +51,7 @@ pub(crate) use live::journals as live_journals;
 pub use live::whole_journal;
 use live::{Kept, Unsynced};
 use presence::{ChangeKey, ChangeRow, ReadingRow};
-pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What};
+pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What};
 pub(crate) use stopped::{Leaving, Runs};
 
 use self::doubt::DOUBT;

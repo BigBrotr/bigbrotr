@@ -18,7 +18,7 @@ use bigbrotr_store::migrations::Target;
 use bigbrotr_store::presence::{self, Copy};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
-    Epoch, Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, What,
+    Epoch, Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What,
 };
 use bigbrotr_store::{Error, Store};
 use futures_util::{Stream, TryStreamExt};
@@ -89,12 +89,7 @@ fn reading(relay: RelayId, window: Window, end: End, started_ms: i64) -> Reading
         relay,
         started_ms,
         ended_ms: started_ms + 60_000,
-        of: What::Past {
-            listed: None,
-            window,
-            end,
-            judged: Judged::default(),
-        },
+        of: What::past(window, end, None, Judged::default()),
         access: Access::Anon,
         kinds: KindRuns::all(),
         received: 0,
@@ -264,10 +259,59 @@ fn only_a_reading_that_looked_says_that_a_copy_vanished() {
 }
 
 fn live() -> Reading {
+    live_from(RelayId(7), NOON)
+}
+
+fn live_from(relay: RelayId, started_ms: i64) -> Reading {
     Reading {
-        of: What::Live(None),
-        ..reading(RelayId(7), Window::EMPTY, End::Complete, NOON)
+        of: What::Live(Stop::Open),
+        ..reading(relay, Window::EMPTY, End::Complete, started_ms)
     }
+}
+
+// Property: a reading says an end only when one was seen. One that goes on is `open`, without a reason, and so it stays after
+// a kill; one that read all is complete, whatever stopped it there. Source of truth: the cases by hand.
+#[tokio::test]
+async fn a_reading_says_only_the_end_that_was_seen() {
+    let db = TempDb::new().await;
+    let relay = relays(&db, 1).await[0];
+    let window = Window {
+        t_from: 1_000,
+        t_to: 9_000,
+    };
+    let past = |reached, stop| What::Past {
+        listed: None,
+        window,
+        reached,
+        stop,
+        judged: Judged::default(),
+    };
+    let lost = Stop::Short(Reason::ConnectionLost);
+    let cases = [
+        (What::Live(Stop::Open), "open", ""),
+        (What::Live(lost), "interrupted", "connection-lost"),
+        (What::Live(Stop::Whole), "complete", ""),
+        (past(5_000, Stop::Open), "open", ""),
+        (past(5_000, lost), "interrupted", "connection-lost"),
+        (past(1_000, Stop::Open), "complete", ""),
+        (past(1_000, lost), "complete", ""),
+    ];
+    let mut epoch = testkit::epoch(0);
+    for (n, (of, ..)) in (0..).zip(&cases) {
+        let r = Reading {
+            of: of.clone(),
+            ..live_from(relay, NOON + n * HOUR)
+        };
+        epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
+    }
+    let mut writer = db.writers().await.bulk;
+    testkit::commit(&mut writer, &mut seal(epoch, NOON + 9 * HOUR))
+        .await
+        .unwrap();
+    let sql = "SELECT toString(outcome), toString(reason) FROM readings ORDER BY started_at";
+    let rows: Vec<(String, String)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    let said = cases.map(|(_, outcome, reason)| (outcome.to_owned(), reason.to_owned()));
+    assert_eq!(rows, said);
 }
 
 // Property: an event that comes from a relay needs a row when it vanished there before, when it was only announced and is
@@ -454,11 +498,15 @@ async fn a_start_reads_back_what_was_looked_at() {
     }
     let nothing = reading(relay, window, short(9_000), NOON + HOUR);
     let live = Reading {
-        of: What::Live(Some(Reason::ConnectionLost)),
+        of: What::Live(Stop::Short(Reason::ConnectionLost)),
         ..reading(relay, window, End::Complete, NOON + 2 * HOUR)
     };
+    let begins = Reading {
+        ended_ms: NOON + 4 * HOUR,
+        ..live_from(relay, NOON + 4 * HOUR)
+    };
     let mut epoch = testkit::epoch(0);
-    for r in [&nothing, &live] {
+    for r in [&nothing, &live, &begins] {
         epoch.push_reading(ReadingRows::new(r, &[]).unwrap());
     }
     testkit::commit(&mut writer, &mut seal(epoch, NOON + 3 * HOUR))

@@ -982,12 +982,13 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
 /// What the readings of the folder say: how they ended, and the months that those of the past got through.
 async fn coverage(job: Job<'_>, select: &Select) -> Result<Coverage, Stop> {
     let [_, readings, ..] = &SOURCES;
-    let (complete, interrupted, refused, first, last) = readings.covered(job, select).await?;
+    let (complete, interrupted, refused, open, first, last) = readings.covered(job, select).await?;
     Ok(Coverage {
         readings: Readings {
             complete,
             interrupted,
             refused,
+            open,
         },
         months: first
             .zip(last)

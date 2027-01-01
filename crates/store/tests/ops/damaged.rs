@@ -529,7 +529,11 @@ async fn bad_registry_stops() {
     let byte = data_file(&target, &host.piece).await;
     for (path, cut, names) in [
         (byte, false, "hosts"),
-        (files(&m, "relay"), false, "the PostgreSQL table relay"),
+        (
+            files(&m, "relay_url"),
+            false,
+            "the PostgreSQL table relay_url",
+        ),
         (files(&m, "job"), true, "the PostgreSQL table job"),
     ] {
         let good = target.get(&path).await.unwrap().unwrap();
@@ -586,9 +590,9 @@ async fn bad_registry_stops() {
     }
 
     // The second backup lacks its own registry file too: the first one is named; and that one is not there: none is.
-    let relay_2 = files(&manifest(&target, &second).await, "relay");
-    let relay_1 = files(&manifest(&target, &first).await, "relay");
-    target.delete(&files(&m, "relay")).await.unwrap();
+    let relay_2 = files(&manifest(&target, &second).await, "relay_url");
+    let relay_1 = files(&manifest(&target, &first).await, "relay_url");
+    target.delete(&files(&m, "relay_url")).await.unwrap();
     target.delete(&relay_2).await.unwrap();
     let e = restore::plan(b.store(), &target, &third, None)
         .await

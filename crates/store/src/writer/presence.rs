@@ -41,16 +41,43 @@ pub struct Reading {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
-    /// What came from the start to the end; `None`: it goes on, or ended with the program as it should.
-    Live(Option<Reason>),
+    /// What came from the start to the end. One that ends with the program, as it should, is `Whole`.
+    Live(Stop),
     Past {
         /// The ids that the relay listed by NIP-77; `None`: it gave no list.
         listed: Option<u32>,
         /// The `created_at` that was asked.
         window: Window,
-        end: End,
+        /// All from this second up was read, and nothing below it.
+        reached: u64,
+        stop: Stop,
         judged: Judged,
     },
+}
+
+/// What is known of the end of a reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// None was seen: it goes on. After a kill this row stands, and is as true.
+    Open,
+    Short(Reason),
+    Whole,
+}
+
+impl What {
+    /// A reading of `window` that ended so.
+    pub fn past(window: Window, end: End, listed: Option<u32>, judged: Judged) -> What {
+        What::Past {
+            listed,
+            window,
+            reached: end.read(window).t_from,
+            stop: match end {
+                End::Short { reason, .. } => Stop::Short(reason),
+                End::Complete => Stop::Whole,
+            },
+            judged,
+        }
+    }
 }
 
 /// What a reading of the past found of the copies that were known, or announced.
@@ -74,11 +101,15 @@ impl Reading {
             What::Live(_) => false,
             What::Past {
                 window,
-                end,
+                reached,
                 judged,
                 ..
             } => {
-                reading::proves(end.read(*window), &self.kinds, c.created_at, c.kind)
+                let read = Window {
+                    t_from: *reached,
+                    ..*window
+                };
+                reading::proves(read, &self.kinds, c.created_at, c.kind)
                     && !judged.unread.contains(&c.created_at)
             }
         }
@@ -230,22 +261,26 @@ pub(super) struct ReadingRow {
 
 impl From<&Reading> for ReadingRow {
     fn from(r: &Reading) -> ReadingRow {
-        let (looks_at, listed, asked, reached, why, judged) = match r.of.clone() {
-            What::Live(why) => (LIVE, None, Window::EMPTY, 0, why, Judged::default()),
+        let (looks_at, listed, asked, reached, stop, judged) = match r.of.clone() {
+            What::Live(stop) => (LIVE, None, Window::EMPTY, 0, stop, Judged::default()),
             What::Past {
                 listed,
                 window,
-                end,
+                reached,
+                stop,
                 judged,
             } => {
-                let reached = end.read(window).t_from;
-                let why = match end {
-                    // One that got to its end is whole, whatever stopped it there.
-                    End::Short { reason, .. } if reached > window.t_from => Some(reason),
-                    _ => None,
-                };
-                (PAST, listed, window, reached, why, judged)
+                // One that got to its end is whole, whatever stopped it there.
+                let is_whole = reached <= window.t_from;
+                let stop = if is_whole { Stop::Whole } else { stop };
+                (PAST, listed, window, reached, stop, judged)
             }
+        };
+        let (outcome, reason) = match stop {
+            Stop::Whole => (1, String::new()),
+            Stop::Short(why) if why.is_refusal() => (3, why.word()),
+            Stop::Short(why) => (2, why.word()),
+            Stop::Open => (4, String::new()),
         };
         ReadingRow {
             relay_url_id: r.relay.0,
@@ -258,12 +293,8 @@ impl From<&Reading> for ReadingRow {
             read_back_to: reached,
             incomplete_created_at: judged.unread,
             ended_at: r.ended_ms,
-            outcome: match why {
-                None => 1,
-                Some(why) if why.is_refusal() => 3,
-                Some(_) => 2,
-            },
-            reason: why.map(Reason::word).unwrap_or_default(),
+            outcome,
+            reason,
             events_received: r.received,
             copies_compared: judged.compared,
             events_rejected: r.rejected.clone(),

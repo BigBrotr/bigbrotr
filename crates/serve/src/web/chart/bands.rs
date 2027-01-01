@@ -197,7 +197,7 @@ impl Span {
         match self.result {
             None => HOLE,
             Some(ReadingOutcome::Refused) => REFUSED,
-            Some(ReadingOutcome::Interrupted) => STOPPED,
+            Some(ReadingOutcome::Interrupted | ReadingOutcome::Open) => STOPPED,
             Some(ReadingOutcome::Complete) => COVERED,
         }
     }

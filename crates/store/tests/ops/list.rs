@@ -533,7 +533,7 @@ async fn proofs_on_an_empty_host() {
     target.put(&lost, bytes).await.unwrap();
 
     // A table that every restore needs: the older backup is the one to take.
-    let relay = m.postgres.iter().find(|f| f.table == "relay").unwrap();
+    let relay = m.postgres.iter().find(|f| f.table == "relay_url").unwrap();
     let path = m.path_of(relay);
     let bytes = target.get(&path).await.unwrap().unwrap();
     target.put(&path, bytes[1..].to_vec()).await.unwrap();

@@ -1037,7 +1037,7 @@ async fn waits_for_a_left_rewrite() {
     assert_eq!(report.stopped, None);
     assert_eq!(
         keys(&report.waiting),
-        vec![(Table::Events, part(a)), (Table::CopyChanges, part(b))]
+        vec![(Table::CopyChanges, part(b)), (Table::Events, part(a))]
     );
     assert_eq!(parts(&db, Table::Events, part(a)).await, ev);
     assert_eq!(parts(&db, Table::CopyChanges, part(b)).await, si);

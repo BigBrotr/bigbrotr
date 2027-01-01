@@ -106,6 +106,8 @@ pub struct Readings {
     pub complete: u64,
     pub interrupted: u64,
     pub refused: u64,
+    /// No end was seen.
+    pub open: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,7 +526,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "outcome",
                 "VARCHAR",
-                "complete: it got to its end; interrupted; refused: the relay said no.",
+                "complete: it got to its end; interrupted; refused: the relay said no; open: no end was seen, as it went on or the program was killed.",
             ),
             col(
                 "reason",

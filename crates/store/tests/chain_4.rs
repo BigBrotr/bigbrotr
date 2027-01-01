@@ -11,7 +11,7 @@ use bigbrotr_core::{Access, Event, Level, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Epoch, Reading, ReadingRows, What};
+use bigbrotr_store::writer::{Epoch, Reading, ReadingRows, Stop, What};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -1642,7 +1642,7 @@ mod chain {
         let live = Reading {
             started_ms,
             ended_ms,
-            of: What::Live(None),
+            of: What::Live(Stop::Open),
             received,
             ..reading(relay, Window::EMPTY, 0)
         };

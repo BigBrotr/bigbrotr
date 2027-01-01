@@ -93,8 +93,8 @@ CREATE TABLE IF NOT EXISTS readings (
   read_back_to UInt64 CODEC(ZSTD(1)),
   incomplete_created_at Array(UInt64) CODEC(ZSTD(1)),   -- seconds with more events than the relay shows: of these it says nothing
   ended_at   DateTime64(3) CODEC(ZSTD(1)),
-  outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3) CODEC(ZSTD(1)),
-  reason     LowCardinality(String) CODEC(ZSTD(1)),     -- why it is not complete; '' when it is
+  outcome    Enum8('complete' = 1, 'interrupted' = 2, 'refused' = 3, 'open' = 4) CODEC(ZSTD(1)), -- open: no end was seen; it goes on, or the program was killed
+  reason     LowCardinality(String) CODEC(ZSTD(1)),     -- why it ended before all was read; '' when it did not
   events_received UInt64 CODEC(ZSTD(1)),                -- the events of the answers
   copies_compared UInt64 CODEC(ZSTD(1)),                -- the copies known before of which it says whether they are still found
   events_rejected Map(LowCardinality(String), UInt32) CODEC(ZSTD(1)), -- those that are not stored, by reason
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS readings (
   insert_day UInt16 CODEC(ZSTD(1)),
   INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
   CONSTRAINT complete_is_whole CHECK looks_at = 'live' OR (outcome = 'complete') = (read_back_to <= created_from),
-  CONSTRAINT complete_has_no_reason CHECK (outcome = 'complete') = (reason = '')
+  CONSTRAINT short_has_a_reason CHECK (outcome IN ('complete', 'open')) = (reason = '')
 ) ENGINE = ReplacingMergeTree(ended_at)
 PARTITION BY toYYYYMM(started_at, 'UTC')
 ORDER BY (relay_url_id, started_at, looks_at)

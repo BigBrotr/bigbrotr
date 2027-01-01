@@ -154,7 +154,7 @@ async fn reader_reads_what_admin_reads() {
     assert!(help.example.contains(" FROM bb.events WHERE "), "{help:?}");
     let latest = read
         .iter()
-        .find(|v| v.name == "relay_check_latest")
+        .find(|v| v.name == "relay_checks_latest")
         .unwrap();
     assert!(
         latest.comment.contains(": bigbrotr.checks, with DISTINCT,"),
