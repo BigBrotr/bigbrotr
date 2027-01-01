@@ -5,7 +5,8 @@ INSERT INTO changed (number, event, month, day, kind, was, now, moves, live)
 WITH
   -- The relays of an event, from its rows (relay, import, URL, change number, open): one for each relay, whatever its URLs.
   -- Nearly always each row is a relay of its own. Else: a relay has the event while one of its URLs has it, and the word
-  -- of an import counts only on a relay where this installation noticed nothing itself. The same change can have two rows.
+  -- of an import counts only on a relay where this installation noticed nothing itself. The same change can have two rows,
+  -- noticed in two ways, or written twice and not merged yet: so the read needs no FINAL.
   rows -> arraySplit((row, before) -> row.1 != before, rows, arrayPopBack(arrayPushFront(rows.1, 0))) AS by_relay,
   rows -> if(length(rows) = arrayUniq(rows.1),
     arrayMap(row -> (row.1, row.4 % 2 = 0, row.5), rows),
@@ -48,11 +49,11 @@ FROM (
          transform(relay_url_id, map.1, map.2, relay_url_id) AS relay_before, transform(relay_url_id, map.1, map.3, relay_url_id) AS relay_now
   FROM (
     SELECT created_at, id, kind, import_id, relay_url_id, change_number, insert_day, method, with_auth, noticed_at, true AS is_there
-    FROM copy_changes FINAL
+    FROM copy_changes
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, toFixedString(substring(id, 1, 8), 8)) IN (slice) AND insert_day <= {day:UInt16}
     UNION ALL
     SELECT created_at, id, kind, import_id, relay_url_id, change_number, insert_day, method, with_auth, noticed_at, false
-    FROM removed_copies FINAL
+    FROM removed_copies
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND (created_at, toFixedString(substring(id, 1, 8), 8)) IN (slice) AND insert_day < {from:UInt16}
       AND removal > {removal_before:UInt64} AND removal <= {removal:UInt64})
   -- the events of a file of an import are on no relay that anybody knows

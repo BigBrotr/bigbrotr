@@ -1920,6 +1920,58 @@ async fn a_count_killed_anywhere_says_nothing() {
     differs(&says(&db).await, &world.results(&acts), "the next night");
 }
 
+// Property: a row of the record that is there twice, in parts that no merge joined yet, counts once, in a night, after a removal
+// and in a month from nothing, which finds nothing wrong. So they stand after a start of collect that wrote the rows in doubt again, after
+// an import that was cut, and after a restore. Source of truth: `World::results`, which has each row once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_is_there_twice_counts_once() {
+    const RECORD: [&str; 3] = ["copy_changes", "events", "ids"];
+    let mut world = World::new(&mut Dice(2), 120, 4);
+    let first = world.rows.iter().find(|r| r.day == D && r.url != FILE);
+    world.removals = vec![(D + 2, Taken::Event(first.unwrap().event))];
+    let db = database(&world).await;
+    let _collect = db.collect().await;
+    let merges = async |word: &str| {
+        for table in RECORD {
+            ch(&db, &format!("SYSTEM {word} MERGES {table}")).await;
+        }
+    };
+    let mut acts = Vec::new();
+    for day in D..D + 3 {
+        arrives(&db, &world, day).await;
+        // a removal waits for its mutations, which stand with the merges
+        merges("START").await;
+        morning(&db, &world, day + 1).await;
+        merges("STOP").await;
+        // the count itself deletes from the last one, so its merges go on
+        for table in RECORD.into_iter().chain(["removed_copies"]) {
+            let again = format!(
+                "INSERT INTO {table} SELECT * FROM {table} SETTINGS max_partitions_per_insert_block = 0"
+            );
+            ch(&db, &again).await;
+        }
+        let sql = "SELECT min(n) FROM (SELECT count() AS n FROM copy_changes \
+                   GROUP BY created_at, id, relay_url_id, change_number, method, with_auth, import_id)";
+        let least: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+        assert!(least > 1);
+        let done = run(&db, after(day, 0)).await.unwrap();
+        assert_eq!(done.count, Count::Night(day));
+        acts.push(Act::night(day, day + 1));
+        differs(&says(&db).await, &world.results(&acts), &format!("{day}"));
+    }
+    a_week_goes_by(&db).await;
+    let done = run(&db, after(D + 2, 1)).await.unwrap();
+    let Count::Month(month) = done.count else {
+        panic!("{done:?}")
+    };
+    assert!(done.wrong.iter().all(|(_, rows)| *rows == 0), "{done:?}");
+    acts.push(Act {
+        month: Some(month),
+        ..acts[2]
+    });
+    differs(&says(&db).await, &world.results(&acts), "the month");
+}
+
 // Property: what was asked to be deleted is looked at on the day of the request and 30 days later, by a night and by a month from
 // nothing. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
