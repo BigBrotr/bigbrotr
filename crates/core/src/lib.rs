@@ -23,6 +23,7 @@ pub mod relay_lines;
 pub mod relay_state;
 pub mod retry;
 pub mod said;
+pub mod same_relay;
 pub mod service;
 mod shell;
 pub mod sign;
