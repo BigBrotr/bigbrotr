@@ -21,7 +21,7 @@ use bigbrotr_pages::relay::{
 };
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
-use bigbrotr_store::lookup::{self, Candidate, Log, Registered, Socket};
+use bigbrotr_store::lookup::{self, Candidate, LiveReading, Log, Registered};
 
 use self::rows::{Checked, Latest, Readings};
 use self::standing::{found_in, of_check, seconds, standing, words};
@@ -301,13 +301,15 @@ impl Query {
         let read = read.await?;
         let cut_short = db.part(|db| db.cut_short(urls)).await?;
         let first_event = db.part(|db| db.first_event(urls)).await?;
-        let is_live = relay.socket == Some(Socket::Connected) && relay.no_live.is_none();
+        let newest = LiveReading::of(readings.live);
+        let heard = lookup::heard(&self.store, relay.socket, newest, now_ms);
+        let heard = db.part(|db| db.registry(heard)).await?;
         let month_ago = now_ms - 30 * 86_400_000;
         Some(reach::read_back(
             &read,
             &cut_short,
             first_event,
-            (is_live && readings.live_ms > 0).then(|| seconds(readings.live_ms)),
+            heard.map(|live| seconds(live.started_ms)),
             (readings.refused_ms > month_ago).then(|| seconds(readings.refused_ms)),
             seconds(now_ms),
         ))

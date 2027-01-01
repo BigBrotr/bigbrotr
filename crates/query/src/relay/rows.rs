@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use bigbrotr_store::lookup::LiveReading;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -65,8 +66,9 @@ pub(super) struct Readings {
     pub(super) ids_listed: u64,
     pub(super) ids_not_given: u64,
     pub(super) not_valid: Vec<(String, u64)>,
-    /// When the newest live one began, and when the newest that it refused ended; 0: none.
-    pub(super) live_ms: i64,
+    /// `LiveReading::NEWEST`.
+    pub(super) live: (i64, bool, bool),
+    /// When the newest that it refused ended; 0: none.
     pub(super) refused_ms: i64,
 }
 
@@ -183,9 +185,10 @@ impl Reader<'_> {
             "SELECT count() AS readings, countIf(listed IS NOT NULL) AS compared, sum(toUInt64(ifNull(listed, 0))) AS ids_listed, \
                     sum(toUInt64(r.ids_not_given)) AS ids_not_given, \
                     arrayZip(mapKeys(sumMap(CAST(events_rejected, 'Map(String, UInt64)')) AS faults), mapValues(faults)) AS not_valid, \
-                    toUnixTimestamp64Milli(maxIf(started_at, looks_at = 'live')) AS live_ms, \
+                    {} AS live, \
                     toUnixTimestamp64Milli(maxIf(ended_at, outcome = 'refused')) AS refused_ms \
-             FROM bigbrotr.readings AS r FINAL WHERE relay_url_id IN {urls:?}"
+             FROM bigbrotr.readings AS r FINAL WHERE relay_url_id IN {urls:?}",
+            LiveReading::NEWEST
         );
         let all: Vec<Readings> = self.rows("readings of a relay", &sql).await?;
         Ok(all.into_iter().find(|all| all.readings > 0))

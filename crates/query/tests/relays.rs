@@ -57,6 +57,9 @@ async fn record() -> TempDb {
                           (6, 'wss://six.example', 'active', 'unknown', NULL, 2)) v (id, url, state, health, of, days); \
              INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', now(), 'running', now(), '{{}}'); \
              INSERT INTO relay_status (relay_url_id, at, socket, attempts) VALUES (1, now(), 'connected', 0); \
+             INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+               SELECT 1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 0, jsonb_build_object('collect', \
+                 jsonb_build_object('at_ms', s * 1000, 'since_ms', (s - 7500) * 1000)) FROM (SELECT extract(epoch FROM now())::bigint s); \
              INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, reason) \
                VALUES (3, now() - interval '4 days', 'active', 'active', 'up', 'answered', 'round'), \
                       (3, now() - interval '3 days', 'active', 'active', 'down', 'failed', 'round'); \
@@ -216,7 +219,8 @@ async fn readings(db: &TempDb) {
         ),
         // the other address of the relay counts with it
         reading(2, "past", 8_000, 0, "complete", "", "70"),
-        reading(1, "live", 7_000, 0, "complete", "", "NULL"),
+        reading(1, "live", 7_200, 0, "complete", "", "NULL"),
+        reading(1, "live", 7_000, 0, "open", "", "NULL"),
         reading(3, "past", 6_000, now(), "refused", "blocked", "NULL"),
     ];
     let sql = format!(
@@ -320,6 +324,11 @@ async fn a_relay_has_what_its_rows_say() {
     assert_eq!(found.certificate_until, Some(2_000_000_000));
     let back = r.read_back.as_ref().unwrap();
     assert!(back.is_first_event && back.live_since.is_some() && back.refused_at.is_none());
+    // the same rows after a stop of collect: nobody hears the relay, and no time up to now counts as read
+    let stop = "UPDATE governor SET stages = jsonb_set(stages, '{collect,stopped}', 'true')";
+    db.postgres().batch_execute(stop).await.unwrap();
+    let stopped = one("wss://tidewater.example", &usual).await.unwrap();
+    assert_eq!(stopped.read_back.unwrap().live_since, None);
     assert!(
         back.to.unwrap() > now() - 61 * DAY,
         "an event dated before Nostr is no first event"

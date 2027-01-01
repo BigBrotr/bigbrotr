@@ -22,6 +22,7 @@ use super::check;
 use super::choice::Choice;
 use super::collection::Collections;
 use super::evidence::{self, DAY_MS, Facts, WEEK_MS};
+use super::heard::{LiveReading, heard};
 use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -63,6 +64,7 @@ pub(super) async fn relay(
     let as_of_ms = reads.as_of().await?;
     let collected = r.is_collected(collect);
     let readings = Readings::read(&reads, r.id, now_ms).await?;
+    let heard = heard(store, r.socket, LiveReading::of(readings.live), now_ms).await?;
     let vantage = vantage(Store::newest_round(&door.clickhouse()).await?);
     let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
@@ -84,7 +86,7 @@ pub(super) async fn relay(
             (url.port(), host_active),
             collect,
             vantage,
-            &readings,
+            (&readings, heard),
             now_ms,
         )
         .await?
@@ -132,7 +134,12 @@ pub(super) async fn relay(
         refused: measured.refused,
         limited: measured.limited,
         pace: measured.pace,
-        live: collected.then(|| readings.live(&r)),
+        live: collected.then(|| Live {
+            // `probe` before collect wrote its status row
+            socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
+            no_live: r.no_live.map(|r| r.as_str().to_owned()),
+            since_ms: heard.map(|h| h.started_ms),
+        }),
         received: readings.received(),
         alerts,
         latest: measured.latest,
@@ -225,7 +232,7 @@ impl Measured {
         host: (u16, u64),
         collect: &Collect,
         vantage: Vantage,
-        readings: &Readings,
+        (readings, heard): (&Readings, Option<LiveReading>),
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
@@ -258,7 +265,7 @@ impl Measured {
                 paused_until_ms: r.refused_until_ms.filter(|u| *u > now_ms),
                 since_ms: r.refused_since_ms,
                 by: evidence::refused_by(&lines, readings.refused_7d(), now_ms),
-                login_ms: readings.login_ms(r.socket, evidence::last_read(&lines)),
+                login_ms: readings.login_ms(heard, evidence::last_read(&lines)),
                 words,
                 answer,
             },
@@ -585,10 +592,8 @@ struct Readings {
     rate_7d: u64,
     payment_7d: u64,
     blocked_7d: u64,
-    /// The start of the newest reading of live, 0 with none.
-    live_ms: i64,
-    /// It is one with a login: the relay lets the identity key read.
-    admitted: bool,
+    /// `LiveReading::NEWEST`.
+    live: (i64, bool, bool),
     /// The end of the last one in which the relay asked for a login, and of the last one that brought something or got
     /// to its end; 0 with none.
     login_ms: i64,
@@ -611,8 +616,7 @@ impl Readings {
                 "SELECT sumIf(events_received, {day}) AS last_24h, sum(events_received) AS total, \
                    sum(arraySum(mapValues(events_rejected))) AS rejected, sum(ids_not_given) AS unserved, \
                    {} AS login_7d, {} AS rate_7d, {} AS payment_7d, {} AS blocked_7d, \
-                   toUnixTimestamp64Milli(maxIf(started_at, looks_at = 'live')) AS live_ms, \
-                   argMaxIf(with_auth, started_at, looks_at = 'live') AS admitted, \
+                   {} AS live, \
                    toUnixTimestamp64Milli(maxIf(ended_at, outcome = 'refused' AND reason IN ({login}))) AS login_ms, \
                    toUnixTimestamp64Milli(maxIf(ended_at, events_received > 0 OR outcome = 'complete')) AS gave_ms \
                  FROM bb.readings WHERE relay_url_id = ?",
@@ -620,21 +624,12 @@ impl Readings {
                 refused("'rate-limited', 'http-429', 'http-503'"),
                 refused("'payment-required', 'http-402'"),
                 refused("'blocked', 'http-403', 'http-451'"),
+                LiveReading::NEWEST,
             ))
             .bind(relay)
             .fetch_one()
             .await
             .map_err(ch_error("read the readings of a relay"))
-    }
-
-    /// The collect side of a collected relay: its socket state, `probe` before collect wrote its status row.
-    fn live(&self, r: &Registered) -> Live {
-        let socket = r.socket.unwrap_or(Socket::Probe);
-        Live {
-            socket: socket.as_str().to_owned(),
-            no_live: r.no_live.map(|r| r.as_str().to_owned()),
-            since_ms: (socket == Socket::Connected && self.live_ms > 0).then_some(self.live_ms),
-        }
     }
 
     /// Those of 7 days that ended with a refusal.
@@ -648,16 +643,15 @@ impl Readings {
     }
 
     /// When the relay last asked for a login, if it gave nothing since: no reading and no `read` of the census (`read`: the
-    /// newest, and whether it asked too). `None` too while it is `connected` with a login: the census has no key, so each of
+    /// newest, and whether it asked too). `None` too while it is `heard` with a login: the census has no key, so each of
     /// its reads is asked for one.
-    fn login_ms(&self, socket: Option<Socket>, read: Option<(i64, bool)>) -> Option<i64> {
-        let is_connected = socket == Some(Socket::Connected);
-        if is_connected && self.admitted {
+    fn login_ms(&self, heard: Option<LiveReading>, read: Option<(i64, bool)>) -> Option<i64> {
+        if heard.is_some_and(|h| h.with_auth) {
             return None;
         }
         let (at, asked) = read.unwrap_or_default();
         let login = self.login_ms.max(if asked { at } else { 0 });
-        let live = if is_connected { self.live_ms } else { 0 };
+        let live = heard.map_or(0, |h| h.started_ms);
         let gave = self.gave_ms.max(if asked { 0 } else { at }).max(live);
         (login > gave).then_some(login)
     }

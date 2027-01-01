@@ -593,7 +593,7 @@ pub struct Live {
     /// Why collect keeps no live connection to it, by rule: a limit, `live_budget`, `address_cap` or `traffic_limit`; or what
     /// it refuses, until a probe says otherwise, `auth_required` or `blocked`; else null.
     pub no_live: Option<String>,
-    /// Since when collect hears it, in Unix milliseconds; null when it does not now.
+    /// Since when collect hears it, in Unix milliseconds; null while no reading that goes on says so.
     pub since_ms: Option<i64>,
 }
 
