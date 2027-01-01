@@ -98,7 +98,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::of(Unit::Seconds, "delay", "Delay").note("half of the events within"),
         Group::Events,
         "From the time written in an event to the first relay.",
-        "The time at which the first relay sent the event, less the time written in it. Only events that came live. Where the clock of an author is ahead, the time is below zero.",
+        "The time at which the first relay sent the event, less the time written in it. Only events that came live. Half of the events came within the time that is shown: the end of a step, so the true time is a little less. Where the clock of an author is ahead, the time is below zero.",
         OF_KIND,
     ),
     of(
@@ -112,7 +112,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::new("zaps", "Zaps"),
         Group::Events,
         "Receipts of zaps.",
-        "Events of kind 9735. The sats are those of the invoice in the receipt. Any service can sign a receipt.",
+        "Events of kind 9735. The sats are stated in the receipts, by the invoice. Any service can sign a receipt of any amount.",
         DAY,
     ),
     of(

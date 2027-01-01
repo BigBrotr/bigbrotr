@@ -177,6 +177,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigb
     SELECT ON bigbrotr.kind_hour, SELECT ON bigbrotr.facet_month, SELECT ON bigbrotr.tag_month,
     SELECT ON bigbrotr.pubkey_volume, SELECT ON bigbrotr.pubkey_cohort,
     SELECT ON bigbrotr.pubkey_life, SELECT ON bigbrotr.pubkeys_30_days, SELECT ON bigbrotr.tag_30_days,
-    SELECT ON bigbrotr.tag_value_30_days, SELECT ON bb.help
+    SELECT ON bigbrotr.tag_value_30_days, SELECT ON bigbrotr.delay_day, SELECT ON bigbrotr.first_relay_day,
+    SELECT ON bigbrotr.zap_day, SELECT ON bigbrotr.zap_pubkey_month, SELECT ON bigbrotr.cited_day, SELECT ON bb.help
   TO reader_public;
 GRANT dictGet ON bigbrotr.relay_of_url_now TO reader_public;

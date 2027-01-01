@@ -131,7 +131,8 @@ pub struct Events {
     /// In 30 days.
     pub no_longer_found: Option<u64>,
     pub found_again: Option<u64>,
-    /// Half of its events came within so many seconds; the same of all relays.
+    /// Of its events of 30 days that it had first, half came within so many seconds of the time written in them; and the same
+    /// of the events of all relays.
     pub delay_s: Option<f64>,
     pub delay_of_all_s: Option<f64>,
     /// The share of its events of 30 days that it had first.
@@ -435,10 +436,11 @@ pub(crate) fn facts(r: &Relay) -> Vec<Fact> {
     if let Some(e) = &r.events {
         let seconds = |s: f64| say::amount(s, crate::say::Unit::Seconds);
         facts.push(Fact::of("Delay", e.delay_s, |delay| {
-            let all = e
-                .delay_of_all_s
-                .map(|all| quiet(format!("all relays {}", seconds(all))));
-            Fact::new("Delay", seconds(delay)).more(all.into_iter().collect::<Line>())
+            let all = e.delay_of_all_s.map_or(String::new(), |all| {
+                format!("; all relays {}", seconds(all))
+            });
+            let words = format!("where it was the first{all}");
+            Fact::new("Delay", seconds(delay)).more(quiet(words))
         }));
         facts.push(Fact::of("First with an event", e.first, |share| {
             Fact::new("First with an event", say::share(share))

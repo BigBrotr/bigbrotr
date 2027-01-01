@@ -12,7 +12,7 @@ use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{ANSWER, INS, anonymous, database, run};
+use common::{A1, ALL, ANSWER, INS, T0, anonymous, database, rebuild, run};
 
 /// The counts up to 2026-11-30, a Monday, by the numbers 4 and 7; 8 did not get to its end.
 async fn record() -> TempDb {
@@ -57,6 +57,37 @@ async fn record() -> TempDb {
              (202607, {0}, 0, 1, 4, 30), (202607, {0}, 3, 4, 7, 10), (202611, {INS}, 5, 6, 7, 5)",
             INS - 120
         ),
+        // to the first relay: three of November within 1 s and one of a day later; one of October after 5 s
+        format!(
+            "INSERT INTO delay_day (month, day, kind, nth, at_most, number, events) VALUES \
+             (202610, {0}, 1, 1, 5000, 4, 1), (202611, {INS}, 1, 1, 300, 7, 1), (202611, {INS}, 1, 1, 1000, 7, 2), \
+             (202611, {INS}, 7, 1, 4294967295, 7, 1), (202611, {INS}, 1, 2, 2000, 7, 3), (202611, {INS}, 1, 1, 100, 8, 900)",
+            INS - 40
+        ),
+        format!(
+            "INSERT INTO first_relay_day (month, day, relay_id, at_most, number, events) VALUES \
+             (202611, {INS}, 1, 300, 7, 1), (202611, {INS}, 1, 1000, 7, 2), (202611, {INS}, 2, 4294967295, 7, 1)"
+        ),
+        format!(
+            "INSERT INTO zap_day (month, day, service, target, at_most, number, receipts, msat) VALUES \
+             (202610, {0}, unhex(repeat('0a', 32)), 'event', 100, 4, 5, 400000), \
+             (202611, {INS}, unhex(repeat('0a', 32)), 'event', 21, 7, 3, 63000), \
+             (202611, {INS}, unhex(repeat('0b', 32)), 'pubkey', 1000, 7, 1, 500000), \
+             (202611, {INS}, unhex(repeat('0c', 32)), 'event', 4294967295, 7, 5, 10500000000000000005)",
+            INS - 40
+        ),
+        format!(
+            "INSERT INTO cited_day (month, day, event_id, number, pubkeys, replies, reactions, reposts, quotes, zaps) VALUES \
+             (202610, {0}, unhex(repeat('01', 32)), 4, 90, 90, 0, 0, 0, 0), (202611, {INS}, unhex(repeat('01', 32)), 7, 7, 1, 6, 0, 0, 0), \
+             (202611, {INS}, unhex(repeat('02', 32)), 7, 5, 4, 1, 0, 0, 0), (202611, {INS}, unhex(repeat('03', 32)), 7, 40, 0, 40, 0, 0, 0)",
+            INS - 40
+        ),
+        // the third cited event is not here
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
+             (1, unhex('{A1}'), {T0}, unhex(repeat('01', 32)), unhex(repeat('00', 64)), [], 'one', 3, 'full', {INS}), \
+             (7, unhex('{A1}'), {T0}, unhex(repeat('02', 32)), unhex(repeat('00', 64)), [], '+', 1, 'full', {INS})"
+        ),
         // Sunday at 23 and Monday at 0; an hour of five weeks ago
         format!(
             "INSERT INTO kind_hour (month, kind, day, hour, number, events, bytes) VALUES \
@@ -67,6 +98,17 @@ async fn record() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
+    rebuild(&db, &ALL).await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE SELECT n, n || '.example', 'clearnet' FROM generate_series(1, 2) n; \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, health_until, state_at, discovered_at, \
+                                    discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'wss://' || n || '.example', 1, n, 'clearnet', 'active', 'unknown', now(), now(), now(), 'event' \
+             FROM generate_series(1, 2) n",
+        )
+        .await
+        .unwrap();
     db
 }
 
@@ -265,6 +307,98 @@ async fn the_statistics_of_pubkeys_and_hours() {
     assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
     let list = serde_json::to_value(q.statistics(Asked::default(), ANSWER).await.unwrap()).unwrap();
     assert_eq!(list["hours"].as_array().unwrap().len(), 168);
+}
+
+fn counts(one: &One, id: &str) -> Value {
+    let Form::Counts(_, counts) = form(one, id) else {
+        panic!("no counts");
+    };
+    serde_json::to_value(counts).unwrap()["rows"].clone()
+}
+
+// Property: a delay is the one of the 30 days to one relay, never a sum over the first, the second and the fifth; the sats are
+// all that the receipts state, as digits; and the most cited events are those of the last day, by the way that was chosen.
+// Source of truth: the counts that are written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statistics_of_delays_zaps_and_citations() {
+    let db = record().await;
+    let q = anonymous(&db).await;
+    let now = |one: &One, n: usize| one.facts[n].now.as_ref().map(|now| now.now);
+
+    let delay = statistic(&q, "delay", &[]).await;
+    assert_eq!(
+        (now(&delay, 0), now(&delay, 1), now(&delay, 2)),
+        (Some(1.0), Some(2.0), None)
+    );
+    let rows = counts(&delay, "to-first");
+    assert_eq!(
+        (&rows[1]["events"], &rows[6]["events"]),
+        (&json!(3), &json!(1))
+    );
+    let months = &delay.over_time.as_ref().unwrap().counts[0].values;
+    assert_eq!(months[months.len() - 2..], [Some(5.0), Some(1.0)]);
+    let first = counts(&delay, "first-relays");
+    assert_eq!(
+        first[0],
+        json!({"relay": "wss://1.example", "events": 3, "delay_s": 1.0})
+    );
+    assert_eq!(
+        first[1],
+        json!({"relay": "wss://2.example", "events": 1, "delay_s": null})
+    );
+    let of_kind = statistic(&q, "delay", &[("kind", "7")]).await;
+    assert_eq!(now(&of_kind, 0), None, "half took more than a day");
+
+    let zaps = statistic(&q, "zaps", &[]).await;
+    let amounts = counts(&zaps, "amounts");
+    assert_eq!(
+        amounts[1],
+        json!({"from": 1, "to": 21, "receipts": 3, "msat": "63000"})
+    );
+    assert_eq!(
+        amounts[7]["msat"], "10500000000000000005",
+        "more than 64 bits hold"
+    );
+    let services = counts(&zaps, "services");
+    let stated: Vec<&Value> = services
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| &one["msat"])
+        .collect();
+    assert_eq!(stated, ["10500000000000000005", "63000", "500000"]);
+    let months = counts(&zaps, "months");
+    assert_eq!(
+        (&months[0]["msat"], &months[1]["msat"]),
+        (&json!("10500000000000563005"), &json!("400000"))
+    );
+
+    for (choices, ids, most) in [
+        (&[][..], &["01", "02"][..], 40.0),
+        (&[("cited_with", "replies")], &["02", "01"], 4.0),
+        (&[("kind", "7")], &["02"], 5.0),
+    ] {
+        let cited = statistic(&q, "most-cited-events", choices).await;
+        let Form::Events(list) = form(&cited, "events") else {
+            panic!("no events");
+        };
+        let found: Vec<&str> = list.rows.iter().map(|row| &row.event.id[..2]).collect();
+        assert_eq!(
+            (found, now(&cited, 0)),
+            (ids.to_vec(), Some(most)),
+            "{choices:?}"
+        );
+    }
+    let wrong = q
+        .statistic(
+            "most-cited-events",
+            asked(&[("cited_with", "likes")]),
+            ANSWER,
+        )
+        .await;
+    assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
+    let kind = q.one_kind(7, Asked::default(), ANSWER).await.unwrap();
+    assert_eq!(kind.delay.unwrap().whole, Some(1));
 }
 
 // Property: words find the kinds and the hashtags with them in their name, whatever the case, and text of a stranger is no part of a

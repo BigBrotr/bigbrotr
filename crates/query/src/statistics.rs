@@ -1,6 +1,7 @@
 //! The statistics of `bigbrotr_pages::statistics`: one number of each, and one with all that is known of it. Each comes from what
 //! the nights counted, but for the relays that are online, which the newest checks say. One that no night counts yet says so.
 
+mod events;
 mod pubkeys;
 
 use std::collections::{BTreeMap, HashMap};
@@ -20,7 +21,7 @@ use bigbrotr_pages::to::Place;
 use self::pubkeys::Followers;
 use crate::changes::{self, is_online};
 use crate::counted::{
-    Cells, Night, Number, OfRelay, Pair, Sum, Volume, copies, largest, over_months,
+    Cells, Night, Number, OfRelay, Pair, Sum, Volume, WAYS, copies, largest, over_months,
 };
 use crate::error::invalid;
 use crate::kind::{families, nips};
@@ -74,11 +75,17 @@ impl Query {
         let day = night.as_ref().map(|night| night.day());
         let (mut cells, mut lost, mut same) = (None, None, None);
         let (mut volume, mut cohorts, mut hours) = (None, None, None);
+        let (mut delays, mut cited, mut most_cited) = (None, None, None);
         if let Some(night) = &night {
             (volume, cohorts, hours) = (
                 db.part(|db| night.volume(None, db)).await,
                 db.part(|db| night.cohorts(db)).await,
                 db.part(|db| night.hours(None, WEEKS, db)).await,
+            );
+            (delays, cited, most_cited) = (
+                db.part(|db| night.delays(1, None, db)).await,
+                db.part(|db| night.cited(WAYS[0], db)).await,
+                db.part(|db| night.most_cited_over_time(WAYS[0], db)).await,
             );
             cells = Some(night.cells(db).await?);
             lost = db.part(|db| night.lost(DAYS, db)).await.flatten();
@@ -119,7 +126,26 @@ impl Query {
                     values: one.values,
                 })
             };
+            // what it is now is not the last month of its line
+            let now_and = |now: Option<f64>, over_time: Option<OverTime>| {
+                let one = over_time.and_then(|all| all.counts.into_iter().next());
+                one.map_or(Stand::NoData, |one| Stand::Counted {
+                    now: now.map(|now| Moved { now, before: None }),
+                    values: one.values,
+                })
+            };
             match word {
+                "delay" => now_and(
+                    delays.as_ref().and_then(|all| all.in_30_days.half_s()),
+                    delays
+                        .as_ref()
+                        .zip(day)
+                        .map(|(all, day)| all.over_time(day)),
+                ),
+                "most-cited-events" => {
+                    let most = cited.as_ref().and_then(|all| all.first());
+                    now_and(most.map(|(_, n)| num::float(*n)), most_cited.clone())
+                }
                 "active-pubkeys" => of_pubkeys(pubkeys::active_over_time),
                 "most-active-pubkeys" => of_pubkeys(pubkeys::most_active_over_time),
                 "returning-pubkeys" => {
@@ -201,14 +227,14 @@ impl Query {
                     let of = (kind_of(&one.asked)?, weeks_of(&one.asked)?);
                     pubkeys::hours(&mut one, night, of, db).await?;
                 }
-                "events" => events(&mut one, night.day(), night.cells(db).await?),
+                "events" => all_events(&mut one, night.day(), night.cells(db).await?),
                 "copies-per-event" => copies_per_event(&mut one, night, db).await?,
-                "zaps" => of_kind(
-                    &mut one,
-                    night.day(),
-                    night.cells(db).await?,
-                    &[(ZAP, EVENTS)],
-                ),
+                "zaps" => events::zaps(&mut one, night, db).await?,
+                "delay" => {
+                    let urls = self.addresses(now_ms, db).await?;
+                    events::delay(&mut one, night, &urls, db).await?;
+                }
+                "most-cited-events" => self.most_cited(&mut one, night, db).await?,
                 "deletion-requests" => {
                     let vanish = Count::new("requests_to_vanish", "Requests to vanish");
                     let of = [(DELETION, EVENTS), (VANISH, vanish)];
@@ -323,7 +349,7 @@ fn last_month(over_time: &OverTime) -> Measure {
     }
 }
 
-fn events(one: &mut One, day: Date, cells: &Cells) {
+fn all_events(one: &mut One, day: Date, cells: &Cells) {
     let kinds = cells.kinds();
     let over_time = over_months(day, &cells.months(|_| true), &[EVENTS_OF]);
     one.facts = vec![

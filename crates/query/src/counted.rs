@@ -1,8 +1,11 @@
 //! What the nights counted: the results of `counted` in one state, by month, by kind and by relay. They change once a night, so
 //! the callers of one class share what was read of a state (`Shared`), and the next night replaces it.
 
+mod cited;
+mod delays;
 mod pubkeys;
 mod tags;
+mod zaps;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError};
@@ -18,6 +21,8 @@ use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
+pub(crate) use self::cited::WAYS;
+pub(crate) use self::delays::Delays;
 pub(crate) use self::pubkeys::{Cohort, Step as Volume};
 pub(crate) use self::tags::{Facets, OfTag, OfValue, TagsAsked};
 use crate::ReadError;

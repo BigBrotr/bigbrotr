@@ -448,12 +448,16 @@ impl Query {
                 None => Ok(None),
             }
         });
+        let night = db.part(Reader::night).await.flatten();
+        let zaps_sent = match &night {
+            Some(night) => db.part(|db| night.zaps_paid(&key.hex, db)).await,
+            None => None,
+        };
         Ok(Traffic {
             reactions_received,
             reactions_sent: own(REACTION),
             zaps_received: of(ZAP).map(|(events, _)| events),
-            // a receipt does not have to say who paid
-            zaps_sent: None,
+            zaps_sent,
             encrypted_direct_messages_received: of(DIRECT).map(|(events, _)| events),
             encrypted_direct_messages_sent: own(DIRECT),
             short_text_notes: own(NOTE),

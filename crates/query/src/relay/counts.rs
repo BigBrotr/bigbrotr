@@ -7,7 +7,7 @@ use bigbrotr_pages::relay::Events;
 use bigbrotr_pages::shape::{Counts, EVENTS, ON_NO_OTHER, OverTime};
 
 use crate::ReadError;
-use crate::counted::{Night, Sum, in_steps, kinds_of, over_months};
+use crate::counted::{Delays, Night, Sum, in_steps, kinds_of, over_months};
 use crate::reader::{Reader, whole};
 
 /// The steps of the number of other relays: from, to.
@@ -46,6 +46,10 @@ impl Night {
         // the place of a relay needs every other one
         let all = db.part(|db| self.relays(db)).await;
         let total = by_others.iter().map(|(_, _, n)| n).sum();
+        let first = db.part(|db| self.first_relays(Some(id), db)).await;
+        let first = first.map(|mut all| all.remove(&id).unwrap_or_default());
+        let of_all = db.part(|db| self.delays(1, None, db)).await;
+        let new = db.part(|db| self.new_on(id, db)).await;
         Ok(Some(Counted {
             events: Events {
                 total,
@@ -57,9 +61,11 @@ impl Night {
                 on_no_other_relay: Some(alone(&by_others)),
                 no_longer_found: None,
                 found_again: None,
-                delay_s: None,
-                delay_of_all_s: None,
-                first: None,
+                delay_s: first.as_ref().and_then(Delays::half_s),
+                delay_of_all_s: of_all.and_then(|all| all.in_30_days.half_s()),
+                first: (first.zip(new))
+                    .filter(|(_, new)| *new > 0)
+                    .map(|(first, new)| num::float(first.events()) / num::float(new)),
                 on_other_relays: None,
             },
             over_time: over_months(

@@ -116,7 +116,7 @@ fn a_choice_that_cannot_be_answered_is_refused() {
         let asked = Asked(vec![(name, value.to_owned())]);
         assert!(filters(&asked).is_err(), "{name}={value}");
     }
-    for name in ["delay", "size"] {
+    for name in ["not_valid", "size"] {
         assert!(order(name).is_err(), "{name}");
     }
 }

@@ -80,6 +80,8 @@ impl Query {
             answer.over_time = Some(over_time);
         }
         answer.pubkeys = db.part(|db| night.pubkeys(db)).await.flatten();
+        let delays = db.part(|db| night.delays(1, None, db)).await;
+        answer.delay_s = delays.and_then(|all| all.in_30_days.half_s());
         let active = db.part(|db| night.volume_30_days(None, db)).await;
         answer.pubkeys_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());
         let lost = db.part(|db| night.lost(30, db)).await.flatten();

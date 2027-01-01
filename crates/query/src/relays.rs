@@ -14,6 +14,7 @@ use bigbrotr_pages::things::{RelayState, Standing};
 use bigbrotr_store::lookup::{self, Registered};
 
 use crate::changes::online;
+use crate::counted::Delays;
 use crate::error::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::{found_in, seconds, standing, words};
@@ -90,7 +91,12 @@ impl Query {
             Some(night) => db.part(|db| night.relays(db)).await,
             None => None,
         };
+        let firsts = match &night {
+            Some(night) => db.part(|db| night.first_relays(None, db)).await,
+            None => None,
+        };
         let one = |relay: &Registered| {
+            let was_first = firsts.as_ref().and_then(|all| all.get(&relay.id));
             let latest = latest.get(&relay.id);
             let counted = counted.and_then(|all| all.get(&relay.id));
             let document = latest.and_then(|last| stated::object(&last.document));
@@ -112,8 +118,8 @@ impl Query {
                     events: counted.map(|of| of.events),
                     on_no_other_relay: counted
                         .map(|of| num::float(of.on_no_other) / num::float(of.events)),
+                    delay_s: was_first.and_then(Delays::half_s),
                     // not counted yet
-                    delay_s: None,
                     not_valid: None,
                 },
                 nips: nips.unwrap_or_default(),
@@ -247,13 +253,15 @@ fn order(name: &str) -> Result<Order, ReadError> {
         "online" => |a, b| more(answered(&a.row.days), answered(&b.row.days)),
         "new" => |a, b| b.known_since.cmp(&a.known_since),
         "on_no_other_relay" => |a, b| more(a.row.on_no_other_relay, b.row.on_no_other_relay),
-        "delay" | "not_valid" => {
+        // the shortest one first
+        "delay" => |a, b| more(a.row.delay_s.map(|s| -s), b.row.delay_s.map(|s| -s)),
+        "not_valid" => {
             return Err(refused("order", "not counted yet on this installation"));
         }
         _ => {
             return Err(refused(
                 "order",
-                "events, name, online, on_no_other_relay or new",
+                "events, name, online, on_no_other_relay, delay or new",
             ));
         }
     })

@@ -161,7 +161,10 @@ pub fn share(part: u64, whole: u64) -> Option<f64> {
 /// `1,301`: the digits in groups of three, as every text for people writes a count (docs/spec/api.md#cut,
 /// docs/spec/cli.md#output).
 pub fn thousands(n: u64) -> String {
-    let digits = n.to_string();
+    grouped(&n.to_string())
+}
+
+fn grouped(digits: &str) -> String {
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -172,11 +175,15 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// An amount as sats, `14,778,495.021`: with the part of a sat only where there is one.
-pub fn sats(msat: u64) -> String {
-    match (msat / 1_000, msat % 1_000) {
-        (whole, 0) => thousands(whole),
-        (whole, part) => format!("{}.{part:03}", thousands(whole)),
+/// An amount as sats, `14,778,495.021`: with the part of a sat only where there is one. Anybody can state any amount, so a sum
+/// of them can be more than 64 bits hold.
+pub fn sats(msat: i128) -> String {
+    let sign = if msat < 0 { "-" } else { "" };
+    let msat = msat.unsigned_abs();
+    let whole = grouped(&(msat / 1_000).to_string());
+    match msat % 1_000 {
+        0 => format!("{sign}{whole}"),
+        part => format!("{sign}{whole}.{part:03}"),
     }
 }
 

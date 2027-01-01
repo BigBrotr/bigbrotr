@@ -1,4 +1,4 @@
-//! All kinds and one, from what the nights counted. What no night counts yet, the pubkeys of all time and the delay, is
+//! All kinds and one, from what the nights counted. What no night counts yet, the pubkeys of all time, is
 //! `None`.
 
 use std::collections::BTreeMap;
@@ -205,6 +205,8 @@ impl Query {
         if let Some(facets) = facets {
             stands_in(&mut answer, facets, of.events);
         }
+        let delays = db.part(|db| night.delays(1, Some(kind), db)).await;
+        answer.delay = delays.map(|all| all.in_30_days.counts());
         let relays = db.part(|db| night.of_kind(kind, db)).await;
         let urls = db.part(|db| self.addresses(now_ms, db)).await;
         if let Some(relays) = &relays {

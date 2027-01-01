@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::Kind;
+use bigbrotr_core::doc::sats;
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
@@ -169,6 +170,8 @@ fn month_key(month: Date) -> String {
 #[derive(Clone, Debug)]
 pub enum Value {
     Number(f64),
+    /// Millisats that receipts state. Together they can be more than a number of JSON holds, so there it is a text of digits.
+    Msat(i128),
     Thing(Thing),
     Standing(Standing),
     /// Unix seconds.
@@ -204,6 +207,7 @@ impl Value {
     fn json(&self, unit: Unit) -> Json {
         match self {
             Value::Number(n) => number(*n, unit),
+            Value::Msat(n) => json!(n.to_string()),
             Value::Thing(thing) => match thing.fields().pop() {
                 Some((_, value)) => value,
                 None => Json::Null,
@@ -219,6 +223,7 @@ impl Value {
     fn cell(&self, unit: Unit, names: &Names, as_of: u64) -> Cell {
         match self {
             Value::Number(n) => say::exact(*n, unit).into(),
+            Value::Msat(n) => sats(*n).into(),
             Value::Thing(thing) => thing.line(names).into(),
             Value::Standing(now) => things::standing(now, as_of).into(),
             Value::At(at) => say::near(*at, as_of).into(),
@@ -322,7 +327,7 @@ impl Counts {
             let is_number = |row: &(Thing, Vec<Value>)| {
                 matches!(
                     row.1.get(i),
-                    Some(Value::Number(_) | Value::At(_) | Value::Change(_))
+                    Some(Value::Number(_) | Value::Msat(_) | Value::At(_) | Value::Change(_))
                 )
             };
             columns.push(Column {

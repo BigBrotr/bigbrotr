@@ -3,6 +3,7 @@
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::statistics::{self, All, Block, Each, Form, One, Stand};
 use bigbrotr_pages::to::Place;
@@ -271,6 +272,58 @@ fn returning_pubkeys() -> One {
     )
 }
 
+/// One receipt states more than all bitcoin there is, and the sums keep each digit.
+fn zaps() -> One {
+    const STATED: &str = "30 days. The sats are stated in the receipts.";
+    let columns = || {
+        vec![
+            Count::new("receipts", "Receipts"),
+            Count::new("msat", "Sats"),
+        ]
+    };
+    let values = |n: u64, msat| vec![n.into(), Value::Msat(msat)];
+    let counts = |rows: Vec<(Thing, u64, i128)>, total: u64| {
+        let all = rows.iter().map(|(_, n, _)| n).sum();
+        let rows = rows.into_iter();
+        let rows = rows.map(|(thing, n, msat)| (thing, values(n, msat)));
+        Counts::first(columns(), rows.collect(), total).of(all)
+    };
+    let range = |from, to| Thing::Range(Some(from), to, Unit::Count);
+    let amounts = vec![
+        (Thing::Word("no amount stated"), 1_204, 0),
+        (range(1, Some(21)), 804_118, 16_886_478_000),
+        (range(22, Some(100)), 201_400, 14_098_000_000),
+        (range(1_000_001, None), 3, 10_500_000_000_000_000_021),
+    ];
+    let services = vec![
+        (Thing::Pubkey(hex("Marta Quill")), 902_771, 41_204_118_021),
+        (
+            Thing::Pubkey(hex("Oren Vale")),
+            3,
+            10_500_000_000_000_000_021,
+        ),
+    ];
+    one(
+        "zaps",
+        vec![measure(EVENTS, 1_006_725.0, Some(954_800.0), None)],
+        Some(months(vec![course(EVENTS, 1_006_725.0, 954_800.0, 24)])),
+        vec![
+            block(
+                "amounts",
+                "By amount",
+                STATED,
+                Form::Counts("Sats", counts(amounts, 4)),
+            ),
+            block(
+                "services",
+                "Who signed the receipts",
+                STATED,
+                Form::Counts("Pubkey", counts(services, 214)),
+            ),
+        ],
+    )
+}
+
 fn simple() -> [One; 4] {
     let fact = || vec![measure(EVENTS, 20_118_204.0, None, None)];
     let cited: Vec<_> = rows()
@@ -347,6 +400,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         page("statistic-events-in-common", &in_common()),
         page("statistic-returning-pubkeys", &returning_pubkeys()),
         page("statistic-delay", &delay),
+        page("statistic-zaps", &zaps()),
         page("statistic-copies-per-event", &copies),
         page("statistic-hours-of-the-week", &hours),
         page("statistic-most-cited-events", &cited),
