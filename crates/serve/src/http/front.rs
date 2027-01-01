@@ -1,5 +1,5 @@
 //! What every request meets before the router, and every answer after it: the request id, the limits of the head, the
-//! access check, the body of the request, the relay of the path, the shared headers, the body of a problem, the
+//! access check, the body of the request, the shared headers, the body of a problem, the
 //! compression, and the line of the request log. It is one layer, so no route can miss a part of it.
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -7,15 +7,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State};
-use axum::http::request::Parts;
-use axum::http::uri::PathAndQuery;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::extract::{ConnectInfo, MatchedPath, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::MAX_TARGET;
-use bigbrotr_core::url::RelayUrl;
 use tracing::Instrument;
 
 use super::caller::App;
@@ -25,7 +22,6 @@ use super::origins::{Crossing, Operator, is_preflight};
 use super::pack::{Coding, Kept};
 use super::params;
 use super::problem::{LOG_IN, Problem};
-use super::relay_path;
 use super::routes::Mounted;
 use super::share::{Open, Standing};
 use crate::relay;
@@ -41,44 +37,11 @@ const ROBOTS_TAG: HeaderName = HeaderName::from_static("x-robots-tag");
 /// The time of the data of an answer, from its `as_of_ms`.
 pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
 
-/// The path that holds a relay URL below it (docs/spec/api.md#relay-path).
-const RELAYS: &str = "/v1/relays/";
-/// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
-const PLACEHOLDER: &str = "relay";
-
-/// The relay of a route `…/{relay}`, as the path wrote it: a canonical URL, which the registry may not know.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Relay(pub RelayUrl);
-
-impl<S: Sync> FromRequestParts<S> for Relay {
-    type Rejection = Problem;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Relay, Problem> {
-        parts
-            .extensions
-            .get::<Relay>()
-            .cloned()
-            .ok_or_else(|| no_relay(parts.uri.path()))
-    }
-}
-
-/// `/v1/relays/damus`: the list that has the relays with this word in their URL.
-fn no_relay(path: &str) -> Problem {
-    let word = path.strip_prefix(RELAYS);
-    let word = word.and_then(|tail| tail.split('/').next());
-    let word = word.filter(|word| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        !word.is_empty() && word.chars().all(is_plain)
-    });
-    Problem::no_route("the path names no relay URL")
-        .with_fix(word.map(|word| format!("GET /v1/relays?name={word}")))
-}
-
 /// On an answer with an error status whose page a handler wrote itself (`web::answer`).
 #[derive(Clone)]
 pub(crate) struct OwnPage;
 
-/// The template of the route that a request met, `/v1/relays/{relay}`, on its way back to the log.
+/// The template of the route that a request met, `/v1/relay/{*url}`, on its way back to the log.
 #[derive(Clone)]
 struct Template(MatchedPath);
 
@@ -157,10 +120,9 @@ pub(super) async fn front(
         *request.method_mut() = Method::GET;
     }
 
-    let admitted = admitted.and_then(|_| take_relay(&mut request).map_or(Ok(()), Err));
     // The body is here before a handler takes a slot to read: a client that sends slowly holds none.
     let taken = match admitted {
-        Ok(()) => take_body(request).await,
+        Ok(_) => take_body(request).await,
         Err(problem) => Err(problem),
     };
     let _working = peer.as_ref().map(Peer::working);
@@ -437,29 +399,6 @@ fn refused(request: &Request) -> Option<Problem> {
             "the headers of a request are at most 16 KiB",
         )
     })
-}
-
-/// Takes the relay out of the raw path, before any percent-decoding, so that the router matches one segment for it and
-/// the segments of a stranger's URL never meet a route.
-fn take_relay(request: &mut Request) -> Option<Problem> {
-    let tail = request.uri().path().strip_prefix(RELAYS)?;
-    let absent = || Some(Problem::no_route("the path holds no canonical relay URL"));
-    let Some((relay, sub)) = relay_path::split(tail) else {
-        // any other word is a route of its own, or none
-        return relay_path::is_written(tail).then(absent).flatten();
-    };
-    let query = request
-        .uri()
-        .query()
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    let sub = sub.map(|s| format!("/-/{s}")).unwrap_or_default();
-    let Ok(target) = PathAndQuery::try_from(format!("{RELAYS}{PLACEHOLDER}{sub}{query}")) else {
-        return absent();
-    };
-    *request.uri_mut() = Uri::from(target);
-    request.extensions_mut().insert(Relay(relay));
-    None
 }
 
 /// The word of a method in the log: a client can send any token as its method.

@@ -34,7 +34,7 @@ list in the place of `seed1.example.net`:
 <!-- test: run:install -->
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/relays?limit=2"
-curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relays/wss/seed1.example.net
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relay/wss/seed1.example.net
 ```
 
 **What is this?** Any identifier, as a client shows it: an id, a `note1…`, an `npub1…`, the URL of a relay. The answer has the

@@ -32,14 +32,12 @@ async fn every_read_without_a_token() {
     let addr = open(&db).await;
 
     let (note, list) = (id(NOTE), id(LIST));
-    let relay = "/v1/relays/wss/r1.example";
     let mut targets: Vec<String> = [
         "/sitemap.xml",
         "/v1",
         "/v1/meta",
         "/v1/relays",
         "/v1/relays?order=name",
-        "/v1/relays/count?by=network",
         "/v1/coverage",
         "/v1/events",
         "/v1/events?order=arrival",
@@ -49,7 +47,7 @@ async fn every_read_without_a_token() {
     ]
     .map(str::to_owned)
     .to_vec();
-    targets.extend(["", "/-/checks", "/-/readings", "/-/nip11"].map(|of| format!("{relay}{of}")));
+    targets.push("/v1/relay/wss/r1.example".to_owned());
     for event in [&note, &list] {
         for of in ["", "/relays"] {
             targets.push(format!("/event/{event}{of}"));

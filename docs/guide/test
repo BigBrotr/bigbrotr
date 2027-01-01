@@ -345,14 +345,14 @@ class Session(unittest.TestCase):
 
     def test_an_address_of_the_api_has_the_operation_that_answers_it(self):
         # The source of truth: the routes of docs/spec/api.md, where a relay is its URL with a `/` in the place of `://`.
-        paths = ["/v1/events", "/v1/events/count", "/v1/event/{id}", "/v1/relays/{relay}", "/v1/relays/{relay}/checks"]
+        paths = ["/v1/events", "/v1/events/count", "/v1/event/{id}", "/v1/relay/{relay}", "/v1/relay/{relay}/checks"]
         document = {"paths": {path: {"get": path} for path in paths}}
         for line, path in (
                 ("curl -s http://127.0.0.1:7070/v1/events?limit=2", "/v1/events"),
                 ("curl -s 'http://127.0.0.1:7070/v1/events/count?kinds=1'", "/v1/events/count"),
                 ("curl -s http://127.0.0.1:7070/v1/event/00ff  # 404", "/v1/event/{id}"),
-                ('curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relays/wss/a.example/x', "/v1/relays/{relay}"),
-                ("curl -s https://a.example/v1/relays/wss/a.example/checks", "/v1/relays/{relay}/checks"),
+                ('curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relay/wss/a.example/x', "/v1/relay/{relay}"),
+                ("curl -s https://a.example/v1/relay/wss/a.example/checks", "/v1/relay/{relay}/checks"),
                 ("curl -sI https://a.example/", None)):
             with self.subTest(line):
                 asked = answers.asked(line)

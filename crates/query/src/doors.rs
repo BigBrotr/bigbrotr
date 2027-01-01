@@ -5,8 +5,8 @@
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{
-    CheckItem, ChecksDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
-    ReadingsDoc, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, Sought,
+    CheckItem, ChecksDoc, MissingWord, Nip11VersionsDoc, ProblemField, ReadingsDoc, RelayCountsDoc,
+    RelayDoc, RelaysBy, RelaysDoc, Sought,
 };
 use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
@@ -199,23 +199,6 @@ impl Query {
             self.known(doc).await
         })
         .await
-    }
-
-    /// The version `sha256` of the NIP-11 document of the relay of `url` (`-/nip11/{sha256}`).
-    pub async fn nip11_version(
-        &self,
-        url: &RelayUrl,
-        sha256: [u8; 32],
-        budget: Budget,
-    ) -> Result<Nip11VersionDoc, ReadError> {
-        let doc = lookup::nip11_version(self.door(Rest::of(budget)), url, sha256)
-            .await
-            .map(|doc| self.give(doc))
-            .map_err(|e| match e {
-                LookupError::NotFound => from_lookup(e, Sought::Nip11),
-                e => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
-            });
-        self.known(doc).await
     }
 
     /// The page of the checks of the relay of `url`, newest first (`-/checks`, docs/spec/api.md#res-relay).

@@ -325,9 +325,6 @@ impl ReadError {
                 *what,
                 "Not found".to_owned(),
                 match what {
-                    Sought::Nip11 => {
-                        "this relay never gave a NIP-11 document with this sha256".to_owned()
-                    }
                     Sought::Relay => {
                         "collect read no relay with this URL up to this instant".to_owned()
                     }

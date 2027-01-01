@@ -7,13 +7,10 @@ use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 
 use bigbrotr_core::doc::Sought;
-use bigbrotr_core::url::canonical;
 use bigbrotr_serve::http::{
-    self, Caller, Document, Pages, Problem, Relay, Routes, link,
+    self, Caller, Document, Pages, Problem, Routes,
     params::{self, Params},
 };
-use bigbrotr_store::chain::Wall;
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::TempDb;
 use flate2::Compression;
 use flate2::read::{GzDecoder, GzEncoder};
@@ -31,134 +28,6 @@ async fn echo(mut p: Params) -> Result<Document<Value>, Problem> {
     let kinds = p.list("kind", params::number::<u16>);
     p.done()?;
     Ok(Document(json!({ "kinds": kinds })))
-}
-
-// Property: each of the six relays of the specification, read from the registry, resolves with each of its
-// sub-resources to its own route, whatever its path looks like, and every link that the answer holds leads back to the
-// same relay. Source of truth: the `relay` rows that `relay_block` stored, and the test of docs/spec/api.md#relay-path.
-#[tokio::test]
-async fn relay_path_vs_subresource() {
-    #[utoipa::path(get, path = "/v1/relays/{relay}")]
-    async fn relay(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({
-            "route": "relay",
-            "url": relay.as_str(),
-            "links": {
-                "relay": link("/v1/relays", &relay, None),
-                "readings": link("/v1/relays", &relay, Some("readings")),
-                "checks": link("/v1/relays", &relay, Some("checks")),
-                "docs": link("/v1/relays", &relay, Some("docs")),
-                "docs/ab01": link("/v1/relays", &relay, Some("docs/ab01")),
-            },
-        }))
-    }
-    #[utoipa::path(get, path = "/v1/relays/{relay}/-/readings")]
-    async fn readings(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({"route": "readings", "url": relay.as_str()}))
-    }
-    #[utoipa::path(get, path = "/v1/relays/{relay}/-/checks")]
-    async fn checks(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({"route": "checks", "url": relay.as_str()}))
-    }
-    #[utoipa::path(get, path = "/v1/relays/{relay}/-/docs")]
-    async fn docs(Relay(relay): Relay) -> Document<Value> {
-        Document(json!({"route": "docs", "url": relay.as_str()}))
-    }
-    #[utoipa::path(get, path = "/v1/relays/{relay}/-/docs/{sha256}")]
-    async fn version(
-        Relay(relay): Relay,
-        Path((_, sha256)): Path<(String, String)>,
-    ) -> Document<Value> {
-        Document(json!({"route": format!("docs/{sha256}"), "url": relay.as_str()}))
-    }
-    #[utoipa::path(get, path = "/v1/relays/count")]
-    async fn counts() -> Document<Value> {
-        Document(json!({"route": "counts"}))
-    }
-
-    // no route of this test reads the record: the PostgreSQL half of the schema is enough
-    let db = TempDb::unmigrated().await;
-    db.postgres()
-        .batch_execute(include_str!(
-            "../../../../migrations/postgres/0001_record.sql"
-        ))
-        .await
-        .unwrap();
-    let registry = Coordination::connect(&db.postgres_url()).await.unwrap();
-    for url in [
-        "wss://example.com",
-        "wss://example.com/checks",
-        "wss://example.com/-/checks",
-        "wss://example.com/%2D",
-        "wss://example.com/%5B",
-        "ws://[2606:4700:4700::1111]:7777/nostr",
-    ] {
-        registry
-            .relay_block(&canonical(url).unwrap(), &Wall)
-            .await
-            .unwrap();
-    }
-    let stored: Vec<String> = db
-        .postgres()
-        .query("SELECT url FROM relay_url ORDER BY id", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    assert_eq!(stored.len(), 6, "{stored:?}");
-
-    let api = Routes::default()
-        .public(__path_relay, relay)
-        .public(__path_readings, readings)
-        .public(__path_checks, checks)
-        .public(__path_docs, docs)
-        .public(__path_version, version)
-        .public(__path_counts, counts);
-    let addr = start(bare(&db).await, api, Pages::default()).await;
-
-    let mut paths = BTreeSet::new();
-    for url in &stored {
-        let relay = canonical(url).unwrap();
-        let first = get(addr, &link("/v1/relays", &relay, None)).await.json();
-        assert_eq!(
-            (&first["route"], &first["url"]),
-            (&json!("relay"), &json!(url))
-        );
-        for (route, path) in first["links"].as_object().unwrap() {
-            let path = path.as_str().unwrap();
-            let answer = get(addr, path).await;
-            assert_eq!(answer.status, 200, "{path}");
-            let answer = answer.json();
-            assert_eq!(answer["route"], json!(route), "{path}");
-            assert_eq!(answer["url"], json!(url), "{path}");
-            assert!(paths.insert(path.to_owned()), "two meanings: {path}");
-        }
-    }
-
-    // a literal route beside the relays, and what is no relay: never another relay, never another route
-    assert_eq!(
-        get(addr, "/v1/relays/count").await.json()["route"],
-        "counts"
-    );
-    for absent in [
-        "/v1/relays/relay",
-        "/v1/relays/relay/-/checks",
-        "/v1/relays/wss",
-        "/v1/relays/wss/",
-        "/v1/relays/wss/EXAMPLE.com",
-        "/v1/relays/wss/example.com/",
-        "/v1/relays/wss/example.com//checks",
-        "/v1/relays/wss%2Fexample.com",
-        "/v1/relays/wss/example.com%2F-%2Fchecks",
-        "/v1/relays/wss/example.com/-/nothing",
-        "/v1/relays/wss/example.com/-/checks/",
-        "/v1/relays/wss/example.com/-",
-        "/v1/relays/wss/example.com/-/counts",
-    ] {
-        let answer = get(addr, absent).await;
-        assert_eq!(answer.status, 404, "{absent}: {}", answer.text());
-    }
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
@@ -282,7 +151,7 @@ async fn log_has_route_template() {
         ),
         (
             "GET",
-            format!("/v1/relays/wss/{secret}%2F{token}"),
+            format!("/v1/relays/{secret}%2F{token}"),
             "GET",
             "none",
             404,
@@ -500,7 +369,6 @@ async fn errors_of_the_router() {
         ("/v1/probe/number/abc", 404, "/guide#not-found"),
         ("/v1/probe/number/4294967296", 404, "/guide#not-found"),
         ("/v1/probe/nothing", 404, "/guide#not-found"),
-        ("/v1/relays/wss/EXAMPLE.com", 404, "/guide#not-found"),
         ("/v1/probe/fault", 500, "/guide#internal"),
         ("/v1/probe/conflict", 409, "about:blank"),
     ] {

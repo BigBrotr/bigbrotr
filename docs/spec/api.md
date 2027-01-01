@@ -156,7 +156,7 @@ Why a budget and not a timeout: a timeout spends the work and returns nothing; a
 | Ids | Output: lowercase hex, 64 characters (`sig`: 128). Input: hex, `note1…`, `nevent1…`, `npub1…`, `nprofile1…`, `naddr1…`, and a coordinate `kind:pubkey:d` (pubkey in hex). A 64-hex input on an event route is an event id; the web box resolves it as an event or an author ([web.md#home](web.md#home)). |
 | Times | `created_at` in seconds, as signed: it is the author's number, any value up to 2^64 − 1 (`format: uint64` in the schema), so a client that verifies an id reads it with every digit. A time of this installation's clock is in milliseconds with the suffix `_ms` (`first_seen_ms`, `at_ms`, `as_of_ms`). A day is `YYYY-MM-DD` and a month `YYYY-MM`, in UTC. Every integer that BigBrotr computes is below 2^53, but for a sum of amounts of zaps (`msat`): anybody can write receipts that state all bitcoin there is, and five of them are more than 64 bits hold, so it is a string of digits. A time parameter takes a time value ([Time values](#time-values)). |
 | Storage level | Field `level`: `full`, `lean`, `meta`. `lean`: `content` is `null`, `tags` and `sig` stay. `meta`: `content`, `tags` and `sig` are `null` (the two tags that the level keeps, [data.md#levels](data.md#levels), are no whole list of tags: `bb.event` shows them). The id and the signature were verified at admission on the full event in every case (`verified.at = "admission"`). Only a `full` event is a valid Nostr event. |
-| Relay in a path | The scheme as the first segment, then the canonical URL after `://`; sub-resources after the reserved segment `-` ([Relay paths](#relay-path)). |
+| Relay in a path | The scheme as the first segment, then the canonical URL after `://`; nothing follows it ([Relay paths](#relay-path)). |
 | Relay words | `state`: who is contacted (`active`, `dormant`, `alias`, `blocked`), with `state_reason`. `health`: how the last rounds went, from this installation, only inside `active` (`up`, `down`, `unknown`): the word of the census at the time of the read, by the one rule of [census.md#health-word](census.md#health-word). `unknown`: no check of the relay is current. `null`, with `not_measured` in `missing`: this installation does not measure the relay (the census is off, or the relay is outside `[collect] relays`); no value of the filter `health` finds it, and a count by `health` has it under `null`. Beside `unknown` the surfaces print `last_check_ms`, the newest census check that ran ([Relays](#res-relays)). `down` reads "unreachable from this installation". Refusals follow one rule: "waiting (rate limit)" before 7 days, "refuses this installation" after, with the health `unknown` ([census.md#refusals](census.md#refusals)). Candidates are not relays: they are a separate queue. |
 | Evidence words | Every surface names the method of a sighting `live`, `req`, `neg` or `import`. The column of `sightings` has the same name, `method`. Its reserved values `live_auth`, `req_auth`, `neg_auth` (used only with AUTH on, [data.md#sightings](data.md#sightings)) appear on surfaces as the base method plus `"access": "auth"`. A sighting from an import carries `import_id`, the number of its import run; `import_id` is `null` for a sighting of this installation (the raw table keeps the storage key `src`, with `0`). The thing itself is a "sighting", its time "first seen". |
 | Presence words | `served`, `announced`, `absent`, `unknown`, the four answers of [data.md#presence](data.md#presence), at the instant `at` (default: W, the time up to which what live received is stored; before collect gave a W, the time of the request). Every `absent` has its proof and its `absent_as_of_ms`; every `unknown` has its reason. "seen" is only a heading in CLI and web text, never a field ([Presence](#presence)). |
@@ -197,29 +197,22 @@ One parser reads the forms for the API and for the read commands (`core::time`),
 <a id="relay-path"></a>
 ### Relay paths
 
-A relay URL has a path, and the path comes from strangers: `wss://example.com/checks` is a relay, and so is `wss://example.com`. A sub-resource therefore never follows the relay URL directly. It follows the reserved segment `-`, as GitLab routes do:
+A relay URL has a path, and the path comes from strangers: `wss://example.com/checks` is a relay, and so is `wss://example.com`. So nothing ever follows the relay in an address: the lists of a relay are parameters, and a sub-resource does not exist.
 
 ```text
-/v1/relays/wss/relay.primal.net                         the relay wss://relay.primal.net
-/v1/relays/wss/relay.primal.net/-/checks                its checks
-/v1/relays/wss/example.com/checks                       the relay wss://example.com/checks
-/v1/relays/wss/example.com/checks/-/sessions            the sessions of that relay
-/v1/relays/ws/abc….onion                                a Tor relay
-/v1/relays/wss/example.com:4443/nostr/-/nip11/1f0c…     one NIP-11 version of wss://example.com:4443/nostr
-/v1/relays/ws/%5B2606:4700:4700::1111%5D:7777/-/sessions an IPv6 literal host
-/v1/relays/wss/example.com/%2D/x                        the relay wss://example.com/-/x
-/v1/relays/wss/example.com/%252D                        the relay wss://example.com/%2D
+/v1/relay/wss/relay.primal.net                   the relay wss://relay.primal.net
+/v1/relay/wss/example.com/checks                 the relay wss://example.com/checks
+/v1/relay/ws/abc….onion                          a Tor relay
+/v1/relay/ws/%5B2606:4700:4700::1111%5D:7777     an IPv6 literal host
+/v1/relay/wss/example.com/%2D/x                  the relay wss://example.com/-/x
+/v1/relay/wss/example.com/%252D                  the relay wss://example.com/%2D
 ```
 
 Rules:
 
-- The relay part is the canonical URL after `scheme://`, byte for byte ([census.md#url-rules](census.md#url-rules): already lower case, percent-encoded, no query, no fragment), with four substitutions, in this order: every `%` → `%25`; then `[` → `%5B` and `]` → `%5D` in an IPv6 host; then a path segment that is exactly `-` → `%2D`. After the first step no `%` of the URL itself is followed by `5B`, `5D` or `2D`, so the other three are never ambiguous.
+- The relay part is the canonical URL after `scheme://`, byte for byte ([census.md#url-rules](census.md#url-rules): already lower case, percent-encoded, no query, no fragment), with four substitutions, in this order: every `%` → `%25`; then `[` → `%5B` and `]` → `%5D` in an IPv6 host; then a path segment that is exactly `-` → `%2D`.
 - <a id="relay-references"></a>**One reader of a relay.** Whoever names a relay writes its URL (`wss://nos.lol`), its host with an optional port and path (`nos.lol`, read as `wss://`), its URL percent-encoded (`wss%3A%2F%2Fnos.lol`, what a client made from `openapi.json` sends) or the path form (`wss/nos.lol`). The path of a route, each parameter `relay`, a filter, the box of the web pages and every command read all four with one function (`url::reference`), and the answer has the canonical URL. Test `relay::one_reader`.
-- The router works on the raw path, before any percent-decoding. It splits at the first segment that is exactly `-`, and in the part before it undoes the substitutions in the reverse order: a segment that is exactly `%2D` → `-`, `%5B` → `[`, `%5D` → `]`, and last `%25` → `%`. It looks the result up as a canonical URL. Every other byte stays as it is.
-- Links in documents (`links.self`, `links.checks`) are written by the same function, so a client never builds a relay path by hand.
-- The web pages use the same form (`/relays/wss/example.com/checks`); their sub-views are query parameters, not path segments ([web.md#pages](web.md#pages)).
-
-Test `relay_path_vs_subresource`: six relays `wss://example.com`, `wss://example.com/checks`, `wss://example.com/-/checks`, `wss://example.com/%2D`, `wss://example.com/%5B` and `ws://[2606:4700:4700::1111]:7777/nostr` (a public IPv6 literal: URL rule R10 refuses the documentation block) are registered; every one of them and each of their sub-resources resolves to its own document, and the links in each document lead back to it.
+- The links between the pages are written by one function (`url::relay_path`), and the web pages have the same address without `/v1`.
 
 From `1.0.0` the path form is fixed, so a bookmarked page keeps its URL.
 
@@ -308,21 +301,20 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.status/1` | the installation's roles, lag, disk, alerts, setup gaps | `bigbrotr status` (v0.2; verdict, alerts and setup v0.3) | `GET /v1/status` | object ([Status](#res-status)) |
 | `bigbrotr.status.hours/1` | what the installation received and used over time, by hour, day or two weeks | — (the charts of the status page) | `GET /v1/status/hours` | object ([The status over time](#res-status-hours)) |
 | `bigbrotr.relays/1` | relays matching a filter | `bigbrotr relay list` (v0.3) | — | page ([Relays](#res-relays)) |
-| `bigbrotr.relay/1` | one relay | `bigbrotr relay show <url>` (v0.3) | `GET /v1/relays/{relay}` | object ([Relay](#res-relay)) |
-| `bigbrotr.sessions/1` | the sessions of one relay | `bigbrotr relay show <url> --sessions` (v0.3) | `GET /v1/relays/{relay}/-/sessions` | page |
+| `bigbrotr.relay/1` | one relay | `bigbrotr relay show <url>` (v0.3) | — | object ([Relay](#res-relay)) |
+| `bigbrotr.sessions/1` | the sessions of one relay | `bigbrotr relay show <url> --sessions` (v0.3) | — | page |
 | `bigbrotr.events/1` | events matching a filter | `bigbrotr query` (v0.4) | `GET /v1/events`, `POST /v1/events/query` | page ([Event list](#res-events)) |
 | `bigbrotr.count/1` | an exact count and its basis | `bigbrotr query --count` (v0.4) | `GET /v1/events/count` | object ([Counts](#counts)) |
 | `bigbrotr.author/1` | one author: profile, counts, relays | `bigbrotr author <pubkey>` (v0.4) | `GET /v1/authors/{pubkey}` | object ([Author](#res-author)) |
 | `bigbrotr.coverage/1` | history coverage per relay or per month | `bigbrotr coverage` (v0.4) | `GET /v1/coverage` | page ([Coverage](#res-coverage)) |
 | `bigbrotr.rank/1` | the newest converged ranking run and its keys | `bigbrotr rank`, `bigbrotr rank <pubkey>` (v0.10) | `GET /v1/rank` | page ([Rank](#res-rank)) |
 | `bigbrotr.rank_estimate/1` | the ranking from one key, estimated by walks over the graph of that run | `bigbrotr rank --from <key>` (v0.10) | `GET /v1/rank?from=<pubkey>` | object ([Rank](#res-rank)) |
-| `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks) | `GET /v1/relays/{relay}/-/checks` | page |
-| `bigbrotr.nip11/1` | the NIP-11 versions of one relay | `bigbrotr relay show <url> --nip11` | `GET /v1/relays/{relay}/-/nip11` | page |
-| `bigbrotr.relay_counts/1` | relays per state, health, network or country | `bigbrotr relay list --count-by <field>` (`state`, `health`, `network` or `country`; v0.6) | `GET /v1/relays/count` | object |
+| `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks) | — | page |
+| `bigbrotr.nip11/1` | the NIP-11 versions of one relay | `bigbrotr relay show <url> --nip11` | — | page |
+| `bigbrotr.relay_counts/1` | relays per state, health, network or country | `bigbrotr relay list --count-by <field>` (`state`, `health`, `network` or `country`; v0.6) | — | object |
 | `bigbrotr.meta/1` | what this installation is and has | — | `GET /v1/meta` | object ([Meta](#res-meta)) |
 | `bigbrotr.index/1` | every route of this build with its document | — (a name of the HTTP surface) | `GET /v1` | object ([The index](#res-index)) |
 | `bigbrotr.resolve/1` | what an identifier is | — (every read command takes any identifier itself) | `GET /v1/resolve` | object ([The index](#res-index)) |
-| `bigbrotr.nip11_doc/1` | one NIP-11 version of one relay | — (`relay show <url> --nip11` prints the list) | `GET /v1/relays/{relay}/-/nip11/{sha256}` | object |
 | `bigbrotr.config/1` | the loaded configuration without secrets | — | `GET /v1/config` | object |
 | `bigbrotr.problem/1` | an error | every failed command | every error (`application/problem+json`) | object ([Errors](#errors)) |
 
@@ -509,11 +501,7 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
 | `GET /v1/events/count?…` | exact count of the events of a filter, and its basis | by filter | v0.4 |
 | `GET /v1/relays?…` | the relays that a choice holds: the data of the page "Relays" ([web.md#pages](web.md#pages)) | registry, `candidate`, `check_day`, `docs`, `ip_info` | v0.10 |
-| `GET /v1/relays/count?by=…` | number of relays per state, health, network or country | registry, `check_day`, `docs`, `checks` (the countries) | v0.3 (`state`, `health`, `network`); v0.5 (`country`) |
-| `GET /v1/relays/{relay}` | one relay | registry, `relay_status`, `sessions`, `alert_state`, `check_day`, `docs`, checks, statistics | v0.3; v0.4 statistics; v0.5 checks and removals |
-| `GET /v1/relays/{relay}/-/sessions` | sessions of the relay | `sessions` | v0.3 |
-| `GET /v1/relays/{relay}/-/checks` | checks of the relay over time | `checks` | v0.3 (`open`, `read`); v0.5 (every check) |
-| `GET /v1/relays/{relay}/-/nip11`, `…/-/nip11/{sha256}` | NIP-11 document versions (`bigbrotr.nip11/1`), one version (`bigbrotr.nip11_doc/1`) | `docs` | v0.5 |
+| `GET /v1/relay/{relay}` | one relay, with its checks and the versions of its document as lists | registry, `relay_standing`, `relay_checks`, `relay_fact`, `relay_facts`, `readings`, statistics | v0.3 |
 | `GET /v1/coverage?…` | history coverage of the collected relays, per relay or per month | `coverage_month`, `coverage_span`, registry; for `history` of a relay `sessions`, `relay_span`, `relay_status` | v0.4 |
 | `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month; rank with its run and the counts beside it, followers gained and lost | `current`, `deletion`, `author_kind`, `list_span`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `config_log`, `prune_log`, `sessions`, `checks`, `retention`, `sightings`; `rank`, `rank_runs`, `author_counts` | v0.4; `rank`, `counts`, `follows_change` v0.10 |
 | `GET /v1/rank?…` | the keys of the newest converged run, by position, with the run; with `from`, an estimate from one key by walks | `rank`, `rank_runs`; `rank_edges` | v0.10 |
@@ -524,7 +512,7 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 
 The places of the pages, which have their data behind the same address, are in [web.md#pages](web.md#pages).
 
-**Every document of a public resource has a CLI twin, but for four.** `bigbrotr relay list --count-by <state|health|network|country>` prints `bigbrotr.relay_counts/1`, `bigbrotr relay show <relay> --nip11` prints `bigbrotr.nip11/1`, and `bigbrotr stats` with no question prints the statistics index. The four with no command are names of the HTTP surface: `bigbrotr.meta/1`, the index (`bigbrotr.index/1`), `resolve` (every read command takes any identifier itself) and one NIP-11 version (`bigbrotr.nip11_doc/1`). So the test `cli_equals_http` covers every other document of the public resources ([cli.md](cli.md)).
+**Every document of a public resource has a CLI twin, but for three.** `bigbrotr stats` with no question prints the statistics index. The three with no command are names of the HTTP surface: `bigbrotr.meta/1`, the index (`bigbrotr.index/1`) and `resolve` (every read command takes any identifier itself). So the test `cli_equals_http` covers every other document of the public resources ([cli.md](cli.md)).
 
 <a id="res-event"></a>
 <a id="res-event-relays"></a>
@@ -589,7 +577,7 @@ The body is one filter, a JSON object with the keys of [Query encoding](#query-e
 
 The document `bigbrotr.relays/1` is the answer of `bigbrotr relay list --json`. `GET /v1/relays` is the data of the page "Relays" and has the form of that page ([web.md#pages](web.md#pages)).
 
-Its filters, which `GET /v1/relays/count` has too: `scope` (`collected`: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; the default is `collected`, and `known` where that holds no relay of the filter: where collect does not run, with `relay`, and with a `state` other than `active`), `state`, `health`, `socket` (what the live socket of collect does: `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit`), `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software` (the text that the relay states, or the last part of its URL without `.git`, the name that the pages print, in any case: `strfry`), `requires` (`auth`, `payment`: the relays whose `access.asks` holds it), `writes` (one or more words of `writes.word`), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last; `events`: the events of the whole record seen on the relay, highest first, the order of a list that names none where collect does not run).
+Its filters, which `--count-by` has too: `scope` (`collected`: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; the default is `collected`, and `known` where that holds no relay of the filter: where collect does not run, with `relay`, and with a `state` other than `active`), `state`, `health`, `socket` (what the live socket of collect does: `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit`), `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software` (the text that the relay states, or the last part of its URL without `.git`, the name that the pages print, in any case: `strfry`), `requires` (`auth`, `payment`: the relays whose `access.asks` holds it), `writes` (one or more words of `writes.word`), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last; `events`: the events of the whole record seen on the relay, highest first, the order of a list that names none where collect does not run).
 
 ```text
 $ bigbrotr relay list --scope known --network tor --limit 2 --json
@@ -673,10 +661,10 @@ $ bigbrotr relay list --scope known --network tor --limit 2 --json
 | `declared_by` | `authors`: the authors whose current kind 10002 names the relay, seen there or not (`relay_list_stats`); `events_share`: the part of its (event, relay) pairs that come from them (`relay_declared`), `null` with no pair; `as_of` | "41,200 authors" | before the first run of the statistics (`not_yet`), with no collect or kind 10002 at `skip` (`not_collected`), or with a list of kind 10002 stored without its tags (`not_measured`) |
 | `dm_without_auth` | `events`: the events of the kinds 4 and 1059 that the relay gave this installation, which is no party of them, with no AUTH, in the 30 insert days up to `as_of` (`restricted_served`) | "serves direct-message kinds without AUTH", only when it is there | it gave none; `not_yet` and `not_collected` as above |
 
-`GET /v1/relays/count?by=state|health|network|country&scope=collected|known` returns the number of relays per value (`state` when `by` is left out), with the same filters as `/v1/relays`, and beside each number the distinct addresses of those relays (`addresses`, `addresses_cdn`), of those that a check has reached: both are `null` while no check of one of them has ended, as in the first minutes, because not known is no 0. A relay without a value (no `geo` check) counts under `null`; with `by=country` the relays on CDN addresses count under `"cdn"`, never under a country. The value of the most relays is the first item, and `null` the last. `total` is the relays that match, the sum of the items: with no filter but `scope`, the relays of the scope; `addresses` and `addresses_cdn` at the top are the distinct addresses of all of them (an address shared by two values counts once, so the items need not add up to it); `scopes` gives the total of each scope, `{"collected", "known"}`, whatever the filter. It is the source of the totals on the relay list, the home overview and the map page. The same registry and the same rows of `checks` as `counts` of `/v1/relays`, with the same addresses.
+`bigbrotr relay list --count-by state|health|network|country` gives the number of relays per value (`state` when `by` is left out), with the same filters as `/v1/relays`, and beside each number the distinct addresses of those relays (`addresses`, `addresses_cdn`), of those that a check has reached: both are `null` while no check of one of them has ended, as in the first minutes, because not known is no 0. A relay without a value (no `geo` check) counts under `null`; with `by=country` the relays on CDN addresses count under `"cdn"`, never under a country. The value of the most relays is the first item, and `null` the last. `total` is the relays that match, the sum of the items: with no filter but `scope`, the relays of the scope; `addresses` and `addresses_cdn` at the top are the distinct addresses of all of them (an address shared by two values counts once, so the items need not add up to it); `scopes` gives the total of each scope, `{"collected", "known"}`, whatever the filter. It is the source of the totals on the relay list, the home overview and the map page. The same registry and the same rows of `checks` as `counts` of `/v1/relays`, with the same addresses.
 
 ```text
-$ curl -s 'http://localhost:7070/v1/relays/count?by=network&scope=known'
+$ bigbrotr relay list --count-by network --scope known --json
 { "format": "bigbrotr.relay_counts/1", "by": "network", "scope": "known",
   "items": [ { "value": "clearnet", "relays": 20911, "addresses": 11177, "addresses_cdn": 476 },
              { "value": "tor", "relays": 693, "addresses": 693, "addresses_cdn": 0 } ],
@@ -689,7 +677,7 @@ $ curl -s 'http://localhost:7070/v1/relays/count?by=network&scope=known'
 ### Relay
 
 ```text
-$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
+$ bigbrotr relay show wss://relay.example.com --json
 {
   "format": "bigbrotr.relay/1",
   "relay": "wss://relay.example.com", "relay_id": 204, "network": "clearnet", "state": "active", "state_reason": "validated",
@@ -779,7 +767,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 - The path of an alias address returns that address with `"state": "alias"`, `"alias_of"`, `"alias_at_ms"` and no measurements: the objects that the document always has hold their empty form, so a reader needs no second shape: `refused` and `open_success` with their windows and every count 0 and every time `null`, `limited` with count 0, `latest` and `latency` with no check (`null` values), `pace` `null` and `tested_nips` `[]`. `alias_of` is the URL of the target that the registry keeps for the alias ([census.md#alias-row](census.md#alias-row)), and `alias_at_ms` the time of the last decision (`alias_at`: a test, an import, or `relay alias`); both are `null` for every other state.
 
 ```text
-$ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=open&since=1796688000&limit=2'
+$ bigbrotr relay show wss://relay.primal.net --checks --json
 {
   "format": "bigbrotr.checks/1",
   "relay": "wss://relay.primal.net",
@@ -806,7 +794,7 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
 `…/-/checks?type=&since=&until=` lists the checks of the relay and of its host, of the `ssl` rows only those of the port of its URL. An item carries the fields of its check type with the names of `latest`: an `open` row `family`, `ip`, `cdn` and `phases_ms` (a phase not reached is `null`, never `0 ms`), a `read` row `events`; from v0.5 a `write`, `stored` or `retained` row `probe_event`, `probe_age_s`, a `nip11` row `software`, `version`, `declared_nips`, `limitation`, `retention`, `conformance_errors`, `rule_version`, an `http` row `http_status`, `server`, a `dns` row `a`, `aaaa`, an `ssl` row `verify`, `not_after_ms`, `issuer`, a `net` row `ip`, `asn`, `as_org`, `prefix`, `edge`, a `geo` row `ip`, `country`, `cdn`; on a row of another type they are `null`. `bigbrotr relay show <url> --checks --since 30d` prints the same page, and it is the source of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). `…/-/nip11` lists the versions of the NIP-11 document, one item per body, over every address that the relay map counts as the relay: the SHA-256 of the body, and the first and the last time that the relay gave it; the one it gave last comes first, and a relay with none has a page with no item. A caller who sees no secret path gets nothing that such an address gave ([Access modes](#access)): a document can name the URL it came from. `…/-/nip11/{sha256}` is one version: `document` is the parsed JSON, or `null` with the body in `raw` when it is not valid JSON; `fetched_ms` is the last time that the relay gave it; a body that only another relay gave is `404 not-found`. `…/-/sessions?method=&status=&since=&until=` lists sessions with `id`, `method`, `access`, `t_from`, `t_to`, `started_ms`, `ended_ms` (`null` while the session is open), `found`, `missing`, `status` (the statuses of [collect.md#sessions](collect.md#sessions), `inconsistent` and `refused` included).
 
 ```text
-$ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/sessions?limit=2'
+$ bigbrotr relay show wss://relay.primal.net --sessions --limit 2 --json
 {
   "format": "bigbrotr.sessions/1",
   "relay": "wss://relay.primal.net",
@@ -822,7 +810,7 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/sessions?limit
 ```
 
 ```text
-$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11
+$ bigbrotr relay show wss://relay.example.com --nip11 --json
 { "format": "bigbrotr.nip11/1", "relay": "wss://relay.example.com",
   "items": [ { "sha256": "1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1",
                "first_fetched_ms": 1796302803000, "last_fetched_ms": 1796824803000 },
@@ -830,13 +818,6 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11
                "first_fetched_ms": 1793538003000, "last_fetched_ms": 1796299203000 } ],
   "next": null, "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796825200000,
   "links": { "self": "/v1/relays/wss/relay.example.com/-/nip11" } }
-$ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11/1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1
-{ "format": "bigbrotr.nip11_doc/1", "relay": "wss://relay.example.com",
-  "sha256": "1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1", "fetched_ms": 1796824803000,
-  "document": { "name": "relay.example.com", "software": "git+https://github.com/hoytech/strfry.git",
-                "supported_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77], "version": "1.0.4" },
-  "raw": null,
-  "links": { "self": "/v1/relays/wss/relay.example.com/-/nip11/1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1" } }
 ```
 
 <a id="res-author"></a>

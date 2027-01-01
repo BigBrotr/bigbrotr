@@ -82,13 +82,13 @@ pub use rank::{
 pub use relay::{
     AddressCounts, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, Live, LiveSocket, NetCheck, Nip11Check, Nip11DocFormat,
-    Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, OpenSuccess, Pace,
-    Phases, ProbeCheck, Reach, ReadCheck, ReadingItem, ReadingOutcome, ReadingsDoc, ReadingsFormat,
-    Received, Refused, RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount,
-    RelayCountsDoc, RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope,
-    RelaysBy, RelaysDoc, RelaysFormat, Removals, RetentionEntry, RuleError, ScopeCounts,
-    SeenOnNoOther, SslCheck, Vantage, WriteProbe, YesNoUnknown, refuses_live, without_tags,
+    Limitation, Limited, LimitedAnswer, Live, LiveSocket, NetCheck, Nip11Check, Nip11Format,
+    Nip11Version, Nip11VersionsDoc, OpenCheck, OpenSuccess, Pace, Phases, ProbeCheck, Reach,
+    ReadCheck, ReadingItem, ReadingOutcome, ReadingsDoc, ReadingsFormat, Received, Refused,
+    RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
+    RelaysDoc, RelaysFormat, Removals, RetentionEntry, RuleError, ScopeCounts, SeenOnNoOther,
+    SslCheck, Vantage, WriteProbe, YesNoUnknown, refuses_live, without_tags,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
@@ -166,11 +166,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "nip11",
         major: 1,
         schema: schema_of::<Nip11VersionsDoc>,
-    },
-    Document {
-        name: "nip11_doc",
-        major: 1,
-        schema: schema_of::<Nip11VersionDoc>,
     },
     Document {
         name: "problem",

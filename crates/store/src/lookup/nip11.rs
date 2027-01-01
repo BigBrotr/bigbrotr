@@ -1,10 +1,7 @@
 //! The versions of the NIP-11 document of a relay (docs/spec/api.md#res-relay, `-/nip11`): the bodies that its `nip11`
-//! checks fetched, over all the addresses of the relay in the relay map, from `checks.doc`; the bytes are in `docs`,
-//! once for all the relays that gave them.
+//! checks fetched, over all the addresses of the relay in the relay map, from `checks.doc`.
 
-use bigbrotr_core::doc::{
-    Cost, Link, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
-};
+use bigbrotr_core::doc::{Cost, Link, Nip11Format, Nip11Version, Nip11VersionsDoc};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use serde::Deserialize;
 
@@ -114,42 +111,5 @@ pub(super) async fn page(
         plan: "checks".to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
-    })
-}
-
-/// The version `sha256` of the relay of `url`, any address of it; `NotFound` for a body that this relay never gave, also
-/// when another one did.
-pub(super) async fn one(
-    door: Door<'_>,
-    url: &RelayUrl,
-    sha256: [u8; 32],
-) -> Result<Nip11VersionDoc, LookupError> {
-    let reads = Reads::of(door).await?;
-    let (relay, keys) = addresses(door, &reads, url).await?;
-    let sha256 = hex::encode(sha256);
-    let version: Option<Version> = reads
-        .query(&versions(&keys, "HAVING sha256 = ?"))
-        .bind(&sha256)
-        .fetch_optional()
-        .await
-        .map_err(ch_error("read a NIP-11 version of a relay"))?;
-    let version = version.ok_or(LookupError::NotFound)?;
-    let body: Option<(String, bool)> = reads
-        .query("SELECT toValidUTF8(body), toBool(isValidUTF8(body)) FROM docs WHERE sha256 = unhex(?) LIMIT 1")
-        .bind(&sha256)
-        .fetch_optional()
-        .await
-        .map_err(ch_error("read a NIP-11 document"))?;
-    let (body, is_text) = body.ok_or(LookupError::NotFound)?;
-    let document = is_text.then(|| serde_json::from_str(&body).ok()).flatten();
-    let link = Link::to(format!("{}/-/nip11/{sha256}", relay_path(&relay)));
-    Ok(Nip11VersionDoc {
-        format: Nip11DocFormat::V1,
-        links: link.into(),
-        relay,
-        sha256: version.sha256,
-        fetched_ms: version.last_ms,
-        raw: document.is_none().then_some(body),
-        document,
     })
 }

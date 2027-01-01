@@ -556,9 +556,6 @@ pub enum Sought {
     Coordinate,
     Author,
     Relay,
-    /// A version of the NIP-11 document of a relay.
-    #[serde(rename = "nip11")]
-    Nip11,
     /// A statistics question.
     Question,
     /// The ranking of an installation with no `[rank] seeds`.
@@ -580,7 +577,6 @@ impl Sought {
             Sought::Coordinate => "coordinate",
             Sought::Author => "author",
             Sought::Relay => "relay",
-            Sought::Nip11 => "nip11",
             Sought::Question => "question",
             Sought::Ranking => "ranking",
             Sought::Backup => "backup",

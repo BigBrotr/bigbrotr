@@ -25,8 +25,8 @@ use std::fmt;
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
-    ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc,
-    RelayState, RelaysBy, RelaysDoc,
+    ChecksDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc, RelayState, RelaysBy,
+    RelaysDoc,
 };
 use bigbrotr_core::url::RelayUrl;
 
@@ -261,16 +261,6 @@ pub async fn nip11(
     let door = door.into();
     door.within(nip11::page(door, url, limit, after, now_ms))
         .await
-}
-
-/// The version `sha256` of the NIP-11 document of the relay of `url`; `NotFound` when this relay never gave it.
-pub async fn nip11_version(
-    door: impl Into<Door<'_>>,
-    url: &RelayUrl,
-    sha256: [u8; 32],
-) -> Result<Nip11VersionDoc, LookupError> {
-    let door = door.into();
-    door.within(nip11::one(door, url, sha256)).await
 }
 
 /// The page of the readings of the address of `url` (`-/readings`), newest first, with the window rule of `checks`.

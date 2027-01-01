@@ -17,7 +17,6 @@ mod origins;
 pub(crate) mod pack;
 pub mod params;
 mod problem;
-mod relay_path;
 mod routes;
 mod share;
 
@@ -36,9 +35,7 @@ pub(crate) use client::{Client, SITE};
 pub(crate) use conn::Peer;
 pub use document::Document;
 pub(crate) use front::OwnPage;
-pub use front::Relay;
 pub use problem::Problem;
-pub use relay_path::link;
 pub use routes::{Mounted, Pages, Routes};
 pub use share::Limits;
 pub(crate) use share::Open;

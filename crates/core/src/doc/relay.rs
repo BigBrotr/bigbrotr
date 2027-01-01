@@ -24,7 +24,6 @@ format_word!(ReadingsFormat, "bigbrotr.readings/1");
 format_word!(ChecksFormat, "bigbrotr.checks/1");
 format_word!(RelayCountsFormat, "bigbrotr.relay_counts/1");
 format_word!(Nip11Format, "bigbrotr.nip11/1");
-format_word!(Nip11DocFormat, "bigbrotr.nip11_doc/1");
 costed!(RelaysDoc: cost, ReadingsDoc: cost, ChecksDoc: cost, Nip11VersionsDoc: cost);
 
 /// A page of the relays that match a filter, with the registry totals whatever the filter.
@@ -1209,22 +1208,6 @@ pub struct Nip11Version {
     pub first_fetched_ms: i64,
     /// When the relay gave this version last, in Unix milliseconds.
     pub last_fetched_ms: i64,
-}
-
-/// One version of the NIP-11 document of one relay.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Nip11VersionDoc {
-    pub format: Nip11DocFormat,
-    pub relay: String,
-    /// The SHA-256 of the document as the relay gave it, lower-case hex.
-    pub sha256: String,
-    /// The last time that the relay gave it.
-    pub fetched_ms: i64,
-    /// The parsed body; null when it is not valid JSON.
-    pub document: Option<serde_json::Value>,
-    /// The body when it is not valid JSON, each byte that is no UTF-8 as U+FFFD; else null.
-    pub raw: Option<String>,
-    pub links: Links,
 }
 
 /// One check. The fields of one check type have the names of its entry in `latest` and are null on a row of another

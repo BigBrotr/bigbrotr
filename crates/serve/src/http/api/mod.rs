@@ -6,11 +6,10 @@ mod given;
 mod index;
 mod installation;
 pub(crate) mod rank;
-pub(crate) mod relays;
 
+use bigbrotr_core::PubKey;
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
-use bigbrotr_core::time::{self, Axis, Date, End, Time};
-use bigbrotr_core::{PubKey, clock};
+use bigbrotr_core::time::Date;
 
 use crate::place;
 
@@ -22,7 +21,6 @@ type Answer<T> = Result<Document<T>, Problem>;
 /// Every route of the API that this build serves.
 pub fn api() -> Routes {
     let routes = index::routes(Routes::default());
-    let routes = relays::routes(routes);
     let routes = rank::routes(routes);
     let routes = coverage::routes(routes);
     let routes = installation::routes(routes);
@@ -38,11 +36,6 @@ fn key(text: &str) -> Result<PubKey, String> {
         Ok(Input::Event(_) | Input::Address(_)) => Err("an event, not a pubkey".to_owned()),
         Err(bad) => Err(bad.words(text, AUTHOR_FORMS)),
     }
-}
-
-/// A time value on this installation's clock, in milliseconds (docs/spec/api.md#time-values).
-pub(crate) fn clock(text: &str, end: End) -> Result<Time, String> {
-    time::parse(text, Axis::Clock, end)
 }
 
 /// The parameter `as_of`: an insert day `2026-12-09`, as days since 1970-01-01.
