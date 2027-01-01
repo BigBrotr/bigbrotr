@@ -228,8 +228,13 @@ impl Night {
 
     /// The last full month on its day, as a partition value.
     fn full_month(&self) -> u32 {
+        value(self.full_month_start())
+    }
+
+    /// Its first day.
+    pub(crate) fn full_month_start(&self) -> Date {
         let next = Date::from_days(self.day().days() + 1).month_start();
-        value(Date::from_days(next.days() - 1))
+        Date::from_days(next.days() - 1).month_start()
     }
 
     /// What is counted of sets of relays is of one event in so many; 1: of all.

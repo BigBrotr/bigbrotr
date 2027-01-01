@@ -97,6 +97,13 @@ impl Query {
             );
             same = db.part(|db| night.same(db)).await;
         }
+        let no_whole_month = match &night {
+            Some(night) => {
+                let lacks = for_most.as_ref().is_some_and(Vec::is_empty);
+                self.no_whole_month(lacks, night, db).await
+            }
+            None => None,
+        };
         let today = Date::from_days(day_of(now_ms).into());
         // a count with no number, now or in a month, says nothing
         let counted = |now: Option<Moved>, values: Vec<Option<f64>>, one_in: u8| {
@@ -205,6 +212,7 @@ impl Query {
             as_of: seconds(now_ms),
             counted_to: night.as_ref().map(|night| night.to()),
             asked,
+            no_whole_month,
             each: Each::of(start, None, stand),
             hours: hours.map(Hours),
         })
@@ -226,6 +234,7 @@ impl Query {
             asked,
             statistic: word,
             names: Names::new(),
+            no_whole_month: None,
             facts: Vec::new(),
             over_time: None,
             blocks: Vec::new(),
@@ -253,7 +262,10 @@ impl Query {
                     pubkeys::hours(&mut one, night, of, db).await?;
                 }
                 "events" => all_events(&mut one, night.day(), night.cells(db).await?),
-                "copies-per-event" => copies_per_event(&mut one, night, db).await?,
+                "copies-per-event" => {
+                    copies_per_event(&mut one, night, db).await?;
+                    one.no_whole_month = self.no_whole_month(lacks(&one), night, db).await;
+                }
                 "zaps" => events::zaps(&mut one, night, db).await?,
                 "delay" => {
                     let urls = self.addresses(now_ms, db).await?;
@@ -271,6 +283,7 @@ impl Query {
                 "relays-for-most-events" => {
                     let urls = self.addresses(now_ms, db).await?;
                     sets::for_most(&mut one, night, &urls, db).await?;
+                    one.no_whole_month = self.no_whole_month(lacks(&one), night, db).await;
                 }
                 "relay-lists" => {
                     let urls = self.addresses(now_ms, db).await?;
@@ -313,6 +326,11 @@ impl Query {
             errors,
         })
     }
+}
+
+/// Whether a list of it has no number.
+fn lacks(one: &One) -> bool {
+    one.blocks.iter().any(|block| block.form.is_none())
 }
 
 /// The number of the relay that a reader wrote as `relay`.
@@ -689,6 +707,7 @@ mod tests {
             asked: Asked::default(),
             statistic: "events-in-common",
             names: Names::new(),
+            no_whole_month: None,
             facts: Vec::new(),
             over_time: None,
             blocks: Vec::new(),

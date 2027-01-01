@@ -27,6 +27,8 @@ pub struct Groups {
     pub with_country: Option<u64>,
     pub with_software: Option<u64>,
     pub with_operator: Option<u64>,
+    /// Why there is no number of sets of relays, in words; `null`: there is one, or nobody knows.
+    pub no_whole_month: Option<String>,
     /// The largest group of each sort: the events that only it has.
     pub only_in_one: Option<Counts>,
     /// Of each group: relays, and those of them that are online.
@@ -157,5 +159,6 @@ pub fn page(g: &Groups) -> Page {
         rows,
         groups: vec![],
     }
+    .because(g.no_whole_month.as_ref())
     .counted(g.counted_to)
 }

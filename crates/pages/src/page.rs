@@ -98,6 +98,13 @@ impl Page {
         }
     }
 
+    /// With `why`, a sentence that stands first, above what says "No data" for that reason.
+    pub(crate) fn because(mut self, why: Option<&String>) -> Page {
+        let line = why.map(|why| Section::first(vec![Part::Line(text(why.clone()).into())]));
+        self.rows.splice(0..0, line.map(|line| vec![line]));
+        self
+    }
+
     /// Before the first count one sentence at the top says when it is made, in place of "No data" in each block. A page
     /// that lacks nothing stays as it is.
     pub(crate) fn not_counted(mut self) -> Page {

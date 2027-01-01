@@ -5,6 +5,7 @@
 
 mod common;
 
+use bigbrotr_core::keep::Keep;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::canonical;
 use bigbrotr_pages::filter::Asked;
@@ -12,7 +13,9 @@ use bigbrotr_pages::shape::{Counts, Measure, OverTime};
 use bigbrotr_pages::statistics::{self, Form, One};
 use bigbrotr_pages::text::{self, Screen};
 use bigbrotr_query::{Query, ReadError, RelayAsked};
+use bigbrotr_store::pg::rows::keep_rule;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::upkeep::floor::Floors;
 use serde_json::{Value, json};
 
 use common::{A1, ANSWER, INS, T0, anonymous, database, rebuild, run};
@@ -404,6 +407,49 @@ fn facts(one: &One) -> Vec<(Option<f64>, Option<f64>)> {
         )
     };
     one.facts.iter().map(number).collect()
+}
+
+// Property: where the record begins after the first day of the last full month, the counts of sets of relays say why they have no
+// number, on each page and in `/v1`, and no list of them is empty; with no such rule they give no reason. Source of truth:
+// statistics.md (`relays_for_most`, `group_month`, `copies_apart`: of the last full month), and the rule that is written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_without_a_whole_month_says_so() {
+    let db = record().await;
+    let q = anonymous(&db).await;
+    let why = "What is counted of sets of relays needs a whole month, and this installation keeps events from 12 Nov 2026 on.";
+    for is_short in [false, true] {
+        if is_short {
+            let floors = Floors {
+                events: 1_794_441_600,
+                text: 0,
+            };
+            keep_rule::first(db.postgres(), &Keep::ALL, floors)
+                .await
+                .unwrap();
+        }
+        let reason = if is_short { json!(why) } else { json!(null) };
+        for word in ["relays-for-most-events", "copies-per-event"] {
+            let one = statistic(&q, word, &[]).await;
+            let data = serde_json::to_value(&one).unwrap();
+            assert_eq!(data["no_whole_month"], reason, "{word}");
+            let list = if word == "copies-per-event" {
+                "mirrors"
+            } else {
+                "in_order"
+            };
+            assert_eq!(data["blocks"][list], json!(null), "{word}");
+            assert_eq!(printed(&one).contains(why), is_short, "{word}");
+        }
+        let all = q.statistics(Asked::default(), ANSWER).await.unwrap();
+        let data = serde_json::to_value(&all).unwrap();
+        assert_eq!(data["no_whole_month"], reason);
+        let groups = q.groups(Asked::default(), 20, ANSWER).await.unwrap();
+        let data = serde_json::to_value(&groups).unwrap();
+        assert_eq!(
+            (&data["no_whole_month"], &data["only_in_one"]),
+            (&reason, &json!(null))
+        );
+    }
 }
 
 // Property: a number of a sample says that it is one; a sum of it is multiplied, a share is not, and a share of too few events is

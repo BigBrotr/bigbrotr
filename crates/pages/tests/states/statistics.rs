@@ -54,6 +54,7 @@ pub(crate) fn full() -> All {
         as_of: NOW,
         counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
+        no_whole_month: None,
         each: Each::of(start, months(vec![]).read_from, stand),
         hours: Some(hours(900_000)),
     }
@@ -108,6 +109,7 @@ fn one(
         asked: Asked::default(),
         statistic,
         names: names(),
+        no_whole_month: None,
         facts,
         over_time,
         blocks,

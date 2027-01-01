@@ -43,6 +43,7 @@
     "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
     "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
   },
+  "no_whole_month": null,
   "over_time": null,
   "statistic": "copies-per-event"
 }

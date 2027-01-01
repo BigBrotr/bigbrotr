@@ -256,6 +256,8 @@ pub struct All {
     /// Up to when it is counted; `null` before the first count.
     pub counted_to: Option<CountedTo>,
     pub asked: Asked,
+    /// Why there is no number of sets of relays, in words; `null`: there is one, or nobody knows.
+    pub no_whole_month: Option<String>,
     #[serde(flatten)]
     pub each: Each,
     pub hours: Option<Hours>,
@@ -426,6 +428,7 @@ pub fn all(s: &All) -> Page {
         rows,
         groups: vec![],
     }
+    .because(s.no_whole_month.as_ref())
     .counted(s.counted_to)
 }
 
@@ -439,6 +442,8 @@ pub struct One {
     /// Its word, one of the list.
     pub statistic: &'static str,
     pub names: Names,
+    /// Why there is no number of sets of relays, in words; `null`: there is one, or nobody knows.
+    pub no_whole_month: Option<String>,
     pub facts: Vec<Measure>,
     pub over_time: Option<OverTime>,
     /// The first one answers the question.
@@ -605,6 +610,7 @@ pub fn one(s: &One) -> Page {
         rows,
         groups: vec![],
     }
+    .because(s.no_whole_month.as_ref())
     .counted(s.counted_to)
 }
 

@@ -117,6 +117,7 @@
     ],
     "total": 58
   },
+  "no_whole_month": null,
   "only_in_one": {
     "first": 1,
     "next": null,

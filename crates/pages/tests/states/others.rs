@@ -320,6 +320,7 @@ fn groups_of_relays() -> Groups {
         counted_to: Some(CountedTo::Day(yesterday())),
         asked: Asked::default(),
         names: names(),
+        no_whole_month: None,
         relays: Some(1_812),
         with_company: Some(1_435),
         with_country: Some(924),

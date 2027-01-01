@@ -118,6 +118,8 @@ A removal while a count reads stops it, and the next one begins again. A removal
 | `group_month` | events on the relays of one company, network, country, software or operator, and those on no other relay | a relay of which this is not known is outside each group; behind a CDN the company is the CDN |
 | `copies_apart` | on how many relays an event is, when mirrors count as one | mirrors: 99 in 100 of the events of each are on the other, and 10,000 or more |
 
+<a id="no-whole-month"></a>**No whole month.** `[keep]` never takes one of the 3 newest months for its age or for the size, so these numbers end only where the record begins late: with `new` or a day, until a month after it is over. Then the pages and `/v1` say from which day on events are kept (`no_whole_month`), and give no number.
+
 <a id="sample"></a>**Few are all, many are a sample.** What is counted of sets of relays reads all events while the last full month and the last 30 days together have at most 40,000,000, and else one in 16, by the last byte of the id. `counted.sample` says which: 1 is all. Multiply nothing that is a share.
 
 <a id="not-known"></a>

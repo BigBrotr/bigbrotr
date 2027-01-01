@@ -63,6 +63,7 @@ impl Query {
             counted_to: night.as_ref().map(|night| night.to()),
             asked,
             names: Names::new(),
+            no_whole_month: None,
             relays: None,
             with_company: None,
             with_country: None,
@@ -82,7 +83,10 @@ impl Query {
         let counted = night.relays(db).await?;
         let all = self.registry(db, now_ms).await?;
         let facts = db.registry(lookup::facts(&self.store, None)).await?;
-        let events = db.part(|db| night.groups(db)).await.unwrap_or_default();
+        let events = db.part(|db| night.groups(db)).await;
+        let lacks = events.as_ref().is_some_and(Vec::is_empty);
+        answer.no_whole_month = self.no_whole_month(lacks, &night, db).await;
+        let events = events.unwrap_or_default();
         let events = OfEvents::of(&night, &events);
         let all = all.iter().filter(|relay| relay.state != Life::Alias);
         let all = all.filter(|relay| counted.contains_key(&relay.id));
@@ -118,7 +122,9 @@ impl Query {
                 &few
             };
             let groups = grouped(&all, |one| vec![key(one).clone()], name == "software");
-            Some(table(groups, thing, name, pages, Some(&events)))
+            // a column in which each row is unknown for that reason says nothing
+            let events = answer.no_whole_month.is_none().then_some(&events);
+            Some(table(groups, thing, name, pages, events))
         };
         let known = |key: fn(&One) -> &String| {
             Some(whole(all.iter().filter(|one| !key(one).is_empty()).count()))

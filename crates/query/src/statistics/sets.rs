@@ -4,14 +4,15 @@ use std::collections::HashMap;
 
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
-use bigbrotr_pages::say::Unit;
+use bigbrotr_pages::say::{self, Unit};
 use bigbrotr_pages::shape::{Count, Counts, Measure, Moved, OverTime, PUBKEYS, Thing, Value};
 use bigbrotr_pages::statistics::{Form, One};
+use bigbrotr_store::upkeep::keep;
 
 use super::{FIRST, block, fact, months};
-use crate::ReadError;
 use crate::counted::{ForMost, Night, in_steps, value};
 use crate::reader::{Reader, whole};
+use crate::{Query, ReadError};
 
 /// The share of "most events".
 const MOST: f64 = 0.9;
@@ -19,6 +20,29 @@ const FOR_MOST: Count = Count::new("for_90_percent", "For 90 % of the events");
 const HALF: Count = Count::new("for_50_percent", "For 50 %");
 const NEARLY_ALL: Count = Count::new("for_99_percent", "For 99 %");
 const FOUND_THERE: Count = Count::share("found_there", "Events found there");
+
+impl Query {
+    /// Why a count of sets of relays has no number, when it `lacks` one: it is made of a whole month, and the record begins
+    /// later. `None` also when nobody knows.
+    pub(crate) async fn no_whole_month(
+        &self,
+        lacks: bool,
+        night: &Night,
+        db: Reader<'_>,
+    ) -> Option<String> {
+        if !lacks {
+            return None;
+        }
+        let rule = db.part(|db| db.registry(keep::read(&self.store))).await??;
+        let from = Date::from_days(i64::try_from(rule.floors.events / 86_400).ok()?);
+        (from > night.full_month_start()).then(|| {
+            format!(
+                "What is counted of sets of relays needs a whole month, and this installation keeps events from {} on.",
+                say::day(from)
+            )
+        })
+    }
+}
 
 /// The newest of the numbers by month, and the one of the month before it.
 pub(super) fn latest(months: &[(u32, f64)]) -> Option<Moved> {
