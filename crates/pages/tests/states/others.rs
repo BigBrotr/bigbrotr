@@ -199,8 +199,10 @@ fn search() -> Search {
         as_of: NOW,
         asked: "harbor".into(),
         was_secret_key: false,
+        opens: None,
         form: None,
         names: names(),
+        kinds: none(),
         pubkeys: Some(Counts::first(
             vec![followers],
             vec![(Thing::Pubkey(hex("Marta Quill")), vec![9_377.into()])],
@@ -233,6 +235,7 @@ fn search_nothing(asked: &str, form: Option<&'static str>, was_secret_key: bool)
         form,
         pubkeys: none(),
         relays: none(),
+        kinds: none(),
         hashtags: none(),
         events: Some(list(0, vec![])),
         ..search()

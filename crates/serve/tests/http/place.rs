@@ -400,7 +400,7 @@ async fn the_first_page_says_what_is_counted() {
 // truth: the rows of `counted`.
 #[tokio::test]
 async fn the_pages_of_the_counts_say_what_is_counted() {
-    const PAGES: [&str; 10] = [
+    const PAGES: [&str; 17] = [
         "/kinds",
         "/kind/1",
         "/statistics",
@@ -410,6 +410,13 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
         "/statistic/no-longer-found",
         "/statistic/relays-online",
         "/statistic/followers",
+        "/statistic/active-pubkeys",
+        "/statistic/most-active-pubkeys",
+        "/statistic/returning-pubkeys",
+        "/statistic/hours-of-the-week",
+        "/tags",
+        "/tag/t",
+        "/tag/t/ferry",
         "/groups-of-relays",
     ];
     let db: TempDb = story("mara", "text").await;
@@ -467,7 +474,7 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
             state("followers"),
             state("no-longer-found")
         ),
-        (json!("counted"), json!("not_yet"), json!("no_data")),
+        (json!("counted"), json!("no_data"), json!("no_data")),
         "{all}"
     );
     let two = "relay=r3.example&with=wss/r1.example";
@@ -482,8 +489,15 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
     assert_eq!(data("/groups-of-relays").await["relays"], 3);
 
     let compare = format!("/compare?{two}");
+    let compare_then = format!("{compare}&as_of=2021-03-02");
     let of_a_day = "/statistic/events?as_of=2021-03-02";
-    for path in PAGES.into_iter().chain([compare.as_str(), of_a_day]) {
+    let more = [
+        compare.as_str(),
+        &compare_then,
+        of_a_day,
+        "/changes?as_of=2026-11-30",
+    ];
+    for path in PAGES.into_iter().chain(more) {
         let page = get(addr, path).await;
         assert_eq!(page.status, 200, "{path}: {}", page.text());
         for address in addresses(page.text()) {
@@ -503,5 +517,42 @@ async fn the_pages_of_the_counts_say_what_is_counted() {
     ] {
         let refused = get(addr, path).await;
         assert_eq!(refused.status, 400, "{path}: {}", refused.text());
+    }
+}
+
+// Property: words that name one thing that is known open its page, and the data say its address; of a secret key nothing stands in
+// the answer, and words that name nothing known say so.
+#[tokio::test]
+async fn a_search_opens_the_one_thing_that_it_names() {
+    let db: TempDb = story("mara", "text").await;
+    let addr = open(&db).await;
+    for (words, to) in [
+        ("kind+1", Some("/kind/1")),
+        ("%23Ferry", Some("/tag/t/ferry")),
+        ("r3.example", Some("/relay/wss/r3.example")),
+        ("https://r3.example/about", Some("/relay/wss/r3.example")),
+        ("nobody.example", None),
+        ("text", None),
+        ("", None),
+    ] {
+        let page = get(addr, &format!("/search?q={words}")).await;
+        let data = get(addr, &format!("/v1/search?q={words}")).await.ok();
+        let Some(to) = to else {
+            assert_eq!(
+                (page.status, &data["opens"]),
+                (200, &Value::Null),
+                "{words}"
+            );
+            continue;
+        };
+        assert_eq!(page.status, 303, "{words}: {}", page.text());
+        assert_eq!(data["opens"], to);
+        assert_eq!(get(addr, to).await.status, 200, "{to}");
+    }
+    let secret = format!("nsec1{}", "q".repeat(58));
+    for path in ["/search?q=", "/v1/search?q="] {
+        let answer = get(addr, &format!("{path}{secret}")).await;
+        assert_eq!(answer.status, 200);
+        assert!(!answer.text().contains(&secret), "{path}");
     }
 }

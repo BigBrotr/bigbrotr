@@ -4,7 +4,7 @@ use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::filter::{Asked, Choice, choice, main};
+use crate::filter::{AS_OF, Asked, Choice, choice, main};
 use crate::page::{Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text};
 use crate::relay::{Relay, facts, of_document, stated};
 use crate::say;
@@ -30,11 +30,13 @@ pub struct Compare {
     pub over_time: Option<OverTime>,
 }
 
-pub const CHOICES: [Choice; 4] = [
+pub const CHOICES: [Choice; 5] = [
     main(choice("Relay 1", "relay", &[])),
     main(choice("Relay 2", "with", &[])),
     choice("Relay 3", "and", &[]),
     choice("Relay 4", "and_also", &[]),
+    // the events that they have in common; how each relay is stands as of now
+    AS_OF,
 ];
 
 /// What is compared, in this order.
@@ -82,10 +84,13 @@ pub fn page(c: &Compare) -> Page {
         });
         rows.push(vec![Section::first(vec![form, message])]);
     } else {
-        rows.push(vec![Section::first(vec![
-            form,
-            Part::Table(side_by_side(&c.relays)),
-        ])]);
+        let mut first = vec![form, Part::Table(side_by_side(&c.relays))];
+        if c.asked.get("as_of").is_some() {
+            let words =
+                "Each relay stands here as it is now. What they have in common is as of that day.";
+            first.insert(1, Part::Line(text(words).into()));
+        }
+        rows.push(vec![Section::first(first)]);
         let common = c.in_common.as_ref();
         let common = Section::of(
             "in-common",

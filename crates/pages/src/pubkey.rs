@@ -234,7 +234,8 @@ pub fn page(p: &Pubkey) -> Page {
         relays(p, list)
     });
     let relays = match &p.relays {
-        Some(list) => relays.all(list.rows.len(), list.total, here().with("list", "relays")),
+        Some(list) if list.total == 0 => relays.none("None."),
+        Some(list) => relays.count(list.total),
         None => relays,
     };
     let mut places = vec![vec![relays.open()]];
@@ -258,12 +259,11 @@ pub fn page(p: &Pubkey) -> Page {
         vec![hours.grid()]
     });
     let mut halves = vec![
-        at.first_of("kinds", "Kinds", "Kind", &p.kinds, of_this(Place::Kinds)),
+        at.counts("kinds", "Kinds", "Kind", &p.kinds),
         hours.note("UTC. Stronger is more."),
     ];
     if some(&p.hashtags) {
-        let all = of_this(Place::Tag("t".to_owned()));
-        halves.push(at.first_of("hashtags", "Hashtags", "Hashtag", &p.hashtags, all));
+        halves.push(at.counts("hashtags", "Hashtags", "Hashtag", &p.hashtags));
     }
     if some(&p.clients) {
         halves.push(at.counts("clients", "Clients", "Client", &p.clients));
@@ -478,6 +478,7 @@ fn relays(p: &Pubkey, list: &List<OnRelay>) -> Vec<Part> {
                 .into(),
         ]
     };
+    let pages = |table: Table| table.pages(list.first, list.total, behind(p, &list.next));
     let table = |rows: Vec<&OnRelay>| {
         let columns = vec![
             Column::new("Relay", Role::Name),
@@ -490,23 +491,28 @@ fn relays(p: &Pubkey, list: &List<OnRelay>) -> Vec<Part> {
             Column::number("On no other relay", Role::Less),
             Column::number("Last seen", Role::Side),
         ];
-        Part::Table(Table::new(columns, rows.into_iter().map(row).collect()))
+        Table::new(columns, rows.into_iter().map(row).collect())
     };
     let (named, others): (Vec<_>, Vec<_>) = list.rows.iter().partition(|one| one.write || one.read);
     if named.is_empty() {
-        return vec![table(others)];
+        return vec![Part::Table(pages(table(others)))];
     }
     let written = p
         .relay_list
         .as_ref()
         .and_then(|list| list.created_at)
         .and_then(say::date);
-    let mut parts = vec![Part::Title("In the relay list"), table(named)];
+    // the pages are of both tables, and stand under the last one
+    let (named, others) = match others.is_empty() {
+        true => (pages(table(named)), None),
+        false => (table(named), Some(pages(table(others)))),
+    };
+    let mut parts = vec![Part::Title("In the relay list"), Part::Table(named)];
     parts.extend(
         written.map(|day| Part::Line(quiet(format!("The list is of {}.", say::day(day))).into())),
     );
-    if !others.is_empty() {
-        parts.extend([Part::Title("Others"), table(others)]);
+    if let Some(others) = others {
+        parts.extend([Part::Title("Others"), Part::Table(others)]);
     }
     parts
 }
@@ -538,6 +544,12 @@ fn received_and_sent(t: &Traffic) -> Vec<Part> {
     vec![Part::Table(Table::new(columns, rows))]
 }
 
+/// The rows of a list behind the ones of this answer.
+fn behind(p: &Pubkey, next: &Option<String>) -> Option<To> {
+    let here = To::from(Place::Pubkey(p.pubkey.clone()));
+    Some(here.with("after", next.clone()?))
+}
+
 /// `None` when there is none.
 fn followers(p: &Pubkey, at: At) -> Option<Section> {
     if p.followers
@@ -546,13 +558,17 @@ fn followers(p: &Pubkey, at: At) -> Option<Section> {
     {
         return None;
     }
-    let all = To::from(Place::Pubkeys).with("follows", p.pubkey.clone());
     let list = p.followers.as_ref().map(|followers| &followers.list);
     let section = Section::of("followers", "Followers", "followers.list", list, |list| {
-        vec![Part::Table(list.table("By rank", at.names, at.now))]
+        let table = list.table("By rank", at.names, at.now);
+        vec![Part::Table(table.pages(
+            list.first,
+            list.total,
+            behind(p, &list.next),
+        ))]
     });
     Some(match list {
-        Some(list) => section.all(list.rows.len(), list.total, all),
+        Some(list) => section.count(list.total),
         None => section,
     })
 }
@@ -582,13 +598,17 @@ fn follows(p: &Pubkey) -> Option<Section> {
                 Column::new("In the order of the list", Role::Name),
                 Column::number("Follows back", Role::Main),
             ];
-            let rows = follows.list.rows.iter().map(row).collect();
-            vec![Part::Table(Table::new(columns, rows))]
+            let list = &follows.list;
+            let table = Table::new(columns, list.rows.iter().map(row).collect());
+            vec![Part::Table(table.pages(
+                list.first,
+                list.total,
+                behind(p, &list.next),
+            ))]
         },
     );
-    let all = To::from(Place::Pubkeys).with("followed_by", p.pubkey.clone());
     Some(match &p.follows {
-        Some(follows) => section.all(follows.list.rows.len(), follows.list.total, all),
+        Some(follows) => section.count(follows.list.total),
         None => section,
     })
 }
@@ -637,7 +657,12 @@ fn rank(p: &Pubkey) -> Option<Section> {
         let mut facts = vec![
             Fact::new("Place", rank.place.map_or("none".to_owned(), say::count))
                 .more(quiet(format!("of {}", say::count(rank.of)))),
-            Fact::new("Distance", follows(rank.distance)).more(from),
+            match (rank.place, rank.distance) {
+                (None, None) => Fact::new("Distance", "none"),
+                (_, distance) => Fact::of("Distance", distance, |n| {
+                    Fact::new("Distance", follows(Some(n))).more(from)
+                }),
+            },
         ];
         facts.extend(
             rank.scale_of_100
@@ -657,14 +682,8 @@ fn rank(p: &Pubkey) -> Option<Section> {
             section: "rank",
             ..To::from(Place::Guide)
         };
-        let seen_from = crate::filter::main(crate::filter::choice(
-            "Seen from another pubkey",
-            "seen_from",
-            &[],
-        ));
         vec![
             Part::Facts(facts),
-            Part::Filter(vec![crate::filter::Asked::default().field(&seen_from)]),
             Part::Ways(text("How it is made").to(guide).into()),
         ]
     });

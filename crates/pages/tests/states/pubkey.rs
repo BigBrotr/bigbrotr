@@ -423,11 +423,11 @@ fn all_pubkeys() -> Pubkeys {
             .then(|| format!("{}@vale.example", name.to_lowercase().replace(' ', "."))),
         followers: Some(followers),
         rank,
-        events,
-        events_in_30_days: events / 29,
+        events: Some(events),
+        events_in_30_days: Some(events / 29),
         found_on: Some(150),
-        relay_list: rank.map(|n| 3 + n % 4),
-        relay_list_no_answer: rank.map_or(0, |n| n % 2),
+        relay_list: Some(rank.map_or(0, |n| 3 + n % 4)),
+        relay_list_no_answer: Some(rank.map_or(0, |n| n % 2)),
         first_month: Date::new(2021, 1, 1).unwrap(),
         by_month: (0..72)
             .map(|i| (i != 30).then_some(events / 90 * (i % 7)))
@@ -436,12 +436,12 @@ fn all_pubkeys() -> Pubkeys {
     let distance = [(1, 2_204), (2, 93_377), (3, 605_931), (4, 902_118)];
     Pubkeys {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         names: names(),
-        known: 7_204_118,
+        known: Some(7_204_118),
         active_in_30_days: Some(402_771),
-        pubkeys: list(
+        pubkeys: Some(list(
             7_204_118,
             vec![
                 row("Oren Vale", 355_895, Some(2), 192_308),
@@ -449,7 +449,7 @@ fn all_pubkeys() -> Pubkeys {
                 row("Teodor Lisk", 208_255, Some(3), 22_875),
                 row("nobody", 30_198, None, 134_609),
             ],
-        ),
+        )),
         ranking: Some(Ranking {
             made_at: NOW - 62_000,
             start_pubkeys: 12,

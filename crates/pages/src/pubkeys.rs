@@ -20,14 +20,14 @@ use crate::to::{Place, To};
 pub struct Pubkeys {
     pub as_of: u64,
     /// The day up to which all is counted.
-    #[serde(serialize_with = "crate::shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    #[serde(serialize_with = "crate::shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     pub names: Names,
-    pub known: u64,
+    pub known: Option<u64>,
     pub active_in_30_days: Option<u64>,
-    pub pubkeys: List<Row>,
+    pub pubkeys: Option<List<Row>>,
     pub ranking: Option<Ranking>,
     /// The pubkeys with a rank by their distance in follows from the start pubkeys.
     pub distance: Option<Counts>,
@@ -40,13 +40,13 @@ pub struct Row {
     pub nip05: Option<String>,
     pub followers: Option<u64>,
     pub rank: Option<u64>,
-    pub events: u64,
-    pub events_in_30_days: u64,
+    pub events: Option<u64>,
+    pub events_in_30_days: Option<u64>,
     /// So many relays have one of its events.
     pub found_on: Option<u64>,
-    /// The relays of its relay list, and those of them that give no answer; `null` when none was found.
+    /// The relays of its relay list, 0 when none was found, and those of them that give no answer.
     pub relay_list: Option<u64>,
-    pub relay_list_no_answer: u64,
+    pub relay_list_no_answer: Option<u64>,
     /// Its events by month.
     #[serde(serialize_with = "crate::shape::month")]
     #[schemars(with = "String")]
@@ -63,7 +63,7 @@ pub struct Ranking {
     pub follow_lists: u64,
 }
 
-const CHOICES: [Choice; 8] = [
+pub const CHOICES: [Choice; 8] = [
     main(choice("Name, npub or name@domain", "name", &[])),
     main(choice(
         "Active",
@@ -124,18 +124,27 @@ pub fn page(p: &Pubkeys) -> Page {
         names: &p.names,
         now: p.as_of,
     };
-    let list = if p.pubkeys.rows.is_empty() {
-        let all = text("All pubkeys").to(Place::Pubkeys);
-        Message::nothing(text("No pubkey is like this."), vec![all.into()])
-    } else {
-        Part::Table(table(p))
+    let form = p.asked.form(&CHOICES);
+    let list = match &p.pubkeys {
+        None => Section::new(
+            "pubkeys",
+            "Pubkeys",
+            vec![form, Part::Line(no_data().into())],
+        ),
+        Some(list) => {
+            let rows = if list.rows.is_empty() {
+                let all = text("All pubkeys").to(Place::Pubkeys);
+                Message::nothing(text("No pubkey is like this."), vec![all.into()])
+            } else {
+                Part::Table(table(p, list))
+            };
+            Section {
+                list: "pubkeys".to_owned(),
+                ..Section::new("pubkeys", "Pubkeys", vec![form, rows]).count(list.total)
+            }
+        }
     };
-    let list = Section {
-        list: "pubkeys".to_owned(),
-        ..Section::new("pubkeys", "Pubkeys", vec![p.asked.form(&CHOICES), list])
-            .count(p.pubkeys.total)
-            .open()
-    };
+    let list = list.open();
     let guide = To {
         section: "rank",
         ..To::from(Place::Guide)
@@ -162,36 +171,40 @@ pub fn page(p: &Pubkeys) -> Page {
     );
     let mut rows = vec![vec![list]];
     rows.extend(pairs([rank, distance]));
-    let active = p.active_in_30_days.map_or(String::new(), |n| {
-        format!(", {} active in 30 days", say::count(n))
-    });
+    let known = p.known.map(|n| say::many(n, "pubkey", "pubkeys"));
+    let active = p
+        .active_in_30_days
+        .map(|n| format!("{} active in 30 days", say::count(n)));
+    let about: Vec<String> = known.into_iter().chain(active).collect();
     Page {
         to: p.asked.to(Place::Pubkeys),
         title: text("Pubkeys").into(),
-        about: text(format!(
-            "{}{active}.",
-            say::many(p.known, "pubkey", "pubkeys")
-        ))
-        .into(),
-        as_of: Some(say::day(p.counted_to)),
+        about: match about.is_empty() {
+            true => vec![],
+            false => text(about.join(", ") + ".").into(),
+        },
+        as_of: p.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
 }
 
-fn table(p: &Pubkeys) -> Table {
+fn table(p: &Pubkeys, list: &List<Row>) -> Table {
+    let number =
+        |n: Option<u64>| -> Cell { n.map_or_else(no_data, |n| text(say::count(n))).into() };
     let row = |one: &Row| -> Vec<Cell> {
         let mut name = vec![things::pubkey(&p.names, &one.pubkey)];
         name.extend(one.nip05.iter().map(|stated| quiet(format!(" {stated}"))));
-        let relays = match (one.relay_list, one.relay_list_no_answer) {
-            (None, _) => "none found".to_owned(),
-            (Some(relays), 0) => say::many(relays, "relay", "relays"),
-            (Some(relays), gone) => format!(
-                "{}, {} no answer",
-                say::many(relays, "relay", "relays"),
-                say::count(gone)
-            ),
-        };
+        let relays = one.relay_list.map_or_else(no_data, |relays| {
+            let all = match relays {
+                0 => "none found".to_owned(),
+                relays => say::many(relays, "relay", "relays"),
+            };
+            text(match one.relay_list_no_answer {
+                Some(gone @ 1..) => format!("{all}, {} no answer", say::count(gone)),
+                _ => all,
+            })
+        });
         let series = Series {
             start: one.first_month,
             step: Step::Month,
@@ -206,13 +219,11 @@ fn table(p: &Pubkeys) -> Table {
         };
         vec![
             name.into(),
-            one.followers
-                .map_or_else(no_data, |n| text(say::count(n)))
-                .into(),
+            number(one.followers),
             one.rank.map_or(String::new(), say::count).into(),
-            say::count(one.events).into(),
-            say::count(one.events_in_30_days).into(),
-            one.found_on.map_or(String::new(), say::count).into(),
+            number(one.events),
+            number(one.events_in_30_days),
+            number(one.found_on),
             relays.into(),
             Cell::Series(series),
         ]
@@ -231,10 +242,10 @@ fn table(p: &Pubkeys) -> Table {
         Column::new("Relay list", Role::Side),
         Column::new("Events by month", Role::Time),
     ];
-    let table = Table::new(columns, p.pubkeys.rows.iter().map(row).collect());
+    let table = Table::new(columns, list.rows.iter().map(row).collect());
     table.pages(
-        p.pubkeys.first,
-        p.pubkeys.total,
-        p.asked.next(Place::Pubkeys, &p.pubkeys.next),
+        list.first,
+        list.total,
+        p.asked.next(Place::Pubkeys, &list.next),
     )
 }

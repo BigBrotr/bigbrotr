@@ -1,7 +1,7 @@
-//! What a search found. One hit alone is not here: it opens at once.
+//! What a search found. One thing that the words name alone is no page here: it opens at once.
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::events::{self, Row};
 use crate::list::List;
@@ -17,14 +17,25 @@ pub struct Search {
     /// Empty when nothing was asked, and when a secret key was: that is not written anywhere.
     pub asked: String,
     pub was_secret_key: bool,
-    /// What the words can be, when they have the form of an id: `event`, `pubkey`, `relay`.
+    /// The address of the one thing that the words name, `/event/751a…`; its data stands behind `/v1`. Nothing else was
+    /// looked for then, and a page goes there at once.
+    #[serde(serialize_with = "address")]
+    #[schemars(with = "Option<String>")]
+    pub opens: Option<To>,
+    /// What the words can be, when they have the form of an id and it is not known: `event`, `pubkey`, `relay`.
     pub form: Option<&'static str>,
     pub names: Names,
     /// An empty list is "none found"; `null` is "no data", when the words could not be looked for.
     pub pubkeys: Option<Counts>,
     pub relays: Option<Counts>,
+    pub kinds: Option<Counts>,
+    /// Of the 30 days, those that most pubkeys used.
     pub hashtags: Option<Counts>,
     pub events: Option<List<Row>>,
+}
+
+fn address<S: Serializer>(to: &Option<To>, out: S) -> Result<S::Ok, S::Error> {
+    to.as_ref().map(To::address).serialize(out)
 }
 
 pub fn page(s: &Search) -> Page {
@@ -42,25 +53,30 @@ pub fn page(s: &Search) -> Page {
             "Pubkeys",
             "Name",
             &s.pubkeys,
-            asked(Place::Pubkeys, "name"),
+            Some(asked(Place::Pubkeys, "name")),
         ),
         (
             "relays",
             "Relays",
             "Relay",
             &s.relays,
-            asked(Place::Relays, "name"),
+            Some(asked(Place::Relays, "name")),
         ),
         (
-            "hashtags",
-            "Hashtags",
-            "Hashtag",
-            &s.hashtags,
-            asked(Place::Tag("t".to_owned()), "name"),
+            "kinds",
+            "Kinds",
+            "Kind",
+            &s.kinds,
+            Some(asked(Place::Kinds, "name")),
         ),
+        ("hashtags", "Hashtags", "Hashtag", &s.hashtags, None),
     ] {
         if was_asked && counts.as_ref().is_none_or(|counts| counts.total > 0) {
-            found.push(at.first_of(id, name, head, counts, all).open());
+            let section = match all {
+                Some(all) => at.first_of(id, name, head, counts, all),
+                None => at.counts(id, name, head, counts),
+            };
+            found.push(section.open());
         }
     }
     let mut rows = pairs(found);

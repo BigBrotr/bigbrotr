@@ -21,7 +21,7 @@ pub struct Tags {
     pub counted_to: Option<Date>,
     pub asked: Asked,
     /// Of the whole record, whatever was asked.
-    pub known: u64,
+    pub known: Option<u64>,
     /// Events, by month, pubkeys, kinds, NIP.
     pub tags: Option<Counts>,
     /// Values of 30 days, by pubkeys: of `t`, `client` and `proxy`, and the hosts in `imeta` and `url`.
@@ -31,7 +31,7 @@ pub struct Tags {
     pub hosts_of_files: Option<Counts>,
 }
 
-const CHOICES: [Choice; 6] = [
+pub const CHOICES: [Choice; 6] = [
     main(choice("Name", "name", &[])),
     KIND,
     choice(
@@ -98,7 +98,10 @@ pub fn page(t: &Tags) -> Page {
     Page {
         to: t.asked.to(Place::Tags),
         title: text("Tags").into(),
-        about: text(format!("{} of tags.", say::many(t.known, "name", "names"))).into(),
+        about: match t.known {
+            Some(known) => text(format!("{} of tags.", say::many(known, "name", "names"))).into(),
+            None => vec![],
+        },
         as_of: t.counted_to.map(say::day),
         rows,
         groups: vec![],

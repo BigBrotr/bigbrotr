@@ -506,10 +506,13 @@ fn table(table: &Table, out: &mut Markup) {
         out.raw("</th>");
     }
     out.raw(r#"</tr></thead><tbody role="rowgroup">"#);
-    for row in &table.rows {
+    for (i, row) in table.rows.iter().enumerate() {
         out.raw(r#"<tr role="row""#)
-            .class(if is_rest(row) { "rest" } else { "" })
-            .raw(">");
+            .class(if is_rest(row) { "rest" } else { "" });
+        if let Some(anchor) = table.anchors.get(i) {
+            out.attr("id", anchor);
+        }
+        out.raw(">");
         for (column, value) in table.columns.iter().zip(row) {
             let names = matches!(column.role, Role::Name | Role::Words);
             out.raw(if names {

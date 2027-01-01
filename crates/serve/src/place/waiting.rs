@@ -1,6 +1,6 @@
 //! The places without real data yet: each opens and says so. A line leaves when its place has a `Served`.
 //!
-//! Below them stand the addresses of the pages before these whose place has no data yet; they leave with the last place.
+//! `/docs/problems` is the address that the `type` of each problem names.
 
 use axum::routing::get;
 use bigbrotr_pages::page::{Message, Page, Part, Section, text};
@@ -10,19 +10,8 @@ use crate::http::{Caller, Pages};
 use crate::web::{Context, Html};
 
 /// The address, the title, and the place of the bar.
-const WAITING: [(&str, &str, Place); 13] = [
+const WAITING: [(&str, &str, Place); 2] = [
     ("/events", "Events", Place::Events),
-    ("/pubkeys", "Pubkeys", Place::Pubkeys),
-    ("/pubkey/{key}", "Pubkey", Place::Pubkeys),
-    ("/tags", "Tags", Place::Tags),
-    ("/tag/{name}", "Tag", Place::Tags),
-    ("/tag/{name}/{value}", "Tag", Place::Tags),
-    ("/search", "Search", Place::Search),
-    ("/go", "Search", Place::Search),
-    ("/authors/{key}", "Pubkey", Place::Pubkeys),
-    ("/rank", "Ranking", Place::Pubkeys),
-    ("/coverage", "Coverage", Place::Statistics),
-    ("/docs", "Data", Place::Data),
     ("/docs/problems", "Data", Place::Data),
 ];
 

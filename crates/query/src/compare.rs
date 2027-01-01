@@ -36,7 +36,7 @@ impl Query {
     ) -> Result<Compare, ReadError> {
         let now_ms = clock::now_ms();
         let db = Reader::new(self, Sought::Relay, budget);
-        let night = db.part(Reader::night).await.flatten();
+        let night = db.night_of(&asked).await?;
         let mut answer = Compare {
             as_of: seconds(now_ms),
             counted_to: night.as_ref().map(|night| night.day()),

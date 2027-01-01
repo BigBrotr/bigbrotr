@@ -1,10 +1,11 @@
 //! What the words mean, how the numbers are made, and how to use this installation from elsewhere.
 
+use bigbrotr_core::doc::ProblemType;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::page::{
-    Cell, Column, Fact, Page, Part, Role, Section, Table, Text, code, groups, pairs, text,
+    Cell, Column, Fact, Line, Page, Part, Role, Section, Table, Text, code, groups, pairs, text,
 };
 use crate::relay::HowWeRead;
 use crate::say;
@@ -199,6 +200,7 @@ pub fn page(g: &Guide) -> Page {
             Section::new("agent", "Ask with an AI agent", agent).open(),
             for_operators(&g.how_we_read),
         ],
+        vec![errors()],
     ];
     Page {
         to: Place::Guide.into(),
@@ -234,6 +236,37 @@ fn checks() -> Section {
     let words = "An event is “not found” after a complete answer: negentropy, or all events of a time up to the end. Each check is kept with its time.";
     let table = Table::new(columns, CHECKS.iter().map(row).collect());
     Section::new("checks", "Checks", vec![Part::Table(table), line(words)]).open()
+}
+
+/// A text in which a word between backquotes is code.
+fn with_code(words: &str) -> Line {
+    let parts = words.split('`').enumerate();
+    let parts = parts.filter(|(_, part)| !part.is_empty());
+    parts
+        .map(|(i, part)| if i % 2 == 1 { code(part) } else { text(part) })
+        .collect()
+}
+
+/// The `type` of each problem is the address of its row here.
+fn errors() -> Section {
+    let row = |one: &ProblemType| -> Vec<Cell> {
+        let name = code(one.name()).to(To::section(one.name()));
+        vec![
+            name.into(),
+            with_code(one.when()).into(),
+            with_code(one.next()).into(),
+        ]
+    };
+    let columns = vec![
+        Column::new("Name", Role::Name),
+        Column::new("What it means", Role::Text),
+        Column::new("What to do", Role::Text),
+    ];
+    let table = Table::new(columns, ProblemType::ALL.iter().map(row).collect());
+    let table = table.anchors(ProblemType::ALL.iter().map(|one| one.name()).collect());
+    Section::new("errors", "Errors", vec![Part::Table(table)])
+        .note("The names that the API and the commands give.")
+        .open()
 }
 
 fn in_a_client(g: &Guide) -> Vec<Section> {
@@ -307,4 +340,38 @@ fn for_operators(how: &HowWeRead) -> Section {
     )
     .note("For relay operators.")
     .open()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the address that an error names is a row of the guide, and no other part of the page has that name.
+    #[test]
+    fn each_error_has_its_row() {
+        let guide = Guide {
+            relay: None,
+            signs_relays: None,
+            signs_pubkeys: None,
+            pubkeys_signed: None,
+            start_pubkeys: 0,
+            how_we_read: HowWeRead {
+                user_agent: "bigbrotr".to_owned(),
+                contact: None,
+                connections_open: 1,
+                new_connections_an_hour: 1,
+                live: true,
+                negentropy: true,
+                check_every_ms: 1,
+                waits_until: None,
+                waits_for: None,
+            },
+        };
+        let page = crate::html::page(&page(&guide), "", false);
+        for one in ProblemType::ALL {
+            let id = format!(r#" id="{}""#, one.name());
+            assert_eq!(page.matches(&id).count(), 1, "{}", one.name());
+        }
+        assert!(page.contains(r#"<span class="mono">errors</span> names the first 20"#));
+    }
 }

@@ -294,14 +294,8 @@ pub fn page(r: &Relay) -> Page {
     if r.events.is_some() {
         holds.push(vec![over_time(&r.over_time)]);
         holds.extend(pairs([
-            at.first_of("kinds", "Kinds", "Kind", &r.kinds, of_this(Place::Kinds)),
-            at.first_of(
-                "pubkeys",
-                "Pubkeys",
-                "Pubkey",
-                &r.pubkeys,
-                of_this(Place::Pubkeys),
-            ),
+            at.counts("kinds", "Kinds", "Kind", &r.kinds),
+            at.counts("pubkeys", "Pubkeys", "Pubkey", &r.pubkeys),
             at.counts("copies", "Copies", "Other relays", &r.copies)
                 .note("Its events on other relays."),
             at.counts(

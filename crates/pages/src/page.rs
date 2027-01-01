@@ -388,6 +388,8 @@ impl From<Bit> for Line {
 pub struct Table {
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Cell>>,
+    /// The name of each row in an address, `/guide#busy`; empty when no address names a row.
+    pub anchors: Vec<&'static str>,
     pub pages: Option<Pages>,
 }
 
@@ -528,6 +530,7 @@ impl Table {
         Table {
             columns: kept(columns, &keep),
             rows: rows.into_iter().map(|row| kept(row, &keep)).collect(),
+            anchors: Vec::new(),
             pages: None,
         }
     }
@@ -582,6 +585,10 @@ impl Table {
     }
 
     /// For a list that goes on before or behind these rows.
+    pub fn anchors(self, anchors: Vec<&'static str>) -> Table {
+        Table { anchors, ..self }
+    }
+
     pub fn pages(self, first: u64, total: u64, next: Option<To>) -> Table {
         let is_whole = first == 1 && whole(self.rows.len()) >= total;
         let pages = (!is_whole).then_some(Pages { first, total, next });

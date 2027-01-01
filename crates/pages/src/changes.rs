@@ -4,7 +4,7 @@ use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::filter::{Asked, Choice, choice, main};
+use crate::filter::{AS_OF, Asked, Choice, choice, main};
 use crate::page::{Page, Part, Section, no_data, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime};
@@ -41,11 +41,14 @@ pub struct Changes {
     pub on_no_relay: Option<Counts>,
 }
 
-pub const CHOICES: [Choice; 1] = [main(choice(
-    "In",
-    "period",
-    &[("", "A week"), ("month", "A month")],
-))];
+pub const CHOICES: [Choice; 2] = [
+    main(choice(
+        "In",
+        "period",
+        &[("", "A week"), ("month", "A month")],
+    )),
+    AS_OF,
+];
 
 pub fn page(c: &Changes) -> Page {
     let at = At {
@@ -63,38 +66,28 @@ pub fn page(c: &Changes) -> Page {
         c.events_by_day.as_ref(),
         OverTime::chart,
     );
+    // the whole lists are those of now
+    let is_past = c.asked.get("as_of").is_some();
+    let some = |id, name, counts, all: To| match is_past {
+        true => at.counts(id, name, "Relay", counts),
+        false => at.first_of(id, name, "Relay", counts, all),
+    };
     let mut of_relays = pairs([
-        at.first_of("new", "New", "Relay", &c.new, new).open(),
-        at.first_of(
-            "no-answer",
-            "No answer",
-            "Relay",
-            &c.no_answer,
-            relays("no_answer"),
-        )
-        .open(),
-        at.first_of(
-            "refuse-us",
-            "Refuse us",
-            "Relay",
-            &c.refuse_us,
-            relays("refuses"),
-        )
-        .open(),
-        at.first_of(
+        some("new", "New", &c.new, new).open(),
+        some("no-answer", "No answer", &c.no_answer, relays("no_answer")).open(),
+        some("refuse-us", "Refuse us", &c.refuse_us, relays("refuses")).open(),
+        some(
             "online-again",
             "Online again",
-            "Relay",
             &c.online_again,
             relays("online"),
         )
         .open(),
     ]);
     of_relays.push(vec![
-        at.first_of(
+        some(
             "no-longer-found",
             "No longer found",
-            "Relay",
             &c.no_longer_found,
             statistic("no-longer-found"),
         ),

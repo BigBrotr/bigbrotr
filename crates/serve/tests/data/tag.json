@@ -1,0 +1,64 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "counted_to": "2026-12-30",
+  "events": 31220418,
+  "in_30_days": {"before": 1216500.0, "now": 1231118.0},
+  "kinds": {
+    "first": 1,
+    "next": null,
+    "rows": [{"events": 24926184, "kind": 1}, {"events": 2811402, "kind": 30023}],
+    "total": 77,
+    "whole": 31220418
+  },
+  "most_in_one_event": 1811,
+  "names": {},
+  "over_time": {
+    "now": {
+      "events": {"before": 1216500.0, "now": 1231118.0},
+      "pubkeys": {"before": 186000.0, "now": 188204.0},
+      "share_of_all": {"before": 0.057, "now": 0.056},
+      "values": {"before": 87800.0, "now": 89618.0}
+    },
+    "open": true,
+    "read_from": {"of": 1531, "relays": 1307, "share_of_events": 0.66},
+    "rows": [
+      {"events": 49245, "month": "2021-01", "pubkeys": 7528, "share_of_all": 0.039872, "values": 3585},
+      {
+        "events": 56935,
+        "month": "2021-02",
+        "pubkeys": 8704,
+        "share_of_all": 0.0399769483150518,
+        "values": 4145
+      }
+    ]
+  },
+  "pubkeys": 1204118,
+  "pubkeys_in_30_days": 188204,
+  "share_of_all": 0.053,
+  "tag": "t",
+  "tags_per_event": 2.4,
+  "values": {
+    "first": 1,
+    "next": "c3",
+    "rows": [
+      {
+        "by_month": {"from": "2021-01", "values": [0, 111, 222, 333]},
+        "events": 288104,
+        "pubkeys": 31,
+        "tag": "t",
+        "value": "weather"
+      },
+      {
+        "by_month": {"from": "2021-01", "values": [0, 39, 78, 117]},
+        "events": 101204,
+        "pubkeys": 8118,
+        "tag": "t",
+        "value": "photography"
+      }
+    ],
+    "total": 89618
+  },
+  "values_in_30_days": 89618,
+  "values_known": 8104220
+}

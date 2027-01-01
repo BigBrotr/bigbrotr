@@ -84,7 +84,7 @@ async fn every_read_without_a_token() {
         let read = asked(addr, target, READ).await;
         let nobody = get(addr, target).await;
         if (read.status, nobody.status) != (200, 200) {
-            wrong.push((target, read.status, nobody.status));
+            wrong.push((target, read.status, nobody.status, nobody.text().to_owned()));
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");

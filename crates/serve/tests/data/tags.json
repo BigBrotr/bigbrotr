@@ -1,0 +1,58 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "clients": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {"events": 602114, "pubkeys": 41204, "tag": "client", "value": "Skiff"},
+      {"events": 340118, "pubkeys": 27011, "tag": "client", "value": "Gannet"}
+    ],
+    "total": 1598
+  },
+  "counted_to": "2026-12-30",
+  "hashtags": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {"events": 101204, "pubkeys": 8118, "tag": "t", "value": "photography"},
+      {"events": 31118, "pubkeys": 7402, "tag": "t", "value": "coffee"}
+    ],
+    "total": 89618
+  },
+  "hosts_of_files": null,
+  "known": 8431,
+  "other_protocols": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {"events": 548204, "pubkeys": 58204, "tag": "proxy", "value": "activitypub"},
+      {"events": 150402, "pubkeys": 2911, "tag": "proxy", "value": "rss"}
+    ],
+    "total": 2
+  },
+  "tags": {
+    "first": 1,
+    "next": "c4",
+    "rows": [
+      {
+        "by_month": {"from": "2021-01", "values": [0, 160186, 320373, 480560]},
+        "events": 415204118,
+        "first_kind": 7,
+        "nip": "01",
+        "pubkeys": 3490442,
+        "tag": "p"
+      },
+      {
+        "by_month": {"from": "2021-01", "values": [0, 143135, 286271, 429407]},
+        "events": 371008442,
+        "first_kind": 7,
+        "nip": "01",
+        "pubkeys": 3522541,
+        "tag": "e"
+      }
+    ],
+    "total": 8431,
+    "whole": 585204118
+  }
+}

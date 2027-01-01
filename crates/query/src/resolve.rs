@@ -13,6 +13,7 @@ use bigbrotr_store::migrations::view;
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::filter::invalid;
+use crate::words::{FORMS, is_secret, number, pasted};
 use crate::{Budget, Query, ReadError};
 
 /// What an input names.
@@ -182,52 +183,6 @@ fn with_scheme<'a>(input: &'a str, schemes: &[&str]) -> Option<&'a str> {
     is_one.then_some(input)
 }
 
-/// The words that begin a public form of NIP-19.
-const FORMS: [&str; 5] = ["note1", "nevent1", "naddr1", "npub1", "nprofile1"];
-
-/// The first public form of NIP-19 that stands in `input`: after `nostr:`, in the address of a page of another site, or
-/// between other words.
-fn pasted(input: &str) -> Option<Input> {
-    let lower = input.to_ascii_lowercase();
-    let mut starts: Vec<usize> = FORMS
-        .iter()
-        .flat_map(|form| lower.match_indices(form).map(|(at, _)| at))
-        .collect();
-    starts.sort_unstable();
-    // the forms have letters and digits alone, and no `1` after the first, so the start of one is in no other
-    starts.into_iter().find_map(|at| {
-        let rest = input.get(at..)?;
-        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
-        nip19::decode(rest.get(..end.unwrap_or(rest.len()))?).ok()
-    })
-}
-
-/// Whether `input` holds what looks like a secret key: `nsec1` in any case, wherever it stands (`nostr:nsec1…`, a URL, a
-/// sentence), also with spaces inside it, 64 hex characters after a word for such a key, the encrypted form of NIP-49, or
-/// the `secret=` of the address of a remote signer or a wallet (NIP-46, NIP-47).
-pub fn is_secret(input: &str) -> bool {
-    const NAMES: [&str; 5] = ["nsec", "private", "secret", "seckey", "privkey"];
-    // the letters of a key that is pasted in groups, far more than a sentence has without a `b`, an `i` and an `o`
-    const LETTERS: usize = 40;
-    let input = input.to_ascii_lowercase();
-    let joined: String = input.split_whitespace().collect();
-    let has_hex = |text: &str| {
-        text.split(|c: char| !c.is_ascii_hexdigit())
-            .any(|run| run.len() >= 64)
-    };
-    let is_letter = |c: char| c.is_ascii_alphanumeric() && !"1bio".contains(c);
-    ["nsec1", "ncryptsec1", "secret="]
-        .iter()
-        .any(|start| input.contains(start))
-        || (joined.split("nsec1").skip(1))
-            .any(|after| after.chars().take_while(|c| is_letter(*c)).count() >= LETTERS)
-        || (NAMES.iter()).any(|name| {
-            input
-                .split_once(name)
-                .is_some_and(|(_, after)| has_hex(after))
-        })
-}
-
 /// The kinds that `input` names: `kind 1`, `kind:1`, `1`, or the name of a kind as the pages print it, `follow list`.
 fn kinds(input: &str) -> Option<Vec<u16>> {
     if let Some(kind) = number(input) {
@@ -238,18 +193,6 @@ fn kinds(input: &str) -> Option<Vec<u16>> {
         .filter(|line| line.first == line.last && line.name.eq_ignore_ascii_case(input));
     let named: Vec<u16> = named.map(|line| line.first.0).collect();
     (!named.is_empty()).then_some(named)
-}
-
-fn number(input: &str) -> Option<u16> {
-    let number = match input.split_at_checked(4) {
-        Some((word, rest)) if word.eq_ignore_ascii_case("kind") => {
-            rest.strip_prefix([' ', ':'])?.trim_start()
-        }
-        _ => input,
-    };
-    // 5 digits at most: 64 zeros are an id
-    let is_whole = number.len() <= 5 && number.bytes().all(|b| b.is_ascii_digit());
-    is_whole.then(|| number.parse().ok()).flatten()
 }
 
 async fn event_or_author(id: EventId, known: &impl Known) -> Result<Target, ReadError> {

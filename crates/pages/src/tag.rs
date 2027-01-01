@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{self, Row};
-use crate::filter::{AS_OF, Asked};
+use crate::filter::{AS_OF, Asked, Choice};
 use crate::list::List;
 use crate::page::{Fact, Page, Part, Section, pairs, quiet, text};
 use crate::say;
@@ -25,7 +25,7 @@ pub struct Tag {
     pub tag: String,
     pub names: Names,
     /// The events that have it.
-    pub events: u64,
+    pub events: Option<u64>,
     pub share_of_all: Option<f64>,
     pub in_30_days: Option<Moved>,
     pub pubkeys: Option<u64>,
@@ -41,6 +41,9 @@ pub struct Tag {
     pub over_time: Option<OverTime>,
 }
 
+/// What a reader can choose of a tag.
+pub const CHOICES: [Choice; 1] = [AS_OF];
+
 pub fn page(t: &Tag) -> Page {
     let at = At {
         names: &t.names,
@@ -49,7 +52,9 @@ pub fn page(t: &Tag) -> Page {
     let of_this = |place: Place| To::from(place).with("tag", t.tag.clone());
     let (what, nip) = tag_meaning(&t.tag);
     let mut facts = vec![
-        shape::all_time(t.events, t.share_of_all),
+        Fact::of("Events", t.events, |events| {
+            shape::all_time(events, t.share_of_all)
+        }),
         shape::in_30_days(t.in_30_days),
         shape::of_which("Pubkeys", t.pubkeys, t.pubkeys_in_30_days),
         Fact::of("In one event", t.tags_per_event, |average| {
@@ -62,9 +67,7 @@ pub fn page(t: &Tag) -> Page {
         shape::of_which("Values", t.values_known, t.values_in_30_days),
     ];
     facts.push(Fact::new("NIP", things::nip(nip)));
-    let kinds = at
-        .first_of("kinds", "Kinds", "Kind", &t.kinds, of_this(Place::Kinds))
-        .open();
+    let kinds = at.counts("kinds", "Kinds", "Kind", &t.kinds).open();
     let values = match &t.values {
         Some(values) => {
             let next = t.asked.next(Place::Tag(t.tag.clone()), &values.next);
@@ -91,10 +94,10 @@ pub fn page(t: &Tag) -> Page {
         as_of: t.counted_to.map(say::day),
         rows: vec![
             vec![
-                Section::first(vec![Part::Facts(facts), t.asked.form(&[AS_OF])]),
+                Section::first(vec![Part::Facts(facts), t.asked.form(&CHOICES)]),
                 kinds,
             ],
-            vec![values.note("30 days.")],
+            vec![values.note("30 days, the 1,000 values that most pubkeys used.")],
             vec![over_time(&t.over_time)],
         ],
         groups: vec![],
@@ -109,11 +112,11 @@ pub struct Value {
     #[serde(serialize_with = "shape::some_day")]
     #[schemars(with = "Option<String>")]
     pub counted_to: Option<Date>,
-    pub asked: Asked,
     pub tag: String,
     pub value: String,
     pub names: Names,
-    pub events: u64,
+    /// `null` for a tag whose values are not counted.
+    pub events: Option<u64>,
     pub first_event: Option<u64>,
     pub in_30_days: Option<Moved>,
     pub pubkeys_in_30_days: Option<u64>,
@@ -122,7 +125,7 @@ pub struct Value {
     pub copies_per_event: Option<f64>,
     pub on_one_relay_only: Option<f64>,
     /// The same word with other large and small letters.
-    pub also_written: Vec<String>,
+    pub also_written: Option<Vec<String>>,
     pub events_by_month: Option<OverTime>,
     pub latest: Option<List<Row>>,
     pub kinds: Option<Counts>,
@@ -142,7 +145,9 @@ pub fn value_page(v: &Value) -> Page {
     let since = v.first_event.and_then(say::date);
     let since = since.map(|day| quiet(format!("since {}", say::day(day))));
     let mut facts = vec![
-        Fact::number("Events", v.events, "", "").more(since.into_iter().collect::<Vec<_>>()),
+        Fact::of("Events", v.events, |events| {
+            Fact::number("Events", events, "", "").more(since.into_iter().collect::<Vec<_>>())
+        }),
         shape::in_30_days(v.in_30_days),
         Fact::of("Pubkeys", v.pubkeys_in_30_days, |n| {
             Fact::new("Pubkeys", say::count(n)).more(quiet("30 days"))
@@ -152,9 +157,8 @@ pub fn value_page(v: &Value) -> Page {
         }),
         shape::copies(v.copies_per_event, v.on_one_relay_only),
     ];
-    if !v.also_written.is_empty() {
-        facts.push(Fact::new("Also written", v.also_written.join(", ")));
-    }
+    let also = v.also_written.iter().filter(|all| !all.is_empty());
+    facts.extend(also.map(|all| Fact::new("Also written", all.join(", "))));
     let by_month = v.events_by_month.as_ref();
     let by_month = Section::of(
         "events-by-month",
@@ -174,20 +178,11 @@ pub fn value_page(v: &Value) -> Page {
         Some(list) => latest.all(list.rows.len(), list.total, of_this(Place::Events)),
         None => latest,
     };
-    let kinds = at.first_of("kinds", "Kinds", "Kind", &v.kinds, of_this(Place::Kinds));
+    let kinds = at.counts("kinds", "Kinds", "Kind", &v.kinds);
     let together = at.counts("together-with", "Together with", "Value", &v.together_with);
-    let relays = at.first_of(
-        "relays",
-        "Relays",
-        "Relay",
-        &v.relays,
-        of_this(Place::Relays),
-    );
+    let relays = at.counts("relays", "Relays", "Relay", &v.relays);
     let mut rows = vec![
-        vec![
-            Section::first(vec![Part::Facts(facts), v.asked.form(&[AS_OF])]),
-            by_month.open(),
-        ],
+        vec![Section::first(vec![Part::Facts(facts)]), by_month.open()],
         vec![latest],
     ];
     rows.extend(pairs([
@@ -201,7 +196,7 @@ pub fn value_page(v: &Value) -> Page {
     };
     let tag = text(format!("tag {}", v.tag)).to(Place::Tag(v.tag.clone()));
     Page {
-        to: v.asked.to(here()),
+        to: here().into(),
         title: text(if v.tag == "t" {
             format!("#{}", v.value)
         } else {

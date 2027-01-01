@@ -187,6 +187,11 @@ pub(crate) fn tag_meaning(name: &str) -> (&'static str, &'static str) {
     found.map_or(("", ""), |(_, what, nip)| (what, nip))
 }
 
+/// The names of tags that a NIP defines, each with the NIP.
+pub fn tags_in_nips() -> impl Iterator<Item = (&'static str, &'static str)> {
+    TAGS.iter().map(|(tag, _, nip)| (*tag, *nip))
+}
+
 /// `t a hashtag`
 pub(crate) fn tag(name: &str) -> Line {
     let name_ = text(name).to(Place::Tag(name.to_owned()));

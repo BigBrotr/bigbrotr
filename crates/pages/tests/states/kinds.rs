@@ -350,7 +350,7 @@ fn hashtag() -> Tag {
         asked: Asked::default(),
         tag: "t".into(),
         names: names(),
-        events: 31_220_418,
+        events: Some(31_220_418),
         share_of_all: Some(0.053),
         in_30_days: Some(Moved::new(1_231_118.0, 1_216_500.0)),
         pubkeys: Some(1_204_118),
@@ -397,7 +397,7 @@ fn hashtag() -> Tag {
 fn unknown_tag() -> Tag {
     Tag {
         tag: "zz".into(),
-        events: 1_180_656,
+        events: Some(1_180_656),
         share_of_all: None,
         in_30_days: None,
         pubkeys: None,
@@ -414,18 +414,17 @@ fn photography() -> tag::Value {
     tag::Value {
         as_of: NOW,
         counted_to: Some(yesterday()),
-        asked: Asked::default(),
         tag: "t".into(),
         value: "photography".into(),
         names: names(),
-        events: 1_825_203,
+        events: Some(1_825_203),
         first_event: Some(NOW - 1_483 * DAY),
         in_30_days: Some(Moved::new(101_204.0, 95_300.0)),
         pubkeys_in_30_days: Some(8_118),
         of_first_10_pubkeys: Some(0.114),
         copies_per_event: Some(5.8),
         on_one_relay_only: Some(0.382),
-        also_written: vec!["Photography".into(), "PHOTOGRAPHY".into()],
+        also_written: Some(vec!["Photography".into(), "PHOTOGRAPHY".into()]),
         events_by_month: Some(months(vec![course(EVENTS, 101_204.0, 95_300.0, 23)])),
         latest: Some(list(1_825_203, rows().into_iter().take(4).collect())),
         kinds: Some(kinds(&[(1, 80_418), (20, 14_022)], (9, 6_764), 101_204)),
@@ -469,7 +468,7 @@ fn all_tags() -> Tags {
         as_of: NOW,
         counted_to: Some(yesterday()),
         asked: Asked::default(),
-        known: 8_431,
+        known: Some(8_431),
         tags: Some(Counts {
             next: Some("c4".into()),
             ..Counts::first(

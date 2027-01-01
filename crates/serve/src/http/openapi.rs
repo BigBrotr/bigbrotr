@@ -115,7 +115,12 @@ pub(super) fn place<P: Served>() -> Operation {
                 let rows = Some(Schema::from(text()));
                 answer.content(media, ContentBuilder::new().schema(rows).build())
             });
-    let words = P::DATA.split('/').filter(|word| !word.starts_with('{'));
+    // the first name in the address is of what the words say, and each later one is a place of its own: `/tag/{name}/{value}`
+    let (names, words): (Vec<&str>, Vec<&str>) =
+        P::DATA.split('/').partition(|word| word.starts_with('{'));
+    let names = names.iter().skip(1);
+    let names = names.map(|name| name.trim_matches(['{', '}', '*']));
+    let words = words.iter().copied().chain(names);
     let words = words.flat_map(|word| word.split('-'));
     let id = words.fold("read".to_owned(), |id, word| {
         let (first, rest) = word.split_at(word.len().min(1));

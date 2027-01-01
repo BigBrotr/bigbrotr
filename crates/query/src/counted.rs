@@ -1,6 +1,9 @@
 //! What the nights counted: the results of `counted` in one state, by month, by kind and by relay. They change once a night, so
 //! the callers of one class share what was read of a state (`Shared`), and the next night replaces it.
 
+mod pubkeys;
+mod tags;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError};
 
@@ -15,6 +18,8 @@ use clickhouse::Row;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
+pub(crate) use self::pubkeys::{Cohort, Step as Volume};
+pub(crate) use self::tags::{Facets, OfTag, OfValue, TagsAsked};
 use crate::ReadError;
 use crate::filter::invalid;
 use crate::reader::{Reader, whole};
@@ -170,7 +175,7 @@ impl Night {
     }
 
     /// The same counts as they were at the end of `day`; `None`: the first count is of a later one.
-    fn at(&self, day: Date) -> Option<Night> {
+    pub(crate) fn at(&self, day: Date) -> Option<Night> {
         let day = u16::try_from(day.days()).ok()?;
         let numbers = self.newest.numbers.iter().filter(|(_, of)| *of <= day);
         let numbers: Vec<(u32, u16)> = numbers.copied().collect();
@@ -434,6 +439,33 @@ pub(crate) fn over_months(day: Date, months: &[Sum], counts: &[(Count, Number)])
     }
 }
 
+/// The events of each month or kind, in their order.
+pub(crate) fn summed(all: impl Iterator<Item = (u32, u64)>) -> Vec<Sum> {
+    let mut sums: BTreeMap<u32, u64> = BTreeMap::new();
+    for (of, events) in all {
+        *sums.entry(of).or_default() += events;
+    }
+    let sum = |(of, events)| Sum {
+        of,
+        events,
+        ..Sum::default()
+    };
+    sums.into_iter().map(sum).collect()
+}
+
+/// The numbers of `bits` bits to `bits + more - 1` bits, as from and to; of 0 bits is the 0 alone.
+pub(crate) fn of_bits(bits: u32, more: u32, unit: Unit) -> Thing {
+    let Some(low) = bits.checked_sub(1) else {
+        return Thing::Range(Some(0), Some(0), unit);
+    };
+    let top = 1_u64.checked_shl(low + more).map_or(u64::MAX, |n| n - 1);
+    Thing::Range(
+        Some(1_u64.checked_shl(low).unwrap_or(u64::MAX)),
+        Some(top),
+        unit,
+    )
+}
+
 /// The first kinds by their events, and the others together.
 pub(crate) fn kinds_of(kinds: &[Sum]) -> Counts {
     let (first, others) = kinds.split_at(KINDS.min(kinds.len()));
@@ -450,6 +482,19 @@ pub(crate) fn kinds_of(kinds: &[Sum]) -> Counts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_bits_of_a_number_are_a_range() {
+        let of = |bits, more| match super::of_bits(bits, more, super::Unit::Bytes) {
+            super::Thing::Range(from, to, _) => (from, to),
+            _ => (None, None),
+        };
+        for (bits, more, from, to) in [(0, 1, 0, 0), (1, 1, 1, 1), (5, 1, 16, 31), (7, 2, 64, 255)]
+        {
+            assert_eq!(of(bits, more), (Some(from), Some(to)), "{bits} {more}");
+        }
+        assert_eq!(of(64, 1), (Some(1 << 63), Some(u64::MAX)));
+    }
+
     use bigbrotr_pages::shape::{AVERAGE_COPIES, Value};
 
     use super::*;

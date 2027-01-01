@@ -6,9 +6,12 @@
 mod markup;
 mod states;
 
+use bigbrotr_pages::filter::Choice;
 use bigbrotr_pages::page::Section;
 use bigbrotr_pages::text::Screen;
-use bigbrotr_pages::{html, statistics, text};
+use bigbrotr_pages::{
+    changes, compare, groups, html, kind, kinds, pubkeys, relays, statistics, tag, tags, text,
+};
 
 fn sections(state: &states::Made) -> impl Iterator<Item = &Section> {
     let sections = state.page.sections();
@@ -110,11 +113,13 @@ fn a_page_says_the_words_of_nostr() {
         "app", "login", "down", "topic", "sync",
     ];
     /// Where the word is a name of a NIP or the word itself.
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 15] = [
         // of an author
         "one person who mended",
         "i will post",
         "login-link",
+        "log in at /login",
+        "login link",
         "clickhouse_user",
         "user metadata",
         "direct message",
@@ -144,4 +149,45 @@ fn a_page_says_the_words_of_nostr() {
         let found = words.find(|word| NEVER.contains(word));
         assert_eq!(found, None, "{}", state.name);
     }
+}
+
+// Property: a link to a list asks it only for what the place takes, so no link of a page ends in an error.
+#[test]
+fn a_link_asks_only_what_its_place_takes() {
+    let of = |place: &str| -> Option<&[Choice]> {
+        Some(match place {
+            "changes" => &changes::CHOICES,
+            "compare" => &compare::CHOICES,
+            "groups" => &groups::CHOICES,
+            "kind" => &kind::CHOICES,
+            "kinds" => &kinds::CHOICES,
+            "pubkeys" => &pubkeys::CHOICES,
+            "relays" => &relays::CHOICES,
+            "statistics" => &statistics::CHOICES,
+            "tag" => &tag::CHOICES,
+            "tags" => &tags::CHOICES,
+            _ => return None,
+        })
+    };
+    let mut seen = 0;
+    for state in states::every_place() {
+        let page = html::page(&state.page, "style", false);
+        for link in page.split("href=\"/").skip(1) {
+            let address = link.split(['"', '#']).next().unwrap();
+            let Some((path, asked)) = address.split_once('?') else {
+                continue;
+            };
+            let Some(choices) = of(path.split('/').next().unwrap()) else {
+                continue;
+            };
+            for one in asked.split("&amp;") {
+                let name = one.split('=').next().unwrap();
+                let is_known = ["after", "limit", "list", "format"].contains(&name)
+                    || choices.iter().any(|choice| choice.name == name);
+                assert!(is_known, "{}: {address}", state.name);
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 10, "{seen}");
 }

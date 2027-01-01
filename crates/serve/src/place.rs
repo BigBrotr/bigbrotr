@@ -8,8 +8,11 @@ mod guide;
 mod installation;
 mod kinds;
 mod overview;
+mod pubkey;
 mod relay;
+mod search;
 mod statistics;
+mod tag;
 mod waiting;
 
 use std::future::Future;
@@ -18,7 +21,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{RawPathParams, State};
 use axum::http::{HeaderValue, Uri, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{Link, slug};
 use bigbrotr_core::url::HIDDEN_PATH;
@@ -89,6 +92,11 @@ pub(crate) trait Served: 'static {
 
     fn page(answer: &Self::Answer, asked: &Self::Asked) -> Page;
 
+    /// The address that a reader of the page goes to instead.
+    fn goes(_: &Self::Answer) -> Option<String> {
+        None
+    }
+
     /// The signed Nostr event that the place is about, where it has one.
     fn signed(_: &Self::Answer) -> Option<Value> {
         None
@@ -101,6 +109,12 @@ pub(crate) fn pages(pages: Pages) -> Pages {
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
     let pages = page_of::<relay::Relays>(pages);
+    let pages = page_of::<search::Search>(pages);
+    let pages = page_of::<tag::Tags>(pages);
+    let pages = page_of::<tag::Tag>(pages);
+    let pages = page_of::<tag::Value>(pages);
+    let pages = page_of::<pubkey::Pubkeys>(pages);
+    let pages = page_of::<pubkey::Pubkey>(pages);
     let pages = page_of::<installation::Installation>(pages);
     let pages = page_of::<relay::Relay>(pages);
     let pages = page_of::<groups::Compare>(pages);
@@ -126,6 +140,9 @@ pub(crate) fn routes(routes: Routes) -> Routes {
         .place::<statistics::Statistics>()
         .place::<statistics::Statistic>();
     let routes = routes.place::<guide::Guide>().place::<guide::Data>();
+    let routes = routes.place::<tag::Tags>().place::<tag::Tag>();
+    let routes = routes.place::<tag::Value>().place::<search::Search>();
+    let routes = routes.place::<pubkey::Pubkeys>().place::<pubkey::Pubkey>();
     routes.place::<installation::Installation>()
 }
 
@@ -142,6 +159,7 @@ pub(crate) fn says<P: Served>(parameter: &str) -> String {
         "format" => {
             "`json`, the start value; `csv` or `tsv` with `list`: its rows as a file; `signed`: the Nostr event alone."
         }
+        "q" => "What to look for: an id, an address, a URL, a name or words. Never a secret key.",
         "limit" => "The rows of each list, 1 to 500; 50 when it is left out.",
         "list" => "This list of the answer alone, beside `as_of`.",
         "state" => "The relays with this state alone.",
@@ -164,7 +182,7 @@ async fn page<P: Served>(
     context: Context,
     path: RawPathParams,
     mut p: Params,
-) -> Result<Html, Problem> {
+) -> Result<Response, Problem> {
     let list = list::<P>(&mut p).map(|(name, _)| name);
     let asked = P::asked(&names(&path), list, &mut p);
     p.done()?;
@@ -175,7 +193,10 @@ async fn page<P: Served>(
         origin: context.origin.as_deref(),
     };
     let answer = P::answer(by, &asked).await?;
-    Ok(Html::of(&P::page(&answer, &asked), context.reader))
+    Ok(match P::goes(&answer) {
+        Some(address) => Redirect::to(&address).into_response(),
+        None => Html::of(&P::page(&answer, &asked), context.reader).into_response(),
+    })
 }
 
 /// The parameter `list`: the name of a list of the answer, with its columns.

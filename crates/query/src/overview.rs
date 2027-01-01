@@ -27,7 +27,7 @@ impl Query {
         let db = Reader::new(self, Sought::Event, budget);
         let now_ms = clock::now_ms();
         let relays = db.part(|db| self.relay_states(now_ms, db)).await;
-        let changes = Box::pin(db.part(|db| self.changed(WEEK, 1, now_ms, db))).await;
+        let changes = Box::pin(db.part(|db| self.changed((WEEK, None), 1, now_ms, db))).await;
         let night = db.part(Reader::night).await.flatten();
         let mut answer = Overview {
             as_of: seconds(now_ms),
@@ -79,6 +79,9 @@ impl Query {
                 .extend(answer.relays.as_deref().map(|all| online(all, &over_time)));
             answer.over_time = Some(over_time);
         }
+        answer.pubkeys = db.part(|db| night.pubkeys(db)).await.flatten();
+        let active = db.part(|db| night.volume_30_days(None, db)).await;
+        answer.pubkeys_in_30_days = active.map(|all| all.iter().map(|one| one.pubkeys).sum());
         let lost = db.part(|db| night.lost(30, db)).await.flatten();
         answer.no_longer_found_in_30_days = lost.map(|all| all.iter().map(|(_, n)| n).sum());
     }

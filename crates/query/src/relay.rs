@@ -113,8 +113,7 @@ impl Query {
         });
         let documents = db.part(|db| db.documents(id)).await;
         let readings = db.part(|db| db.readings(&urls)).await.flatten();
-        let read_back = self.read_back(relay, &urls, readings.as_ref(), now_ms, db);
-        let read_back = read_back.await;
+        let read_back = Box::pin(self.read_back(relay, &urls, readings.as_ref(), now_ms, db)).await;
         let is_live = read_back
             .as_ref()
             .is_some_and(|read| read.live_since.is_some());
@@ -234,7 +233,7 @@ impl Query {
     }
 
     /// The relay that the address `url` belongs to.
-    async fn main_of(
+    pub(crate) async fn main_of(
         &self,
         url: &str,
         now_ms: i64,
@@ -306,7 +305,7 @@ impl Query {
         let first_event = db.part(|db| db.first_event(urls)).await?;
         let newest = LiveReading::of(readings.live);
         let heard = lookup::heard(&self.store, relay.socket, newest, now_ms);
-        let heard = db.part(|db| db.registry(heard)).await?;
+        let heard = Box::pin(db.part(|db| db.registry(heard))).await?;
         let month_ago = now_ms - 30 * 86_400_000;
         Some(reach::read_back(
             &read,

@@ -534,7 +534,21 @@ async fn what_the_nights_counted_stands_at_its_relay() {
         month.no_longer_found.is_none(),
         "no state is as old as a month"
     );
-    let wrong = Asked(vec![("after", "new-50".to_owned())]);
-    let wrong = q.changes(wrong, 50, ANSWER).await;
-    assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
+    // the counts of a past day stand, and its checks do not say who refused us
+    let day = |ago: i64| {
+        let day = bigbrotr_core::time::Date::from_days(i64::try_from(now() / DAY).unwrap() - ago);
+        Asked(vec![("as_of", day.to_string())])
+    };
+    let past = q.changes(day(1), 50, ANSWER).await.unwrap();
+    assert_eq!(json(&past.no_longer_found), json(&week.no_longer_found));
+    assert!(past.refuse_us.is_none());
+    let before = q.changes(day(9), 50, ANSWER).await.unwrap();
+    assert!(
+        before.no_longer_found.is_none(),
+        "the week before it was not counted"
+    );
+    for wrong in [day(-1), Asked(vec![("after", "new-50".to_owned())])] {
+        let wrong = q.changes(wrong, 50, ANSWER).await;
+        assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
+    }
 }

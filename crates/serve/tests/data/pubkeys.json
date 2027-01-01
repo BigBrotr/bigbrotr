@@ -1,0 +1,52 @@
+{
+  "active_in_30_days": 402771,
+  "as_of": 1798750691,
+  "asked": {},
+  "counted_to": "2026-12-30",
+  "distance": {
+    "first": 1,
+    "next": null,
+    "rows": [{"from": 1, "pubkeys": 2204, "to": 1}, {"from": 2, "pubkeys": 93377, "to": 2}],
+    "total": 4,
+    "whole": 1911204
+  },
+  "known": 7204118,
+  "names": {
+    "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+    "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+  },
+  "pubkeys": {
+    "first": 1,
+    "next": "c4",
+    "rows": [
+      {
+        "by_month": [0, 2136, 4272, 6408],
+        "events": 192308,
+        "events_in_30_days": 6631,
+        "first_month": "2021-01",
+        "followers": 355895,
+        "found_on": 150,
+        "nip05": "oren.vale@vale.example",
+        "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
+        "rank": 2,
+        "relay_list": 5,
+        "relay_list_no_answer": 0
+      },
+      {
+        "by_month": [0, 27, 54, 81],
+        "events": 2518,
+        "events_in_30_days": 86,
+        "first_month": "2021-01",
+        "followers": 305851,
+        "found_on": 150,
+        "nip05": "sunniva.dahl@vale.example",
+        "pubkey": "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d",
+        "rank": 1,
+        "relay_list": 4,
+        "relay_list_no_answer": 1
+      }
+    ],
+    "total": 7204118
+  },
+  "ranking": {"follow_lists": 1604227, "made_at": 1798688691, "pubkeys": 1911204, "start_pubkeys": 12}
+}

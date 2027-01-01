@@ -1,5 +1,5 @@
-//! All kinds and one, from what the nights counted. What no night counts yet, the pubkeys, the delay and what stands in the
-//! events, is `None`.
+//! All kinds and one, from what the nights counted. What no night counts yet, the pubkeys of all time and the delay, is
+//! `None`.
 
 use std::collections::BTreeMap;
 
@@ -10,13 +10,16 @@ use bigbrotr_core::{Kind, clock, num};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::kind::Kind as One;
 use bigbrotr_pages::kinds::{Kinds, share_of};
+use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::{
     AVERAGE_COPIES, BY_MONTH, Count, Counts, Course, EVENTS, Has, KINDS, OverTime, PUBKEYS, RELAYS,
     SHARE_ONE_RELAY, Thing, Value,
 };
 use bigbrotr_pages::things::{KindInfo, Names};
 
-use crate::counted::{Cells, Night, Sum, by_month, copies, over_months};
+use crate::counted::{
+    Cells, Facets, Night, Sum, Volume, by_month, copies, of_bits, over_months, summed,
+};
 use crate::filter::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::seconds;
@@ -63,6 +66,7 @@ impl Query {
         };
         let cells = night.cells(db).await?;
         let on_relays = db.part(|db| night.on_relays(db)).await;
+        let pubkeys = db.part(|db| night.pubkeys_by_kind(db)).await;
         let day = night.day();
         let all = cells.kinds();
         answer.counted_to = Some(day);
@@ -74,6 +78,10 @@ impl Query {
         answer.nips = Some(nips(day, cells, &all));
 
         let relays = |one: &Sum| on_relays.map(|all| all.get(&number(one)).copied().unwrap_or(0));
+        let pubkeys = |one: &Sum| {
+            let all = pubkeys.as_ref()?;
+            Some(all.get(&number(one)).copied().unwrap_or(0))
+        };
         let info = |one: &Sum| KindInfo::of(number(one));
         let is_chosen = |one: &Sum| filters.iter().all(|filter| filter(&info(one)));
         let mut chosen: Vec<Sum> = all.into_iter().filter(is_chosen).collect();
@@ -81,15 +89,15 @@ impl Query {
             None | Some("events") => {}
             Some("number") => chosen.sort_by_key(|one| one.of),
             Some("relays") => chosen.sort_by_key(|one| std::cmp::Reverse(relays(one))),
-            Some("pubkeys") => return Err(refused("order", NOT_COUNTED)),
-            Some(_) => return Err(refused("order", "events, relays or number")),
+            Some("pubkeys") => chosen.sort_by_key(|one| std::cmp::Reverse(pubkeys(one))),
+            Some(_) => return Err(refused("order", "events, pubkeys, relays or number")),
         }
         let row = |one: Sum| {
             let (kind, info) = (number(&one), info(&one));
             let values = vec![
                 one.events.into(),
                 by_month(day, &cells.months(|of| of == kind)),
-                Value::NoData,
+                pubkeys(&one).map_or(Value::NoData, Value::from),
                 relays(&one).map_or(Value::NoData, Value::from),
                 one.average().map_or(Value::NoData, Value::from),
                 one.share_on_one().map_or(Value::NoData, Value::from),
@@ -101,7 +109,7 @@ impl Query {
         let columns = vec![
             EVENTS,
             BY_MONTH,
-            PUBKEYS,
+            PUBKEYS.note("30 days"),
             RELAYS,
             AVERAGE_COPIES,
             SHARE_ONE_RELAY,
@@ -180,6 +188,23 @@ impl Query {
                 (SHARE_ONE_RELAY, Sum::share_on_one),
             ],
         );
+        let (volume, tags, facets) = (
+            db.part(|db| night.volume_30_days(Some(kind), db)).await,
+            db.part(|db| night.tags_of_kind(kind, FIRST, db)).await,
+            db.part(|db| night.facets(kind, db)).await,
+        );
+        answer.pubkeys_in_30_days = volume.as_deref().map(Volume::pubkeys);
+        answer.pubkeys_by_events = volume.as_deref().map(Volume::by_events);
+        answer.tags = tags.map(|(rows, total)| {
+            let rows = rows.into_iter().map(|(tag, n)| (Thing::Tag(tag), n));
+            Counts {
+                total,
+                ..Counts::parts(EVENTS, rows.collect(), of.events)
+            }
+        });
+        if let Some(facets) = facets {
+            stands_in(&mut answer, facets, of.events);
+        }
         let relays = db.part(|db| night.of_kind(kind, db)).await;
         let urls = db.part(|db| self.addresses(now_ms, db)).await;
         if let Some(relays) = &relays {
@@ -213,6 +238,50 @@ impl Query {
         }
         Ok(answer)
     }
+}
+
+/// What the events are like: their length, and the words of notes and of reports.
+fn stands_in(answer: &mut One, facets: Facets, events: u64) {
+    // 1 and 2 bits are one row, 3 and 4 the next one; no text is a row of its own
+    let steps = facets
+        .length
+        .into_iter()
+        .map(|(bits, n)| (bits.div_ceil(2), n));
+    let steps = summed(steps);
+    let row = |sum: &Sum| {
+        let bits = (2 * sum.of).saturating_sub(1);
+        (of_bits(bits, 2, Unit::Bytes), sum.events)
+    };
+    let counted = Sum::of(&steps).events;
+    answer.length = Some(Counts::parts(
+        EVENTS,
+        steps.iter().map(row).collect(),
+        counted,
+    ));
+    let words = facets.note.into_iter().filter_map(|(word, n)| {
+        let word = match word.as_str() {
+            "reply" => "reply",
+            "quote" => "quote",
+            "note" => "no reply",
+            _ => return None,
+        };
+        Some((Thing::Word(word), n))
+    });
+    let words: Vec<_> = words.collect();
+    let all = words.iter().map(|(_, n)| n).sum();
+    answer.replies = Some(Counts::parts(EVENTS, words, all));
+    // a report can say more than one word, so they are parts of all reports
+    let words = facets.report;
+    let total = whole(words.len());
+    let words = words.into_iter().take(FIRST);
+    answer.reasons = Some(Counts {
+        total,
+        ..Counts::parts(
+            EVENTS,
+            words.map(|(word, n)| (Thing::Name(word), n)).collect(),
+            events,
+        )
+    });
 }
 
 const NOT_COUNTED: &str = "not counted yet on this installation";

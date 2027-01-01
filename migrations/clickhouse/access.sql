@@ -161,7 +161,7 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 -- text, so only what stands behind it is here. Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
     SELECT ON bigbrotr.read_pieces, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
-    SELECT ON bigbrotr.ids, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author,
+    SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists, SELECT ON bigbrotr.tags, SELECT ON bigbrotr.by_time, SELECT ON bigbrotr.by_author,
     SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
     SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
@@ -175,6 +175,9 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigb
     SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.relay_latest,
     SELECT ON bigbrotr.counted, SELECT ON bigbrotr.copies_per_event, SELECT ON bigbrotr.relay_day,
     SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_others_month, SELECT ON bigbrotr.events_in_common,
-    SELECT ON bb.help
+    SELECT ON bigbrotr.kind_hour, SELECT ON bigbrotr.facet_month, SELECT ON bigbrotr.tag_month,
+    SELECT ON bigbrotr.pubkey_volume, SELECT ON bigbrotr.pubkey_cohort,
+    SELECT ON bigbrotr.pubkey_life, SELECT ON bigbrotr.pubkeys_30_days, SELECT ON bigbrotr.tag_30_days,
+    SELECT ON bigbrotr.tag_value_30_days, SELECT ON bb.help
   TO reader_public;
 GRANT dictGet ON bigbrotr.relay_of_url_now TO reader_public;

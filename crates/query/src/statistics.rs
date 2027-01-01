@@ -1,6 +1,8 @@
 //! The statistics of `bigbrotr_pages::statistics`: one number of each, and one with all that is known of it. Each comes from what
 //! the nights counted, but for the relays that are online, which the newest checks say. One that no night counts yet says so.
 
+mod pubkeys;
+
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{ProblemField, RelayState as Life, Sought};
@@ -8,15 +10,18 @@ use bigbrotr_core::time::Date;
 use bigbrotr_core::{clock, num};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::shape::{
-    AVERAGE_COPIES, COPIES, Count, Counts, EVENTS, IN_BOTH, Matrix, Measure, Moved, OverTime,
-    RELAYS, SHARE_ONE_RELAY, Thing, Value,
+    AVERAGE_COPIES, COPIES, Count, Counts, EVENTS, Hours, IN_BOTH, Matrix, Measure, Moved,
+    OverTime, RELAYS, SHARE_ONE_RELAY, Thing, Value,
 };
 use bigbrotr_pages::statistics::{All, Block, Each, Form, One, Stand};
 use bigbrotr_pages::things::{Names, RelayState};
 use bigbrotr_pages::to::Place;
 
+use self::pubkeys::Followers;
 use crate::changes::{self, is_online};
-use crate::counted::{Cells, Night, Number, OfRelay, Pair, Sum, copies, largest, over_months};
+use crate::counted::{
+    Cells, Night, Number, OfRelay, Pair, Sum, Volume, copies, largest, over_months,
+};
 use crate::filter::invalid;
 use crate::kind::{families, nips};
 use crate::reader::{Reader, whole};
@@ -29,6 +34,8 @@ const DELETION: u16 = 5;
 const VANISH: u16 = 62;
 /// So many days back a copy that is gone counts.
 const DAYS: u16 = 30;
+/// The hours of the week are an average of so many weeks.
+const WEEKS: u16 = 4;
 /// So many rows stand in a list of a page, and so many relays in the field of each two.
 const FIRST: usize = 20;
 /// The share from which on two relays have nearly the same.
@@ -55,14 +62,24 @@ impl Query {
         let now_ms = clock::now_ms();
         let db = Reader::new(self, Sought::Event, budget);
         let night = db.night_of(&asked).await?;
-        // what the relays answered on a past day is not kept as a count
-        let online = match asked.get("as_of") {
-            None => db.part(|db| self.online(now_ms, db)).await,
-            Some(_) => None,
+        // what the relays answered on a past day is not kept as a count, and neither is an old ranking
+        let (online, followers) = match asked.get("as_of") {
+            None => (
+                db.part(|db| self.online(now_ms, db)).await,
+                db.part(Followers::read).await,
+            ),
+            Some(_) => (None, None),
         };
+        let followers = followers.flatten();
         let day = night.as_ref().map(|night| night.day());
         let (mut cells, mut lost, mut same) = (None, None, None);
+        let (mut volume, mut cohorts, mut hours) = (None, None, None);
         if let Some(night) = &night {
+            (volume, cohorts, hours) = (
+                db.part(|db| night.volume(None, db)).await,
+                db.part(|db| night.cohorts(db)).await,
+                db.part(|db| night.hours(None, WEEKS, db)).await,
+            );
             cells = Some(night.cells(db).await?);
             lost = db.part(|db| night.lost(DAYS, db)).await.flatten();
             same = db.part(|db| night.same(db)).await;
@@ -92,7 +109,30 @@ impl Query {
                         values: one.values,
                     })
             };
+            let of_pubkeys = |made: fn(Date, &[Volume]) -> OverTime| {
+                let (Some(volume), Some(day)) = (volume.as_deref(), day) else {
+                    return Stand::NoData;
+                };
+                let one = made(day, volume).counts.into_iter().next();
+                one.map_or(Stand::NoData, |one| Stand::Counted {
+                    now: one.now,
+                    values: one.values,
+                })
+            };
             match word {
+                "active-pubkeys" => of_pubkeys(pubkeys::active_over_time),
+                "most-active-pubkeys" => of_pubkeys(pubkeys::most_active_over_time),
+                "returning-pubkeys" => {
+                    let cohorts = cohorts.as_deref().zip(day);
+                    let now = cohorts.and_then(|(all, day)| pubkeys::after_one_month(day, all));
+                    now.map_or(Stand::NoData, |now| Stand::Counted {
+                        now: Some(now),
+                        values: Vec::new(),
+                    })
+                }
+                "hours-of-the-week" => {
+                    only_now(hours.as_ref().and_then(|all| all.iter().max().copied()))
+                }
                 "events" => of(&|_| true, EVENTS_OF),
                 "zaps" => of(&|kind| kind == ZAP, EVENTS_OF),
                 "deletion-requests" => of(&|kind| kind == DELETION, EVENTS_OF),
@@ -101,6 +141,7 @@ impl Query {
                     only_now(lost.as_ref().map(|all| all.iter().map(|(_, n)| n).sum()))
                 }
                 "events-in-common" => only_now(same),
+                "followers" => only_now(followers.as_ref().map(Followers::with_ten)),
                 "relays-online" => only_now(online.as_ref().and_then(Online::online)),
                 _ => Stand::NotYet(None),
             }
@@ -111,7 +152,7 @@ impl Query {
             counted_to: day,
             asked,
             each: Each::of(start, None, stand),
-            hours: None,
+            hours: hours.map(Hours),
         })
     }
 
@@ -135,12 +176,31 @@ impl Query {
             over_time: None,
             blocks: Vec::new(),
         };
+        // what these two read is of now alone
+        let is_now = one.asked.get("as_of").is_none();
         if word == "relays-online" {
-            if one.asked.get("as_of").is_none() {
+            if is_now {
                 relays_online(&mut one, &self.online(now_ms, db).await?);
+            }
+        } else if word == "followers" {
+            if is_now {
+                pubkeys::followers(&mut one, db).await?;
             }
         } else if let Some(night) = &night {
             match word {
+                "active-pubkeys" => {
+                    let kind = kind_of(&one.asked)?;
+                    pubkeys::active(&mut one, night, kind, db).await?;
+                }
+                "most-active-pubkeys" => {
+                    let kind = kind_of(&one.asked)?;
+                    pubkeys::most_active(&mut one, night, kind, db).await?;
+                }
+                "returning-pubkeys" => pubkeys::returning(&mut one, night, db).await?,
+                "hours-of-the-week" => {
+                    let of = (kind_of(&one.asked)?, weeks_of(&one.asked)?);
+                    pubkeys::hours(&mut one, night, of, db).await?;
+                }
                 "events" => events(&mut one, night.day(), night.cells(db).await?),
                 "copies-per-event" => copies_per_event(&mut one, night, db).await?,
                 "zaps" => of_kind(
@@ -213,6 +273,27 @@ fn numbered(relay: &str, urls: &[(u32, String)]) -> Result<u32, ReadError> {
         let reason = "no relay that is known here".to_owned();
         invalid(vec![ProblemField::new("relay", reason)])
     })
+}
+
+/// The kind that a reader chose.
+fn kind_of(asked: &Asked) -> Result<Option<u16>, ReadError> {
+    let kind = asked.get("kind").map(|kind| {
+        let reason = "the number of a kind, 0 to 65535".to_owned();
+        let wrong = |_| invalid(vec![ProblemField::new("kind", reason)]);
+        kind.parse::<u16>().map_err(wrong)
+    });
+    kind.transpose()
+}
+
+fn weeks_of(asked: &Asked) -> Result<u16, ReadError> {
+    match asked.get("weeks") {
+        None | Some("") => Ok(WEEKS),
+        Some("52") => Ok(52),
+        Some(_) => Err(invalid(vec![ProblemField::new(
+            "weeks",
+            "52, or none for 4".to_owned(),
+        )])),
+    }
 }
 
 fn fact(count: Count, now: Option<f64>) -> Measure {
@@ -296,12 +377,7 @@ fn of_kind(one: &mut One, day: Date, cells: &Cells, kinds: &[(u16, Count)]) {
 }
 
 async fn copies_per_event(one: &mut One, night: &Night, db: Reader<'_>) -> Result<(), ReadError> {
-    let kind = one.asked.get("kind").map(|kind| {
-        let reason = "the number of a kind, 0 to 65535".to_owned();
-        let wrong = |_| invalid(vec![ProblemField::new("kind", reason)]);
-        kind.parse::<u16>().map_err(wrong)
-    });
-    let kind = kind.transpose()?;
+    let kind = kind_of(&one.asked)?;
     let cells = night.cells(db).await?;
     let months = cells.months(|of| kind.is_none_or(|kind| kind == of));
     let all = Sum::of(&months);

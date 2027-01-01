@@ -1,0 +1,245 @@
+{
+  "as_of": 1798750691,
+  "clients": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {"events": 9118, "tag": "client", "value": "Skiff"},
+      {"events": 1204, "tag": "client", "value": "Gannet"}
+    ],
+    "total": 2,
+    "whole": 18204
+  },
+  "copies": {
+    "first": 1,
+    "next": null,
+    "rows": [{"events": 96, "from": 0, "to": 0}, {"events": 412, "from": 1, "to": 1}],
+    "total": 5,
+    "whole": 18204
+  },
+  "copies_per_event": 6.2,
+  "deletion_requests": {
+    "events": {
+      "first": 1,
+      "next": null,
+      "rows": [{"events": 33, "name": "on_no_relay"}, {"events": 19, "name": "on_fewer_relays"}],
+      "total": 4,
+      "whole": 64
+    },
+    "requests": 58
+  },
+  "events": 18204,
+  "first_event": 1671408000,
+  "followers": {
+    "list": {
+      "first": 1,
+      "next": null,
+      "rows": [
+        {"pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543", "rank": 2},
+        {"pubkey": "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b", "rank": 5}
+      ],
+      "total": 9377
+    },
+    "lost_in_30_days": 61,
+    "new_in_30_days": 104
+  },
+  "follows": {
+    "follow_back": 411,
+    "list": {
+      "first": 1,
+      "next": "c3",
+      "rows": [
+        {"follows_back": true, "pubkey": "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3"},
+        {"follows_back": false, "pubkey": "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b"}
+      ],
+      "total": 612
+    }
+  },
+  "hashtags": {
+    "first": 1,
+    "next": null,
+    "rows": [{"events": 1204, "tag": "t", "value": "ferry"}, {"events": 902, "tag": "t", "value": "harbor"}],
+    "total": 2,
+    "whole": 18204
+  },
+  "hours": [0, 0, 0, 0],
+  "kinds": {
+    "first": 1,
+    "next": null,
+    "rows": [{"events": 8102, "kind": 7}, {"events": 5889, "kind": 1}],
+    "total": 23,
+    "whole": 18204
+  },
+  "last_event": 1798739691,
+  "latest": {
+    "first": 1,
+    "next": "c5",
+    "rows": [
+      {
+        "cited_by_events": null,
+        "cited_by_pubkeys": null,
+        "event": {
+          "content": "Snow on the pier this evening. The lamp is still warm.",
+          "created_at": 1798750607,
+          "id": "ff07c4636f69a24437f03f3271e414cc1832b6e8b8a9056c70fb7409977585cf",
+          "kind": 1,
+          "pubkey": "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d",
+          "sig": "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d0e97c8e45b63ad4edc332db83a8dae70da9c5108ec542bce14562c63c63c4e12",
+          "tags": []
+        },
+        "first_seen_ms": null,
+        "found_on": 12,
+        "relays": null,
+        "sats": null
+      },
+      {
+        "cited_by_events": null,
+        "cited_by_pubkeys": null,
+        "event": {
+          "content": "+",
+          "created_at": 1798750628,
+          "id": "059ae6ea94cd9bce20b8b0e25e1cfddbe561b27888965cafbef2039db0e5a0f0",
+          "kind": 7,
+          "pubkey": "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3",
+          "sig": "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3a318c24216defe206feeb73ef5be00033fa9c4a74d0b967f6532a26ca5906d3b",
+          "tags": [
+            ["e", "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297"],
+            ["p", "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297"]
+          ]
+        },
+        "first_seen_ms": null,
+        "found_on": 9,
+        "relays": null,
+        "sats": null
+      }
+    ],
+    "total": 18204
+  },
+  "metadata": {
+    "about": "I take slow boats and write about them. Photographs, harbors, bread.",
+    "lightning_address": "marta@lamplight.example",
+    "name": "Marta Quill",
+    "nip05": "marta@quill.example",
+    "picture": "https://img.quayside.example/marta.jpg",
+    "website": null
+  },
+  "names": {
+    "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+    "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+    "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+    "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+    "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+  },
+  "on_no_relay": 96,
+  "on_one_relay_only": 412,
+  "on_relays": {"a_part": 38, "no_longer_found": 9, "not_checked": 1499, "not_found": 1036, "over90": 3},
+  "over_time": {
+    "now": {
+      "lost_followers": {"before": 65.0, "now": 61.0},
+      "new_followers": {"before": 98.0, "now": 104.0},
+      "reactions": {"before": 433.0, "now": 402.0},
+      "short_text_notes": {"before": 194.0, "now": 212.0},
+      "zaps": {"before": 76.0, "now": 88.0}
+    },
+    "open": true,
+    "read_from": null,
+    "rows": [
+      {
+        "lost_followers": null,
+        "month": "2021-01",
+        "new_followers": null,
+        "reactions": null,
+        "short_text_notes": null,
+        "zaps": null
+      },
+      {
+        "lost_followers": null,
+        "month": "2021-02",
+        "new_followers": null,
+        "reactions": null,
+        "short_text_notes": null,
+        "zaps": null
+      }
+    ]
+  },
+  "pubkey": "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297",
+  "rank": {
+    "distance": 2,
+    "made_at": 1798688691,
+    "of": 1911204,
+    "place": 4120,
+    "scale_of_100": 38,
+    "seen_from": {
+      "distance": 1,
+      "place": 212,
+      "pubkey": "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3"
+    },
+    "start_pubkeys": 12
+  },
+  "relay_list": {
+    "created_at": 1791061091,
+    "events_found": 0.979,
+    "id": "6e4b960dab19d731813c855ad3dd6b83244183ca1f0ea0d150eaaf2b200c32e5",
+    "no_answer": 1,
+    "relays": 5
+  },
+  "relays": {
+    "first": 1,
+    "next": "c6",
+    "rows": [
+      {
+        "answered": 0.998,
+        "events": 17861,
+        "last_seen": 1798572081,
+        "now": {"since": null, "state": "online"},
+        "on_no_other_relay": 198,
+        "read": true,
+        "relay": "wss://northnest.example",
+        "write": true
+      },
+      {
+        "answered": 0.998,
+        "events": 16402,
+        "last_seen": 1798586671,
+        "now": {"since": null, "state": "online"},
+        "on_no_other_relay": 182,
+        "read": true,
+        "relay": "wss://tidewater.example",
+        "write": true
+      }
+    ],
+    "total": 41
+  },
+  "signed": {
+    "event": {
+      "content": "",
+      "created_at": 1798747931,
+      "id": "6165789162b78891c4741c2960f84e296dde5b6b4a2075edf108eb793398bb48",
+      "kind": 30382,
+      "pubkey": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591",
+      "sig": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tags": [["d", "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297"], ["rank", "38"]]
+    },
+    "relay": "wss://lowmarsh.example/relay"
+  },
+  "traffic": {
+    "encrypted_direct_messages_received": 904,
+    "encrypted_direct_messages_sent": 1118,
+    "muted_by": 41,
+    "reactions_received": 48310,
+    "reactions_sent": 8102,
+    "replies": 2685,
+    "reported_by": 2,
+    "reports_sent": 3,
+    "short_text_notes": 5889,
+    "zaps_received": 3918,
+    "zaps_sent": null
+  },
+  "vanish_requests": [],
+  "versions": {
+    "first": 1,
+    "next": null,
+    "rows": [{"kind": 3, "newest": 1798491491, "versions": 211}, {"kind": 0, "newest": 1793653091, "versions": 38}],
+    "total": 3
+  }
+}

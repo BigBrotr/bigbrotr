@@ -29,6 +29,7 @@ impl Served for Compare {
         let urls = asked
             .0
             .iter()
+            .filter(|(name, _)| *name != "as_of")
             .map(|(name, relay)| params::part(name, relay, named));
         Ok((urls.collect::<Result<_, _>>()?, asked))
     }
