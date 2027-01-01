@@ -472,20 +472,19 @@ impl Inputs<'_> {
         // The stage confirms the ids of each acknowledged epoch in the dedupe map.
         let acks = Lanes::each(|_| watch::Sender::new(None));
         let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
-        // The inputs of the chains: the hot months, half of the cold quota of the collector
-        // share each, and the wall clock.
+        // The inputs of the chains: the hot months, the pools, and the wall clock.
         let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         //.
         let writers = writers.map(|w| {
             w.with_inputs(chain::Inputs {
                 hot: Hot::Recent,
-                cold_quota: share.cold_quota.clone(),
+                pool: share.pool.clone(),
                 ..chain::Inputs::default()
             })
             .with_provenance(self.setup.logged.provenance)
         });
-        let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay.clone());
+        let chain_out = flow::ChainOut::of(&writers);
         let (to_chains, items) = chain::queues(&writers);
         // History waits at the start; the runner is woken when it goes.
         let (wake, waked) = watch::channel(());
@@ -959,12 +958,7 @@ fn governed_flow(
     let account = summary.share.account.clone();
     flow::Flow {
         governor,
-        steer: flow::Steer::new(
-            summary.share.pool.clone(),
-            wake,
-            actors,
-            chain.cold_per_relay,
-        ),
+        steer: flow::Steer::new(summary.share.pool.clone(), wake, actors),
         cold: chain.cold,
         running: chain.running,
         rows: rows.begin(refused, summary.tally.clone()),

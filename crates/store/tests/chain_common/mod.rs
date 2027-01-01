@@ -15,7 +15,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{
     Access, Event, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
 };
-use bigbrotr_store::chain::{Inputs, Item, Quota};
+use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -402,6 +402,8 @@ pub(crate) struct Run {
     pub(crate) clock: Manual,
     pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
     pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
+    /// The pools of old months of the chain.
+    pub(crate) pool: Pool,
     /// What each acknowledged epoch tells, as collect gets it.
     pub(crate) acked: tokio::sync::mpsc::UnboundedReceiver<Acked>,
     /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
@@ -411,25 +413,22 @@ pub(crate) struct Run {
     pub(crate) registry: prometheus_client::registry::Registry,
 }
 
+/// More room for old months than a test fills.
+pub(crate) const ROOM: u64 = 512_000_000;
+
 impl Run {
-    pub(crate) async fn start(db: &TempDb, clock_ms: i64, cold_quota: u64) -> Run {
-        Run::start_hot(db, clock_ms, cold_quota, Hot::Recent).await
+    pub(crate) async fn start(db: &TempDb, clock_ms: i64, room: u64) -> Run {
+        Run::start_hot(db, clock_ms, room, Hot::Recent).await
     }
 
     /// `start` with other hot months.
-    pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
-        Run::of(db, db.writer().await, clock_ms, cold_quota, hot).await
+    pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, room: u64, hot: Hot) -> Run {
+        Run::of(db, db.writer().await, clock_ms, room, hot).await
     }
 
     /// The chain of `w`, of either lane.
-    pub(crate) async fn of(
-        db: &TempDb,
-        w: Writer,
-        clock_ms: i64,
-        cold_quota: u64,
-        hot: Hot,
-    ) -> Run {
-        Run::with_most(db, w, clock_ms, cold_quota, hot, Most::default()).await
+    pub(crate) async fn of(db: &TempDb, w: Writer, clock_ms: i64, room: u64, hot: Hot) -> Run {
+        Run::with_most(db, w, clock_ms, room, hot, Most::default()).await
     }
 
     /// `of`, whose epochs have at most `most`.
@@ -437,17 +436,19 @@ impl Run {
         db: &TempDb,
         w: Writer,
         clock_ms: i64,
-        cold_quota: u64,
+        room: u64,
         hot: Hot,
         most: Most,
     ) -> Run {
         let clock = Manual::new(clock_ms);
+        let pool = Pool::new(0, 0, 0);
+        pool.resize(0, 0, room);
         let (told, acked) = tokio::sync::mpsc::unbounded_channel();
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
         let w = w.with_metrics(metrics).with_inputs(Inputs {
             hot,
-            cold_quota: Quota::new(cold_quota),
+            pool: pool.clone(),
             clock: Arc::new(clock.clone()),
             most,
         });
@@ -464,6 +465,7 @@ impl Run {
             deadline: clock.deadline(),
             clock,
             cold,
+            pool,
             acked,
             running,
             chain,

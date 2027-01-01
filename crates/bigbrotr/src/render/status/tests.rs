@@ -641,12 +641,10 @@ fn first_history() -> HistoryDoc {
 fn full_speed(change: impl FnOnce(&mut Value)) -> HistoryDoc {
     let mut p = part(NOW);
     change(&mut p);
-    let mut doc = build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW)
+    build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW)
         .unwrap()
         .history_part()
-        .unwrap();
-    doc.cold_quota_bytes = Some(512_000_000);
-    doc
+        .unwrap()
 }
 
 /// History takes all of `bandwidth`.
@@ -701,12 +699,10 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     let store = &mut g.stages["store"];
     store["disk_free_min_bytes"] = json!(31_000_000_000_u64);
     store["most_parts"] = json!({ "table": "sightings", "partition": "202705" });
-    let mut doc = build(&rows(g), &derived().limits(), NOW)
+    build(&rows(g), &derived().limits(), NOW)
         .unwrap()
         .history_part()
-        .unwrap();
-    doc.cold_quota_bytes = Some(512_000_000);
-    doc
+        .unwrap()
 }
 
 /// 41 GB free, at the collection guard.
@@ -2788,7 +2784,6 @@ fn each_hold_has_its_fix() {
         (Input::Parts, Some(memory)),
         (Input::Engine, None),
         (Input::Disk, None),
-        (Input::Cold, Some(of_collect)),
         (Input::Memory, Some(of_collect)),
         (
             Input::Transfer,
@@ -2814,10 +2809,10 @@ fn each_hold_has_its_fix() {
         "{transfer}"
     );
     doc.held_by.clear();
-    (doc.parts_max, doc.cold_bytes) = (None, None);
+    doc.parts_max = None;
     let text = history(&doc, &detailed(PIPE));
-    for input in ["parts", "old months"] {
-        let row = lines_of(&text, &format!("{input}\t"));
+    {
+        let row = lines_of(&text, "parts\t");
         assert!(
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
             "{row:?}"

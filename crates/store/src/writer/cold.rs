@@ -1,7 +1,9 @@
 //! Hot and cold months. Each month that an epoch touches adds a part per table, so the rows of a month before the
-//! previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch takes at most
-//! `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in all. A copy whose
-//! body is in the other lane and not acknowledged waits here too, by the same rules, whatever its month.
+//! previous one wait here, one buffer per month, with their bytes in the pool of old months of the lane. At 8,192 rows or
+//! 300 s a buffer is due; an epoch takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up
+//! to `Lane::early_parts` in all. A row that finds no room in that pool keeps the permit of its stream, so the stream slows
+//! by itself, and all buffers are due until its own has gone out. A copy whose body is in the other lane and not
+//! acknowledged waits here too, by the same rules, whatever its month.
 //!
 //! A kill loses what waits here, and what no reading covers is read again. So a reading waits here too, for the rows of
 //! its relay that were received before it ended.
@@ -9,17 +11,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::permit::Permit;
+use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId};
-use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
 use super::{
     Bodies, CHANGE_BYTES, ChangeRow, Epoch, Lane, Most, PresenceChange, ReadingRows, Writer,
 };
 use crate::calendar::{Month, partition};
-use crate::chain::Quota;
 use crate::count;
 use crate::dedupe::Seen;
 
@@ -57,19 +57,10 @@ fn previous(month: u32) -> u32 {
     }
 }
 
-/// The cold bytes that the writer publishes at each change (docs/spec/flow.md#cold-quota), and since when each relay has
-/// cold rows.
+/// The bytes of the cold rows of each relay, which the writer publishes at each change, and since when it has some.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColdBytes {
-    /// The bytes on the total quota: of the cold rows that moved their bytes from their permits to it. A row that
-    /// would take it past the quota, or that comes while it holds, keeps its permit instead and is not counted here,
-    /// so it never passes the quota (docs/spec/flow.md#cold-quota, item 3).
-    pub total: u64,
-    /// The relays with cold rows, and the bytes of the cold rows of each: also those that keep their permits.
     pub relays: HashMap<RelayId, u64>,
-    /// The total reached its quota, or a row did not fit in it, and it is not yet below 3/4 of it: no new history
-    /// permit, the cold buffers go out without their wait, and a new cold row keeps its permit.
-    pub hold: bool,
     /// Per relay with cold rows at the newest acknowledgement, the receive time of the oldest one, Unix ms. Of the rows
     /// that came before the W of that epoch, those received before this time are in the record, and so is each one of a
     /// relay that is not here.
@@ -88,36 +79,33 @@ pub struct Cold {
     joins: (u64, usize),
     /// The part of the lane of the bytes and the rows of `Most`, and its `cold`.
     most: (u64, usize, usize),
-    /// The rows that came with no permit and found no place in the total: of the buffers, and of `waiting`.
+    /// The rows that have no permit: announced ones that found no room, of the buffers and of `waiting`.
     loose: usize,
     /// The copies whose body the other lane has not acknowledged.
     waiting: Vec<Waiting>,
     bodies: Bodies,
     /// The bytes of each relay over all buffers.
     relays: HashMap<RelayId, u64>,
-    total: u64,
-    quota: Quota,
-    hold: bool,
+    /// The pool of its rows of old months.
+    pool: Pool,
+    old: PoolKind,
     /// Per relay, the readings that wait for its cold rows, in the order they came.
     held: HashMap<RelayId, VecDeque<ReadingRows>>,
     /// `ColdBytes::pinned` once the epoch sealed last is acknowledged.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
-    /// Both lanes count on it: each adds its own changes.
-    gauge: Gauge,
-    /// The bytes of this lane that `gauge` has.
-    shown: i64,
     /// The provenance of the writer: its buffers follow it as its epochs do.
     provenance: Provenance,
 }
 
 /// The rows of one cold month.
 struct Buffer {
-    /// An epoch of no number: its rows merge by key as in any epoch, and it keeps the permits of the rows that came
-    /// while the total held.
+    /// An epoch of no number: its rows merge by key as in any epoch, and it keeps the permits of the rows that found no room.
     rows: Epoch,
-    /// The bytes of its rows that count on the total quota.
-    counted: u64,
+    /// The bytes of its other rows, in the pool of old months.
+    room: Permit,
+    /// A row of it found no room there.
+    is_short: bool,
     /// Its rows that are in `Cold::loose`.
     loose: usize,
     /// The time its first row came.
@@ -171,14 +159,11 @@ impl Cold {
             waiting: Vec::new(),
             bodies: w.bodies.clone(),
             relays: HashMap::new(),
-            total: 0,
-            quota: w.inputs.cold_quota.clone(),
-            hold: false,
+            pool: w.inputs.pool.clone(),
+            old: w.lane.old(),
             held: HashMap::new(),
             pinned: HashMap::new(),
             published: w.cold.clone(),
-            gauge: w.metrics().cold_bytes.clone(),
-            shown: 0,
             provenance: w.provenance,
         }
     }
@@ -195,9 +180,8 @@ impl Cold {
         ) || self.loose >= cold
     }
 
-    /// A copy and the permit of its bytes: into `open`, after the buffer of its month, when its month is hot at
-    /// `now_ms`, and the permit with it; else into that buffer, where the bytes of its rows move from the permit to
-    /// the total quota, or the permit stays with them (`add`).
+    /// A copy and the permit of its bytes: into `open`, after the buffer of its month, when its month is hot at `now_ms`, and
+    /// the permit with it; else into that buffer (`add`).
     pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, permit: Permit, now_ms: i64) {
         self.body(open, a, (seen, None), permit, now_ms);
     }
@@ -322,10 +306,10 @@ impl Cold {
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting copies whose body is stored now; every
     /// buffer of a month that is hot now; every full one; with them at most
-    /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or
-    /// 300 s old, or all of them while the total holds or when `drain` (a stop writes every cold row); more of the others
-    /// up to `Lane::early_parts`; then the readings that wait for no row that stays. When the epoch is as large as it may be,
-    /// one that is due goes with it, and the others wait for the next.
+    /// `Lane::cold_parts` cold buffers, the longest waiting first, among those at 8,192 rows or 300 s old, or all of them while
+    /// a row that waits found no room or when `drain` (a stop writes every cold row); more of the others up to
+    /// `Lane::early_parts`; then the readings that wait for no row that stays. When the epoch is as large as it may be, one that
+    /// is due goes with it, and the others wait for the next.
     pub fn fill(&mut self, open: &mut Epoch, now_ms: i64, drain: bool) {
         self.release(open);
         let now_hot: Vec<u32> = self
@@ -341,10 +325,11 @@ impl Cold {
         self.joins = (0, 0);
         // The full ones, whose later rows are in `open`; those that are due; the others: each the longest waiting
         // first.
+        let is_short = self.loose >= self.most.2 || self.buffers.values().any(|b| b.is_short);
         let mut cold: Vec<(u8, i64, u32)> = Vec::with_capacity(self.buffers.len());
         for (&month, b) in &self.buffers {
             let due = drain
-                || self.hold
+                || is_short
                 || b.rows.part_rows() >= COLD_ROWS
                 || now_ms - b.since_ms >= COLD_AGE_MS;
             let rank = match (full.contains(&month), due) {
@@ -368,9 +353,6 @@ impl Cold {
                 break;
             }
             self.take(open, month);
-        }
-        if self.total < self.quota.get() / 4 * 3 && self.loose < self.most.2 {
-            self.hold = false;
         }
         self.publish_all();
 
@@ -421,18 +403,18 @@ impl Cold {
     fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
         self.buffers.entry(month).or_insert_with(|| Buffer {
             rows: Epoch::new(0, self.provenance),
-            counted: 0,
+            room: self.pool.empty(self.old),
+            is_short: false,
             loose: 0,
             since_ms: now_ms,
             relays: HashMap::new(),
         })
     }
 
-    /// Counts `bytes` of `relay` received at `recv_ms` in the buffer of `month`; a copy of a `skip` kind holds none.
-    /// The bytes move from `permit` to the total quota while the total does not hold and they fit in it; else the row
-    /// keeps its permit until it is written, and the total holds (docs/spec/flow.md#cold-quota, item 3). One that was
-    /// announced has no permit (`None`): one that does not fit waits outside the total too, and the chain takes no more rows
-    /// once many do (`is_full`).
+    /// Counts `bytes` of `relay` received at `recv_ms` in the buffer of `month`; a copy of a `skip` kind holds none. They come
+    /// from the pool of old months, and `permit` goes back; with no room there the row keeps `permit` until it is written. One
+    /// that was announced has no permit (`None`): with no room it waits without one, and the chain takes no more rows once many
+    /// do (`is_full`).
     fn add(
         &mut self,
         month: u32,
@@ -457,19 +439,15 @@ impl Cold {
         share.bytes += bytes;
         share.oldest_ms = share.oldest_ms.min(recv_ms);
         *self.relays.entry(relay).or_default() += bytes;
-        let quota = self.quota.get();
-        let fits = !self.hold && self.total.saturating_add(bytes) <= quota;
-        if fits {
-            buffer.counted += bytes;
-            self.total += bytes;
-        } else if let Some(permit) = permit {
-            buffer.rows.keep(permit, bytes);
-        } else {
-            buffer.loose += 1;
-            self.loose += 1;
-        }
-        if !fits || self.total >= quota {
-            self.hold = true;
+        if !buffer.room.grow(bytes) {
+            buffer.is_short = true;
+            match permit {
+                Some(permit) => buffer.rows.keep(permit, bytes),
+                None => {
+                    buffer.loose += 1;
+                    self.loose += 1;
+                }
+            }
         }
         let rows = buffer.rows.part_rows();
         let has_part = self.full.len() < self.lane.cold_parts();
@@ -478,20 +456,10 @@ impl Cold {
             self.joins.0 += count(buffer.rows.body_bytes);
             self.joins.1 += rows;
         }
-        let (total, hold, of_relay) = (self.total, self.hold, self.relays[&relay]);
+        let of_relay = self.relays[&relay];
         self.published.send_modify(|c| {
-            c.total = total;
-            c.hold = hold;
             c.relays.insert(relay, of_relay);
         });
-        self.show();
-    }
-
-    /// The change of `total` since the last call, on the gauge.
-    fn show(&mut self) {
-        let total = i64::try_from(self.total).unwrap_or(i64::MAX);
-        self.gauge.inc_by(total - self.shown);
-        self.shown = total;
     }
 
     /// Moves the buffer of `month` into `open`.
@@ -499,26 +467,24 @@ impl Cold {
         let Some(buffer) = self.buffers.remove(&month) else {
             return;
         };
-        self.total -= buffer.counted;
         self.loose -= buffer.loose;
         for (relay, share) in buffer.relays {
             less(&mut self.relays, relay, share.bytes);
         }
         open.absorb(buffer.rows);
+        let bytes = buffer.room.bytes();
+        open.keep(buffer.room, bytes);
     }
 
     /// Publishes the cold bytes; the `pinned` times wait for their acknowledgement (`acknowledged`).
     fn publish_all(&mut self) {
         self.published.send_if_modified(|c| {
-            let changed = c.total != self.total || c.hold != self.hold || c.relays != self.relays;
+            let changed = c.relays != self.relays;
             if changed {
-                c.total = self.total;
-                c.hold = self.hold;
                 c.relays.clone_from(&self.relays);
             }
             changed
         });
-        self.show();
     }
 
     /// The receive time of the oldest cold row of `relay`.

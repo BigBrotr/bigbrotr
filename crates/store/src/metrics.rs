@@ -59,7 +59,6 @@ pub struct StoreMetrics {
     pub unsynced_bytes: Gauge,
     pub parts_max: Family<TableLabel, Gauge>,
     pub inserts_rejected_total: Counter,
-    pub cold_bytes: Gauge,
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
     pub disk_free_min_bytes: Gauge,
     pub dedupe_entries: Gauge,
@@ -79,7 +78,6 @@ impl Default for StoreMetrics {
             unsynced_bytes: Gauge::default(),
             parts_max: Family::default(),
             inserts_rejected_total: Counter::default(),
-            cold_bytes: Gauge::default(),
             disk_free_ratio: Gauge::default(),
             disk_free_min_bytes: Gauge::default(),
             dedupe_entries: Gauge::default(),
@@ -130,11 +128,6 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "Inserts that ClickHouse refused for too many parts (RejectedInserts) or for free disk (NOT_ENOUGH_SPACE) \
          since the start of the governor",
         m.inserts_rejected_total.clone(),
-    );
-    r.register(
-        "cold_bytes",
-        "The bytes of the rows that wait in the cold buffers of the writer",
-        m.cold_bytes.clone(),
     );
     r.register(
         "disk_free_ratio",

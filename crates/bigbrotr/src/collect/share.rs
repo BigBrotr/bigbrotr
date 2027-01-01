@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_store::chain::Quota;
 use bigbrotr_store::dedupe::Recent;
 use tokio::sync::watch;
 
@@ -24,9 +23,6 @@ pub(super) struct Share {
     pub(super) lists: ListRoom,
     pub(super) map: SharedMap,
     pub(super) account: Account,
-    /// Of each lane.
-    pub(super) cold_quota: Quota,
-    pub(super) cold_per_relay: Quota,
     now: watch::Sender<Collect>,
 }
 
@@ -40,8 +36,6 @@ impl Share {
             lists,
             map: Arc::new(RwLock::new(Recent::new(sizes.map_bytes))),
             account: Account::new(sizes.lists),
-            cold_quota: Quota::new(sizes.cold_total / 2),
-            cold_per_relay: Quota::new(sizes.cold_per_relay),
             now: watch::Sender::new(sizes),
         };
         // The pools can have the sizes of the run before a pause.
@@ -85,6 +79,11 @@ impl Share {
             .saturating_add(self.account.above())
     }
 
+    /// The cold bytes in a lane at which one relay stops the work of that lane.
+    pub(super) fn cold_per_relay(&self) -> u64 {
+        self.now.borrow().cold_per_relay
+    }
+
     /// The sizes of now, as the row of the governor says them (docs/spec/flow.md#status).
     pub(super) fn sizes(&self) -> Sizes {
         let now = self.now.borrow();
@@ -100,12 +99,12 @@ impl Share {
     }
 
     fn resize(&self, sizes: &Collect) {
-        self.pool.resize(sizes.live_bytes, sizes.history_cap);
+        // Live and history have half of the old months each.
+        let old = sizes.cold_total / 2;
+        self.pool.resize(sizes.live_bytes, sizes.history_cap, old);
         self.lists.resize(sizes.rest);
         write_map(&self.map).resize(sizes.map_bytes);
         self.account.resize(sizes.lists);
-        self.cold_quota.set(sizes.cold_total / 2);
-        self.cold_per_relay.set(sizes.cold_per_relay);
     }
 }
 

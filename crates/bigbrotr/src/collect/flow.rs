@@ -1,11 +1,11 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
-//! docs/spec/flow.md#cold-quota): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
+//! ): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
 //! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
 //! written at the tick of the governor, and the schema lock and the lock `prune_pause` are read at that tick, the schema
 //! lock also once it was taken again after the end of its connection (`Schema`). Three rules meet here:
 //!
-//! - history gets no permit while the governor says that it waits, and while the cold total holds;
-//! - a relay at its part of the cold total (`ChainOut::cold_per_relay`) is not read until its cold rows go out;
+//! - history gets no permit while the governor says that it waits;
+//! - a relay at its part of the rows of old months (`Share::cold_per_relay`) is not read until its cold rows go out;
 //! - the live state `closed` of the governor closes every live subscription; each opens again, with its gap asked as
 //!   `req`, when the state allows it.
 //!
@@ -30,7 +30,6 @@ use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
-use bigbrotr_store::chain::Quota;
 use bigbrotr_store::governor::{self, Clock, Governor, History, Live, State};
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
@@ -62,8 +61,8 @@ const WEEK: Span = Span {
     buckets: 28,
 };
 
-/// The three pools of collect; history waits until the governor has looked once. The gauges of `metrics` show them on `/metrics`: one call per
-/// process, as a second pool on the same handle would write into the same series.
+/// The pools of collect; history waits until the governor has looked once. The gauges of `metrics` show them on `/metrics`:
+/// one call per process, as a second pool on the same handle would write into the same series.
 pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
     Pool::with_metrics(
         d.collect.live_bytes,
@@ -447,42 +446,32 @@ pub(super) struct Steer {
     /// Wakes the history runner (`Steer::history`).
     pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
-    /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
-    cold_per_relay: Quota,
     live: Live,
 }
 
 impl Steer {
-    pub(super) fn new(
-        pool: Pool,
-        wake: watch::Sender<()>,
-        actors: Actors,
-        cold_per_relay: Quota,
-    ) -> Steer {
+    pub(super) fn new(pool: Pool, wake: watch::Sender<()>, actors: Actors) -> Steer {
         Steer {
             pool,
             said: State::START,
             wake,
             actors,
-            cold_per_relay,
             live: Live::Reading,
         }
     }
 
-    /// History goes when the governor says so and its cold total does not hold (`cold`). The runner is woken then: it may
-    /// start what it could not before.
-    pub(super) fn history(&self, cold: bool) {
+    /// History goes when the governor says so. The runner is woken then: it may start what it could not before.
+    pub(super) fn history(&self) {
         let went = self.pool.history_goes();
-        let goes = self.said.history == History::Goes && !cold;
+        let goes = self.said.history == History::Goes;
         self.pool.let_history(goes);
         if goes && !went {
             self.wake.send_replace(());
         }
     }
 
-    /// Each relay at `cold_per_relay` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
-    pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes) {
-        let most = self.cold_per_relay.get();
+    /// Each relay with `most` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
+    pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes, most: u64) {
         for (relay, actor) in read_actors(&self.actors).iter() {
             let over = cold.relays.get(relay).is_some_and(|&b| b >= most);
             if over != actor.held.of(lane).swap(over, Ordering::Relaxed) {
@@ -516,21 +505,18 @@ impl Steer {
     }
 }
 
-/// What the writers of the two lanes give: their cold bytes with the part of them that one relay may hold, and the times
-/// at which each chain took the epoch in flight (`Writer::chain_running`).
+/// What the writers of the two lanes give: their cold bytes, and the times at
+/// which each chain took the epoch in flight (`Writer::chain_running`).
 pub(super) struct ChainOut {
     pub(super) cold: Lanes<watch::Receiver<ColdBytes>>,
     pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
-    /// The most cold bytes that one relay may hold in a lane before the work of that lane stops for it.
-    pub(super) cold_per_relay: Quota,
 }
 
 impl ChainOut {
-    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: Quota) -> ChainOut {
+    pub(super) fn of(writers: &Lanes<Writer>) -> ChainOut {
         ChainOut {
             cold: Lanes::each(|lane| writers.of(lane).cold()),
             running: Lanes::each(|lane| writers.of(lane).chain_running()),
-            cold_per_relay,
         }
     }
 }
@@ -891,7 +877,7 @@ impl Flow {
     /// The hold is proven once more at that end: a signal stops the role between two ticks, or while the lock is taken
     /// again. The end of the connection of the lock acts at once, also beside a tick that waits for PostgreSQL: the lock
     /// is taken again on a new connection (`Schema::again`), and the loop goes on meanwhile. The cold bytes act at once
-    /// too: the quota protects memory (docs/spec/flow.md#cold-quota). The store opens its PostgreSQL connection again
+    /// too: the part of a relay protects memory. The store opens its PostgreSQL connection again
     /// after it ended, so a tick whose row was not written is followed by one that writes it.
     pub(super) async fn run(
         mut self,
@@ -924,13 +910,8 @@ impl Flow {
     }
 
     fn on_cold(&self, lane: Lane, cold: &ColdBytes) {
-        self.steer.cold(lane, cold);
-        self.steer.history(self.cold_holds());
-    }
-
-    /// The cold total of history is at its quota (docs/spec/flow.md#cold-quota).
-    fn cold_holds(&self) -> bool {
-        self.cold.bulk.borrow().hold
+        let most = self.summary.share.cold_per_relay();
+        self.steer.cold(lane, cold, most);
     }
 
     /// The hold of the memory of history (docs/spec/flow.md#history-memory). The governor reads no memory: this line names
@@ -974,7 +955,7 @@ impl Flow {
         // Also of a tick whose row was not written: the disk waits for no row.
         self.steer.said = self.governor.state();
         self.steer.live(self.steer.said.live());
-        self.steer.history(self.cold_holds());
+        self.steer.history();
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
@@ -990,8 +971,10 @@ impl Flow {
             history: self.summary.table.history_sockets(),
             live_bytes: self.summary.share.pool.in_use(PoolKind::Live),
             history_bytes: self.summary.share.pool.in_use(PoolKind::History),
-            cold_bytes: self.cold.both().iter().map(|c| c.borrow().total).sum(),
-            cold_holds: self.cold_holds(),
+            cold_bytes: [PoolKind::OldLive, PoolKind::OldHistory]
+                .map(|kind| self.summary.share.pool.in_use(kind))
+                .iter()
+                .sum(),
             pinned_ms: self.cold.live.borrow().pinned.values().min().copied(),
             chain_ms: self
                 .running

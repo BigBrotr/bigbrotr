@@ -1,8 +1,9 @@
 //! Byte permits: every byte between a socket and a confirmed epoch holds a permit from a pool, and a dropped permit gives
-//! its bytes back. So a slow writer slows what is read, with no other rule. Three pools: live, of which history never takes,
-//! history, and the shared message pool for live frames above the socket reserve. While history waits its pool gives
-//! nothing, and what it gave stays out. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`. A
-//! pool built with the handle of `metrics::register` keeps `bb_permits_bytes{pool}` equal to its bytes in use.
+//! its bytes back. So a slow writer slows what is read, with no other rule. Live and history have a pool each, and another
+//! one each for the rows of old months, which wait for minutes: no one takes from the pool of the other. The message pool is
+//! for live frames above the socket reserve. While history waits its pool gives nothing, and what it gave stays out. No I/O
+//! and no async runtime: a waiting caller registers a `std::task::Waker`. A pool built with the handle of
+//! `metrics::register` keeps `bb_permits_bytes{pool}` equal to its bytes in use.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -14,10 +15,14 @@ use crate::metrics::{BytesGauge, PermitMetrics, PoolLabel};
 pub enum PoolKind {
     Live,
     History,
+    /// The rows of old months that live brought.
+    OldLive,
+    /// Those that history brought.
+    OldHistory,
     Message,
 }
 
-/// The three pools of one process. Clones share the same pools.
+/// The pools of one process. Clones share them.
 #[derive(Clone, Debug)]
 pub struct Pool {
     state: Arc<Mutex<State>>,
@@ -27,6 +32,8 @@ pub struct Pool {
 struct State {
     live: Room,
     history: Room,
+    old_live: Room,
+    old_history: Room,
     message: Room,
     /// Whether the history pool gives permits. Not before the governor has looked once.
     history_goes: bool,
@@ -79,6 +86,8 @@ impl State {
         match kind {
             PoolKind::Live => &mut self.live,
             PoolKind::History => &mut self.history,
+            PoolKind::OldLive => &mut self.old_live,
+            PoolKind::OldHistory => &mut self.old_history,
             PoolKind::Message => &mut self.message,
         }
     }
@@ -116,7 +125,8 @@ fn wake(waiters: Vec<Waker>) {
 }
 
 impl Pool {
-    /// The three pools, in bytes, with gauges that no registry serves. History waits (`let_history`).
+    /// The pools, in bytes, with gauges that no registry serves. Those of old months have no room before `resize`, and history
+    /// waits (`let_history`).
     pub fn new(live: u64, history: u64, message: u64) -> Self {
         Self::with_metrics(live, history, message, &PermitMetrics::default())
     }
@@ -126,6 +136,8 @@ impl Pool {
         let state = State {
             live: Room::new(PoolKind::Live, live, metrics),
             history: Room::new(PoolKind::History, history, metrics),
+            old_live: Room::new(PoolKind::OldLive, 0, metrics),
+            old_history: Room::new(PoolKind::OldHistory, 0, metrics),
             message: Room::new(PoolKind::Message, message, metrics),
             history_goes: false,
         };
@@ -134,18 +146,24 @@ impl Pool {
         }
     }
 
-    /// From now on the live pool has `live` bytes and the history pool `history`. A permit that is out stays: under a smaller
-    /// size a pool gives nothing until its bytes in use fit. Each waiter of the two polls again, as its bytes may fit now,
-    /// or never.
-    pub fn resize(&self, live: u64, history: u64) {
+    /// From now on the live pool has `live` bytes, the history pool `history`, and each of the two of old months `old`. A
+    /// permit that is out stays: under a smaller size a pool gives nothing until its bytes in use fit. Each waiter polls again,
+    /// as its bytes may fit now, or never.
+    pub fn resize(&self, live: u64, history: u64, old: u64) {
         let mut state = self.lock();
-        if (state.live.size, state.history.size) == (live, history) {
-            return;
+        let mut waiters = Vec::new();
+        for (kind, size) in [
+            (PoolKind::Live, live),
+            (PoolKind::History, history),
+            (PoolKind::OldLive, old),
+            (PoolKind::OldHistory, old),
+        ] {
+            let room = state.room(kind);
+            if room.size != size {
+                room.resize(size);
+                waiters.append(&mut room.waiters);
+            }
         }
-        state.live.resize(live);
-        state.history.resize(history);
-        let mut waiters = std::mem::take(&mut state.live.waiters);
-        waiters.append(&mut state.history.waiters);
         drop(state);
         wake(waiters);
     }
@@ -179,6 +197,15 @@ impl Pool {
             kind,
             bytes,
         })
+    }
+
+    /// A permit of no bytes, for one who takes more as it goes (`Permit::grow`).
+    pub fn empty(&self, kind: PoolKind) -> Permit {
+        Permit {
+            pool: self.clone(),
+            kind,
+            bytes: 0,
+        }
     }
 
     /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back.
@@ -246,6 +273,15 @@ impl Permit {
         self.kind
     }
 
+    /// Takes `bytes` more; `false`: they do not fit, and the permit stays as it was.
+    pub fn grow(&mut self, bytes: u64) -> bool {
+        let fits = self.pool.lock().try_add(self.kind, bytes);
+        if fits {
+            self.bytes += bytes;
+        }
+        fits
+    }
+
     /// After admission: keep only `bytes` (the kept row) and give the rest back. A larger value changes nothing.
     pub fn shrink_to(&mut self, bytes: u64) {
         if bytes >= self.bytes {
@@ -259,8 +295,8 @@ impl Permit {
 
     /// Moves `bytes` of this permit into a new permit of the same pool; the pool counts no byte more or less, so the
     /// move never fails for want of room. A history request holds its worst case, and each message of the answer moves its
-    /// received size out of it, so an answer in flight is read to its end also when history waits. `None` leaves the permit as it was: `bytes` is more than it holds, and the
-    /// caller takes a new permit of the whole size.
+    /// received size out of it, so an answer in flight is read to its end also when history waits. `None` leaves the permit as
+    /// it was: `bytes` is more than it holds, and the caller takes a new permit of the whole size.
     pub fn split(&mut self, bytes: u64) -> Option<Permit> {
         self.bytes = self.bytes.checked_sub(bytes)?;
         Some(Permit {

@@ -120,10 +120,8 @@ pub(super) struct Reading {
     /// Bytes in use of the live pool and of the history pool.
     pub(super) live_bytes: u64,
     pub(super) history_bytes: u64,
-    /// The total of the cold buffers on its quota, and the oldest `pinned` time, Unix ms.
+    /// The bytes of the rows of old months, and the oldest `pinned` time, Unix ms.
     pub(super) cold_bytes: u64,
-    /// The cold total of history is at its quota.
-    pub(super) cold_holds: bool,
     pub(super) pinned_ms: Option<i64>,
     /// The time at which the chain took the epoch in flight, Unix ms; `None` with none in flight.
     pub(super) chain_ms: Option<i64>,
@@ -822,7 +820,6 @@ impl Tally {
                 writer: Writer {
                     oldest_ms: age(reading.pinned_ms),
                     cold_bytes: reading.cold_bytes,
-                    cold_holds: reading.cold_holds,
                 },
                 derived: Derived {
                     tables: if reading.chain_ms.is_some() {

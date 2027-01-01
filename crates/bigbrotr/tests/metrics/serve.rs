@@ -423,7 +423,6 @@ fn handles_reach_the_role() {
             history_goes,
             parts_max,
             inserts_rejected_total,
-            cold_bytes,
             disk_free_ratio,
             disk_free_min_bytes,
             epoch_commit_limit_seconds,
@@ -445,7 +444,6 @@ fn handles_reach_the_role() {
         history_goes.set(1);
         parts_max.get_or_create(&events).set(23);
         inserts_rejected_total.inc_by(25);
-        cold_bytes.set(28);
         disk_free_ratio.set(0.75);
         disk_free_min_bytes.set(29);
         epoch_commit_limit_seconds
@@ -541,7 +539,6 @@ fn handles_reach_the_role() {
             ("bb_store_history_goes", 1.0),
             ("bb_store_parts_max{table=\"events\"}", 23.0),
             ("bb_store_inserts_rejected_total", 25.0),
-            ("bb_store_cold_bytes", 28.0),
             ("bb_store_disk_free_ratio", 0.75),
             ("bb_store_disk_free_min_bytes", 29.0),
             ("bb_collect_live_lag_seconds", 1.5),
@@ -595,7 +592,13 @@ fn handles_reach_the_role() {
 fn permit_gauges_served() {
     use bigbrotr_core::permit::{Pool, PoolKind};
 
-    const POOLS: [(&str, u64); 3] = [("live", 4_096), ("history", 8_192), ("message", 2_048)];
+    const POOLS: [(&str, u64); 5] = [
+        ("live", 4_096),
+        ("history", 8_192),
+        ("old_live", 1_024),
+        ("old_history", 1_024),
+        ("message", 2_048),
+    ];
     let bytes = |pool: &str| format!("bb_permits_bytes{{pool=\"{pool}\"}}");
     let capacity = |pool: &str| format!("bb_permits_capacity_bytes{{pool=\"{pool}\"}}");
     let (listener, addr) = loopback();
@@ -603,6 +606,7 @@ fn permit_gauges_served() {
         let before = scrape(addr);
         assert!(!before.contains("bb_permits_bytes{"), "{before}");
         let pool = Pool::with_metrics(4_096, 8_192, 2_048, &handles.core);
+        pool.resize(4_096, 8_192, 1_024);
         let permit = pool.try_take(PoolKind::Live, 1_000).unwrap();
         let body = scrape(addr);
         for (name, size) in POOLS {
@@ -618,7 +622,7 @@ fn permit_gauges_served() {
             .lines()
             .filter(|l| l.starts_with("bb_permits_"))
             .count();
-        assert_eq!(pools, 6, "{body}");
+        assert_eq!(pools, 2 * POOLS.len(), "{body}");
         drop(permit);
         let body = scrape(addr);
         for (name, size) in POOLS {
@@ -709,13 +713,13 @@ fn roles_do_not_mix() {
         outer_handles.net.requests.inc_by(1);
         let (_, stray) = crate::metrics::registry();
         stray.net.requests.inc_by(100);
-        stray.store.cold_bytes.set(100);
+        stray.store.disk_free_min_bytes.set(100);
         beside(inner, Role::Collect, move |inner_handles| {
             inner_handles.net.requests.inc_by(2);
             for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
                 let body = scrape(addr);
                 assert_eq!(sample(&body, "bb_net_requests_total"), Some(requests));
-                assert_eq!(sample(&body, "bb_store_cold_bytes"), Some(0.0));
+                assert_eq!(sample(&body, "bb_store_disk_free_min_bytes"), Some(0.0));
             }
             0
         })

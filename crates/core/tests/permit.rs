@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Wake, Waker};
 
+use bigbrotr_core::metrics::PermitMetrics;
 use bigbrotr_core::permit::{NoPermit, Permit, Pool, PoolKind};
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId};
@@ -22,14 +23,29 @@ use common::{MAX_EVENT_SIZE, Signer};
 use prometheus_client::registry::Registry;
 use proptest::prelude::*;
 
-const KINDS: [PoolKind; 3] = [PoolKind::Live, PoolKind::History, PoolKind::Message];
+const KINDS: [PoolKind; 5] = [
+    PoolKind::Live,
+    PoolKind::History,
+    PoolKind::OldLive,
+    PoolKind::OldHistory,
+    PoolKind::Message,
+];
 const LIVE: u64 = 1_000;
 const HISTORY_CAP: u64 = 2_000;
+const OLD: u64 = 800;
 const MESSAGE: u64 = 500;
+
+/// The pools of the sizes above.
+fn pools(metrics: &PermitMetrics) -> Pool {
+    let pool = Pool::with_metrics(LIVE, HISTORY_CAP, MESSAGE, metrics);
+    pool.resize(LIVE, HISTORY_CAP, OLD);
+    pool
+}
 
 #[derive(Clone, Debug)]
 enum Op {
     Take(usize, u64),
+    Grow(usize, u64),
     Shrink(usize, u64),
     Split(usize, u64),
     Drop(usize),
@@ -38,7 +54,8 @@ enum Op {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        (0..3usize, 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
+        (0..KINDS.len(), 0..1_200u64).prop_map(|(k, b)| Op::Take(k, b)),
+        (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Grow(i, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Shrink(i, b)),
         (any::<usize>(), 0..1_200u64).prop_map(|(i, b)| Op::Split(i, b)),
         any::<usize>().prop_map(Op::Drop),
@@ -67,6 +84,7 @@ impl Model {
             PoolKind::Live => LIVE,
             PoolKind::History if !self.goes => return false,
             PoolKind::History => HISTORY_CAP,
+            PoolKind::OldLive | PoolKind::OldHistory => OLD,
             PoolKind::Message => MESSAGE,
         };
         let all = self.used(kind).checked_add(bytes);
@@ -79,7 +97,7 @@ proptest! {
 
     #[test]
     fn bytes_conserved(ops in proptest::collection::vec(op(), 0..200)) {
-        let pool = Pool::new(LIVE, HISTORY_CAP, MESSAGE);
+        let pool = pools(&PermitMetrics::default());
         let mut permits: Vec<Permit> = Vec::new();
         let mut model = Model { held: Vec::new(), goes: false };
         for op in ops {
@@ -93,6 +111,12 @@ proptest! {
                         permits.push(permit);
                         model.held.push((kind, bytes));
                     }
+                }
+                Op::Grow(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let fits = model.fits(model.held[i].0, bytes);
+                    prop_assert_eq!(permits[i].grow(bytes), fits);
+                    model.held[i].1 += if fits { bytes } else { 0 };
                 }
                 Op::Shrink(i, bytes) if !permits.is_empty() => {
                     let i = i % permits.len();
@@ -122,7 +146,7 @@ proptest! {
                     pool.let_history(goes);
                     prop_assert_eq!(pool.history_goes(), goes);
                 }
-                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Grow(..) | Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             for kind in KINDS {
                 prop_assert_eq!(pool.in_use(kind), model.used(kind), "{:?}", kind);
@@ -237,7 +261,7 @@ fn pools_take_a_new_size() {
         assert!(pool.poll_take(kind, bytes, &mut cx).is_pending());
     }
 
-    pool.resize(50, 100);
+    pool.resize(50, 100, 0);
     assert_eq!(wakes.0.load(Ordering::SeqCst), 2);
     assert_eq!(pool.in_use(PoolKind::Live), 80);
     assert_eq!(pool.in_use(PoolKind::History), 150);
@@ -255,7 +279,7 @@ fn pools_take_a_new_size() {
     drop((live, history));
     drop(pool.try_take(PoolKind::Live, 50).unwrap());
 
-    pool.resize(300, 400);
+    pool.resize(300, 400, 0);
     drop(pool.try_take(PoolKind::History, 400).unwrap());
     drop(pool.try_take(PoolKind::Live, 300).unwrap());
 }
@@ -597,6 +621,8 @@ fn word(kind: PoolKind) -> &'static str {
     match kind {
         PoolKind::Live => "live",
         PoolKind::History => "history",
+        PoolKind::OldLive => "old_live",
+        PoolKind::OldHistory => "old_history",
         PoolKind::Message => "message",
     }
 }
@@ -621,7 +647,7 @@ fn gauge_op() -> impl Strategy<Value = Op> {
     let huge = prop_oneof![Just(u64::MAX), 1_001..u64::MAX];
     prop_oneof![
         4 => op(),
-        1 => (0..3usize, huge).prop_map(|(k, b)| Op::Take(k, b)),
+        1 => (0..KINDS.len(), huge).prop_map(|(k, b)| Op::Take(k, b)),
     ]
 }
 
@@ -631,7 +657,7 @@ proptest! {
     // Property: after each take (by `try_take` or by `poll_take`, which never registers a byte for a waiting take),
     // shrink, split, drop and change of history, the text of the registry has `bb_permits_bytes{pool}`
     // equal to the bytes of the permits the test holds of that pool, and the capacity equal to the size given to the
-    // constructor; a take larger than a pool, up to `u64::MAX`, changes no gauge; after
+    // pool; a take larger than a pool, up to `u64::MAX`, changes no gauge; after
     // the last drop each pool reads 0.
     // Source of truth: the ledger of the test (the bytes of each permit it holds) and the constructor sizes, never
     // the numbers of `Pool`; the OpenMetrics text that a scrape gets.
@@ -639,7 +665,7 @@ proptest! {
     fn gauges_follow_the_pools(ops in proptest::collection::vec(gauge_op(), 0..200)) {
         let mut registry = Registry::default();
         let metrics = bigbrotr_core::metrics::register(&mut registry);
-        let pool = Pool::with_metrics(LIVE, HISTORY_CAP, MESSAGE, &metrics);
+        let pool = pools(&metrics);
         let mut permits: Vec<Permit> = Vec::new();
         let mut model = Model { held: Vec::new(), goes: false };
         for op in ops {
@@ -660,6 +686,12 @@ proptest! {
                         permits.push(permit);
                         model.held.push((kind, bytes));
                     }
+                }
+                Op::Grow(i, bytes) if !permits.is_empty() => {
+                    let i = i % permits.len();
+                    let fits = model.fits(model.held[i].0, bytes);
+                    prop_assert_eq!(permits[i].grow(bytes), fits);
+                    model.held[i].1 += if fits { bytes } else { 0 };
                 }
                 Op::Shrink(i, bytes) if !permits.is_empty() => {
                     let i = i % permits.len();
@@ -684,11 +716,11 @@ proptest! {
                     model.goes = goes;
                     pool.let_history(goes);
                 }
-                Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
+                Op::Grow(..) | Op::Shrink(..) | Op::Split(..) | Op::Drop(_) => {}
             }
             let scraped = scrape(&registry);
-            prop_assert_eq!(scraped.len(), 6);
-            for (kind, size) in KINDS.into_iter().zip([LIVE, HISTORY_CAP, MESSAGE]) {
+            prop_assert_eq!(scraped.len(), 2 * KINDS.len());
+            for (kind, size) in KINDS.into_iter().zip([LIVE, HISTORY_CAP, OLD, OLD, MESSAGE]) {
                 prop_assert_eq!(bytes_of(&scraped, kind), Some(i128::from(model.used(kind))), "{:?}", kind);
                 prop_assert_eq!(capacity_of(&scraped, kind), Some(i128::from(size)), "{:?}", kind);
             }
@@ -735,7 +767,7 @@ async fn hold_then_wait(pool: &Pool, bytes: u64, size: u64) -> (Option<Permit>, 
 // Property: 8 threads take, shrink, split and drop permits of one pool at once, and cancel tasks that wait for
 // a permit or hold one (a future polled once and dropped); a scraper thread reads the registry the whole time. No
 // scrape reads a value above the size or below 0; at each quiescent point (every thread at a barrier) the gauge
-// equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the three pools
+// equals the bytes the threads hold by their own ledgers, and `Pool::in_use`; at the end each gauge of the pools
 // equals `Pool::in_use`, which is 0. A cancel path that gave bytes back without the gauge fails the quiescent check.
 // A panic in the pool (a step of a worker, or a check of the main thread) fails the test and does not hang it.
 // Source of truth: the ledger of each thread (the bytes of the permits in its hands), the pool size set here; the

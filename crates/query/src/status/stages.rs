@@ -269,10 +269,8 @@ pub struct Dedupe {
 pub struct Writer {
     /// The age of the oldest row that waits, in milliseconds.
     pub oldest_ms: u64,
-    /// The total of the cold buffers, bytes.
+    /// The rows of old months, which wait for minutes, bytes.
     pub cold_bytes: u64,
-    /// Those of history are at their quota: it gets no new permit.
-    pub cold_holds: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -389,8 +387,8 @@ impl Collect {
 pub const DEDUPE_WAITING: u64 = 50_000;
 pub use bigbrotr_store::governor::{LIVE_LAG_S, PARTS_CALM, PARTS_MOST};
 
-/// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
-/// an answer: it is past the writer), or one of the two answers that are no stage.
+/// The answer of the rule: a name of the `STAGE` column of `status collect` (`writer` and `derived` are in the column but
+/// never an answer), or one of the two answers that are no stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Sockets,
@@ -398,7 +396,6 @@ pub enum Stage {
     Permits,
     Admission,
     Dedupe,
-    Writer,
     Chain,
     Engine,
     /// History at `bandwidth` with no history work left.
@@ -415,7 +412,6 @@ impl Stage {
             Stage::Permits => "permits",
             Stage::Admission => "admission",
             Stage::Dedupe => "dedupe",
-            Stage::Writer => "writer",
             Stage::Chain => "chain",
             Stage::Engine => "engine",
             Stage::Bandwidth => "bandwidth",
@@ -550,8 +546,6 @@ pub struct Inputs {
     pub live_chain_s: Option<f64>,
     /// A new event waits longer than the target (`lag.live_p95_s` above `LIVE_LAG_S`).
     pub live_late: bool,
-    /// The cold quota holds history (docs/spec/flow.md#cold-quota).
-    pub cold_holds: bool,
     pub waiting: u64,
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
@@ -638,7 +632,6 @@ impl Inputs {
                 Stage::Chain,
                 self.live_chain_hot() || late && self.chain_makes_live_late(),
             ),
-            (Stage::Writer, !late && self.cold_holds),
             (Stage::Dedupe, !late && self.known_read_full()),
             (Stage::Admission, self.verify_full()),
             (
@@ -675,7 +668,7 @@ impl Inputs {
         if !self.work_left {
             return None;
         }
-        let database = self.live_chain_hot() || self.cold_holds || self.known_read_full();
+        let database = self.live_chain_hot() || self.known_read_full();
         let of_all = [
             (Limit::Bandwidth, self.bandwidth_full()),
             (Limit::Database, database),
@@ -706,7 +699,6 @@ mod tests {
             memory_hold: false,
             live_chain_s: Some(0.31),
             live_late: false,
-            cold_holds: false,
             waiting: 1_204,
             verify_busy: Some(0.2),
             live_bytes: 4 * MB,
@@ -799,15 +791,6 @@ mod tests {
                 },
                 Stage::Sockets,
                 true,
-            ),
-            (
-                "cold total at its quota",
-                Inputs {
-                    cold_holds: true,
-                    ..calm()
-                },
-                Stage::Writer,
-                false,
             ),
             (
                 "45,000 ids that wait for the known read",
@@ -986,7 +969,6 @@ mod tests {
                 "all that holds history alone",
                 Inputs {
                     history_bytes_60s: 60 * 60 * MB,
-                    cold_holds: true,
                     waiting: DEDUPE_WAITING,
                     history: Some(governor::History::Traffic),
                     memory_hold: true,
@@ -1173,7 +1155,7 @@ mod tests {
         ];
         (
             (big(), prop_oneof![Just(None), big().prop_map(Some)]),
-            (history, any::<[bool; 3]>()),
+            (history, any::<[bool; 2]>()),
             (measured(10.0), measured(2.0)),
             0..100_000u64,
             (big(), big(), big(), big()),
@@ -1188,7 +1170,6 @@ mod tests {
                     memory_hold: is[0],
                     live_chain_s: chain,
                     live_late: is[1],
-                    cold_holds: is[2],
                     waiting,
                     verify_busy: busy,
                     live_bytes: pools.0,

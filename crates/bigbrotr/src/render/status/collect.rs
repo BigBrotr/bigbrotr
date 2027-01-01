@@ -543,21 +543,13 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 none(),
                 vec![duration(st.writer.oldest_ms)],
                 none(),
-                std::iter::once(format!(
-                    "cold {}{}",
-                    bytes(st.writer.cold_bytes),
-                    if st.writer.cold_holds {
-                        ", history waits"
-                    } else {
-                        ""
-                    }
-                ))
-                .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
-                .chain(
-                    doc.sizes
-                        .map(|s| format!("a relay at most {}", bytes(s.cold_per_relay_bytes))),
-                )
-                .collect(),
+                std::iter::once(format!("cold {}", bytes(st.writer.cold_bytes)))
+                    .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
+                    .chain(
+                        doc.sizes
+                            .map(|s| format!("a relay at most {}", bytes(s.cold_per_relay_bytes))),
+                    )
+                    .collect(),
             ],
         ),
     ]

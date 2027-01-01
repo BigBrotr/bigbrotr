@@ -47,7 +47,7 @@ pub(crate) fn collect(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
-            "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
+            "writer": { "oldest_ms": 900, "cold_bytes": 0u64 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
     })

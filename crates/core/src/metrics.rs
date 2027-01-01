@@ -18,6 +18,8 @@ impl EncodeLabelValue for PoolKind {
         let word = match self {
             PoolKind::Live => "live",
             PoolKind::History => "history",
+            PoolKind::OldLive => "old_live",
+            PoolKind::OldHistory => "old_history",
             PoolKind::Message => "message",
         };
         std::fmt::Write::write_str(encoder, word)

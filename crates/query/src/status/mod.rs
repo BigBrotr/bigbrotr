@@ -1324,7 +1324,6 @@ fn inputs(
         memory_hold: c.history.memory_hold,
         live_chain_s: lag.chain_s,
         live_late: stages::above(lag.live_p95_s, LIVE_LAG_S),
-        cold_holds: c.stages.writer.cold_holds,
         waiting: u64::from(c.stages.dedupe.waiting),
         verify_busy: c.stages.admission.verify_busy_share,
         live_bytes: c.stages.permits.live_bytes,

@@ -2,7 +2,6 @@
 //! says for each look is a table beside it (`src/governor/tests.rs`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
@@ -10,7 +9,7 @@ use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{self as gov, Governor, Limits, State};
 use bigbrotr_store::metrics::{self, StoreMetrics};
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, History, Live};
-use bigbrotr_store::pg::rows::{refetch, role_status};
+use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::{MonthCount, Received};
 use bigbrotr_store::writer::Lane;

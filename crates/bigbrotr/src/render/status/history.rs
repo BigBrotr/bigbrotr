@@ -349,16 +349,6 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             format!("history stops below {}", disk_size(doc.history_guard_bytes)),
         ),
         (
-            Input::Cold,
-            "old months",
-            doc.cold_bytes
-                .map(|b| format!("{} not yet written", bytes(b))),
-            doc.cold_quota_bytes.map_or_else(
-                || "history waits when its half is full".to_owned(),
-                |quota| format!("history waits when its half of {} is full", bytes(quota)),
-            ),
-        ),
-        (
             Input::Memory,
             "memory",
             doc.memory_bytes.map(bytes),
@@ -441,13 +431,6 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Way)> {
             Raise(MEMORY),
         ));
     }
-    if held(Input::Cold) {
-        why.push((
-            "the events of old months fill their part of the memory until they are written"
-                .to_owned(),
-            Raise(MEMORY),
-        ));
-    }
     if held(Input::Memory) {
         let below = doc.memory_limit_bytes.map_or_else(
             || "3/4 of its limit".to_owned(),
@@ -499,10 +482,7 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
                 Raise(_) => {}
             }
         }
-        if [Input::Cold, Input::Memory]
-            .iter()
-            .any(|i| doc.held_by.contains(i))
-        {
+        if doc.held_by.contains(&Input::Memory) {
             raise.push(OF_COLLECT);
         }
         let mut more = String::new();

@@ -133,7 +133,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
-            "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
+            "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
     })
@@ -391,7 +391,7 @@ async fn stale_collect() {
 }
 
 // Property: `status history` marks exactly the inputs that hold it, and gives for each cause a sentence and a
-// command; with the cold total of history at its quota it names the old months.
+// command.
 #[test]
 fn history_part_names_what_holds() {
     let d = derived();
@@ -415,22 +415,6 @@ fn history_part_names_what_holds() {
         ),
         "{out}"
     );
-
-    let mut cold = part(NOW);
-    cold["stages"]["writer"]["cold_holds"] = json!(true);
-    let v = build(&rows(governor(NOW, Some(cold))), &d.limits(), NOW).unwrap();
-    let out = text::history(&v.history_part().unwrap(), &PIPE);
-    let marked: Vec<&str> = out
-        .lines()
-        .filter(|l| l.ends_with("\twarning:"))
-        .map(|l| l.split('\t').next().unwrap())
-        .collect();
-    assert_eq!(marked, ["old months"], "{out}");
-    assert!(
-        out.starts_with("answer\tHistory waits: the events of old months fill their part"),
-        "{out}"
-    );
-    assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
 
     // The hold of docs/spec/flow.md#history-memory: 7/8 of the limit starts it, 3/4 is where it can end.
     let mut held = part(NOW);
@@ -2540,7 +2524,7 @@ fn a_late_live_has_one_reason_everywhere() {
         rows.epochs = vec![Batch {
             epoch: 1,
             w: at(NOW),
-            ins: 0,
+            insert_day: 0,
             rows: 1,
             chain_ms,
         }];

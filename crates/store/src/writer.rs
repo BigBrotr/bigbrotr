@@ -1065,7 +1065,7 @@ impl Writer {
         self
     }
 
-    /// The writer whose chain reads the hot months, the cold quota and the clock of `inputs`; without it every month is
+    /// The writer whose chain reads the hot months, the pools and the clock of `inputs`; without it every month is
     /// hot and the clock is the wall clock.
     pub fn with_inputs(mut self, inputs: Inputs) -> Writer {
         self.inputs = inputs;
@@ -1080,9 +1080,8 @@ impl Writer {
         self
     }
 
-    /// The cold bytes, per relay and in total, at each change (docs/spec/flow.md#cold-quota): collect stops reading a
-    /// relay at its quota and gives no history permit while the total holds. Also since when each relay has cold rows, at
-    /// each acknowledged change (`ColdBytes::pinned`).
+    /// The cold bytes of each relay at each change: collect stops reading a relay at its part. Also since when each relay has
+    /// cold rows, at each acknowledged change (`ColdBytes::pinned`).
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
         self.cold.subscribe()
     }
@@ -1093,10 +1092,6 @@ impl Writer {
     /// An epoch sent again after a failure keeps the time of its first take. collect tells from it how long the epoch in flight takes.
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
-    }
-
-    pub(crate) fn metrics(&self) -> &StoreMetrics {
-        &self.metrics
     }
 
     /// The writer with `times` as the times of its last epoch transactions: a test starts at a limit that only slow

@@ -147,10 +147,6 @@ pub(crate) struct HistoryDoc {
     pub(crate) connections: Option<u32>,
     /// The most of them for the relays that collect has found; null as `connections`.
     pub(crate) connections_max: Option<u32>,
-    /// The rows that wait in RAM for a cold month; null before the first tick of collect.
-    pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes, half of them for live and half for history; null as `cold_bytes`.
-    pub(crate) cold_quota_bytes: Option<u64>,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
 }
@@ -165,9 +161,6 @@ pub(crate) enum Input {
     /// ClickHouse, which did not answer the last look.
     Engine,
     Disk,
-    // docs/spec/flow.md#cold-quota.
-    /// The cold quota of history.
-    Cold,
     // docs/spec/flow.md#history-memory, "The hold".
     /// The memory of history.
     Memory,
@@ -368,7 +361,6 @@ impl Parts for View {
             (Input::Parts, waits(History::Parts)),
             (Input::Engine, waits(History::Engine)),
             (Input::Disk, waits(History::Disk)),
-            (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (Input::Transfer, waits(History::Traffic)),
         ];
@@ -399,8 +391,6 @@ impl Parts for View {
             history_guard_bytes: g.guards().history,
             connections: c.map(|c| c.stages.sockets.history),
             connections_max: c.map(|c| c.sizes.history_connections),
-            cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
-            cold_quota_bytes: c.map(|c| c.sizes.cold_quota_bytes),
             transfer,
         })
     }
