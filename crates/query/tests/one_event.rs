@@ -40,7 +40,7 @@ fn input(n: u8) -> Input {
 /// Of the event `of`: on the URL `url`, the change `number`, so many seconds after `AT`.
 fn change(of: (u8, u64), url: u32, number: u16, method: &str, after: i64) -> String {
     format!(
-        "({}, unhex('{}'), {url}, {number}, '{method}', 0, fromUnixTimestamp64Milli({}), {INS}, 1)",
+        "({}, unhex('{}'), {url}, {number}, '{method}', 0, ({INS}, fromUnixTimestamp64Milli({}), ''), 1)",
         of.1,
         id(of.0),
         AT_MS + after * 1_000
@@ -163,8 +163,8 @@ async fn record() -> TempDb {
          (6, 'wss://also-one.example', 'clearnet', 1, now64(3), 'seed'), (7, 'import:7', 'import', 0, now64(3), 'import')".to_owned(),
         "INSERT INTO relay_of_url (relay_url_id, relay_id, version) VALUES (6, 1, 1)".to_owned(),
         format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
-        format!("INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, noticed_at, insert_day, kind) VALUES {}", changes.join(", ")),
-        format!("INSERT INTO readings (relay_url_id, started_at, looks_at, with_login, kinds, created_from, created_to, read_back_to, \
+        format!("INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, first, kind) VALUES {}", changes.join(", ")),
+        format!("INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, \
                  incomplete_created_at, ended_at, outcome, reason, ids_not_given, insert_day) VALUES {}", readings.join(", ")),
     ] {
         run(&db, &sql).await;

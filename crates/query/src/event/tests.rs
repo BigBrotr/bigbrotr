@@ -95,7 +95,7 @@ fn the_state_of_a_copy_is_its_last_change_or_the_last_reading_of_its_time() {
             at_ms: *at_ms,
             number: *number,
             method: *method,
-            with_login: false,
+            with_auth: false,
         };
         let changes: Vec<Change> = changes.iter().map(change).collect();
         let copy = Copy::of(&changes, asked_ms);
@@ -112,14 +112,10 @@ fn the_state_of_a_copy_is_its_last_change_or_the_last_reading_of_its_time() {
         at_ms: 10,
         number: 0,
         method: Live,
-        with_login: true,
+        with_auth: true,
     };
     let seen = Copy::of(&[change], 50).last_seen_ms;
-    assert_eq!(
-        seen,
-        Some(10),
-        "a reading without the login says nothing of it"
-    );
+    assert_eq!(seen, Some(10), "a reading without auth says nothing of it");
 }
 
 #[test]

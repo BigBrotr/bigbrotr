@@ -279,17 +279,17 @@ impl<'q> Reader<'q> {
         let sql = format!(
             "SELECT lower(hex(id)), toUInt32(dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', \
                                                              toUInt64(relay_url_id), relay_url_id)), \
-                    toUnixTimestamp64Milli(CAST(min(noticed_at) AS DateTime64(3))) AS at_ms, change_number, \
-                    toString(method), with_login \
+                    toUnixTimestamp64Milli(min(first).noticed_at) AS at_ms, change_number, \
+                    toString(method), with_auth \
              FROM bigbrotr.copy_changes WHERE {} AND (created_at, id) IN ({}) \
-             GROUP BY id, relay_url_id, change_number, method, with_login, import_id HAVING at_ms <= {at_ms}",
+             GROUP BY id, relay_url_id, change_number, method, with_auth, import_id HAVING at_ms <= {at_ms}",
             at_times(&times),
             keys.collect::<Vec<String>>().join(", ")
         );
         let rows: Vec<(String, u32, i64, u16, String, bool)> =
             self.rows("copies", &sql, &[]).await?;
         let mut copies = Copies::new();
-        for (id, relay, at_ms, number, method, with_login) in rows {
+        for (id, relay, at_ms, number, method, with_auth) in rows {
             let method = match method.as_str() {
                 "live" => Method::Live,
                 "neg" => Method::Ids,
@@ -301,7 +301,7 @@ impl<'q> Reader<'q> {
                 at_ms,
                 number,
                 method,
-                with_login,
+                with_auth,
             });
         }
         Ok(copies)

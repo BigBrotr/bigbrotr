@@ -10,8 +10,8 @@ pub(super) struct Change {
     /// 0: found, 1: not found, 2: found again, and so on.
     pub(super) number: u16,
     pub(super) method: Method,
-    /// The relay showed it after a login.
-    pub(super) with_login: bool,
+    /// The relay showed it after auth (NIP-42).
+    pub(super) with_auth: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,8 +34,8 @@ impl Copy {
         let found = |change: &&Change| change.number.is_multiple_of(2);
         let first_seen_ms = changes.iter().find(found).map(|change| change.at_ms);
         let last_found = changes.iter().rfind(found);
-        // a reading without the login does not say that the copy is still there
-        let is_open = last_found.is_some_and(|change| !change.with_login);
+        // a reading without auth does not say that the copy is still there
+        let is_open = last_found.is_some_and(|change| !change.with_auth);
         let last_found = last_found.map(|change| change.at_ms);
         let now: Vec<&Change> = changes.iter().rev().take_while(found).collect();
         let state = match (changes.is_empty(), now.is_empty()) {
