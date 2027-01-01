@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::declared;
 use bigbrotr_core::filter::Filter;
-use bigbrotr_pages::events::Row;
+use bigbrotr_pages::events::Latest;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::things::Names;
 
@@ -38,7 +38,7 @@ impl Query {
         n: usize,
         names: &mut Names,
         db: Reader<'_>,
-    ) -> Option<List<Row>> {
+    ) -> Option<Latest> {
         let page = Page {
             after: None,
             limit: n,
@@ -59,12 +59,19 @@ impl Query {
         let keys: BTreeSet<PubKey> = events.iter().map(|event| event.pubkey).collect();
         let keys: Vec<PubKey> = keys.into_iter().collect();
         names.extend(db.part(|db| db.names(&keys)).await.unwrap_or_default());
-        Some(List {
-            total,
-            approximate,
-            first: 1,
-            rows: self.event_rows(db, events, false).await,
-            next: None,
+        let not_kept = match events.is_empty() {
+            true => db.part(|_| self.not_kept(f)).await?.before,
+            false => None,
+        };
+        Some(Latest {
+            list: List {
+                total,
+                approximate,
+                first: 1,
+                rows: self.event_rows(db, events, false).await,
+                next: None,
+            },
+            not_kept_before: not_kept,
         })
     }
 }

@@ -157,7 +157,7 @@ SELECT relay, state, method, noticed_at FROM bb.copy_changes_of(id = '9d2dc522bf
 
 Lookup view. Parameters: relay String, with_auth Bool.
 
-The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on; of the kinds 0, 3, 5, 62 and 10002 no month is removed.
+The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). What the record lost since, by [keep], by an operator or with a disk, counts again from the next reading on.
 
 Answers: Which stretches of created_at did the readings of this relay get through?
 
@@ -171,7 +171,7 @@ SELECT created_from, created_to, kinds, readings FROM bb.coverage(relay = 'wss:/
 |---|---|---|
 | created_from | UInt64 | Start of a stretch of created_at that was read, included, Unix seconds. |
 | created_to | UInt64 | Its end, excluded. |
-| kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own. |
+| kinds | Array(Tuple(first UInt16, last UInt16)) | The kinds that were read, as runs (first, last), both included. Where other kinds were read there is another stretch. |
 | readings | UInt64 | The readings that make up the stretch. |
 
 ## bb.current_follows

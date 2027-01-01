@@ -316,9 +316,9 @@ impl Reader<'_> {
         let list = among(list.iter().map(|url| text(url)));
         let sql = format!(
             "WITH x -> dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(x), x) AS relay_of, \
-               (SELECT max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) \
-                FROM bigbrotr.prune_log FINAL WHERE what IN ('months', 'keep') \
-                  AND has(JSONExtract(arg, 'Array(UInt32)'), {partition})) AS removed \
+               (SELECT groupArray((ended_from, ended_to)) FROM bigbrotr.lost \
+                WHERE created_from <= {at} AND {at} < created_to \
+                  AND arrayExists(run -> {kind} BETWEEN run.1 AND run.2, kinds)) AS losses \
              SELECT toUInt32(n.relay) AS number, argMaxIf(n.url, n.discovered_at, n.id = n.relay), any(r.asked_ms), \
                     countIf(has([{list}]::Array(String), n.url)) AS listed \
              FROM (SELECT relay_of(id) AS relay, id, url, discovered_at FROM bigbrotr.relay_urls FINAL \
@@ -328,12 +328,10 @@ impl Reader<'_> {
                  greatest(created_from, read_back_to) <= {at} AND {at} < created_to AND {at} <= toUnixTimestamp(started_at) \
                  AND arrayExists(run -> {kind} BETWEEN run.1 AND run.2, kinds) AND NOT has(incomplete_created_at, {at}) \
                  AND (ids_not_given = 0 OR {insert_day} < toUInt16(toDate(started_at, 'UTC'))) \
-                 AND toUnixTimestamp64Milli(started_at) <= {at_ms} AND started_at > removed) AS asked_ms \
+                 AND toUnixTimestamp64Milli(started_at) <= {at_ms} AND NOT arrayExists(x -> x.1 <= ended_at AND x.2 >= started_at, losses)) AS asked_ms \
                FROM bigbrotr.readings FINAL WHERE looks_at = 'past' GROUP BY relay) AS r ON r.relay = n.relay \
              GROUP BY n.relay HAVING any(r.is_read) = 1 OR listed > 0 OR has([{with_copy}]::Array(UInt32), number) \
              ORDER BY number",
-            // the kinds that stay when their month goes: no removal of a month is one of them
-            partition = partition(Kind(*kind), *at),
             with_copy = with_copy.join(", "),
         );
         let rows: Vec<(u32, String, i64, u64)> = self.rows("relays of the event", &sql).await?;

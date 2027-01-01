@@ -372,6 +372,7 @@ impl Readings {
                         ..open.began.window
                     },
                     started_ms: open.began.started_ms,
+                    ended_ms: e.ended_ms,
                     not_given: e.unserved,
                 },
             }));

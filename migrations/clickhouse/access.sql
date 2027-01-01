@@ -160,7 +160,7 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 -- stands behind such a view (docs/spec/security.md#public-mode). A view with parameters goes into a statement as its
 -- text, so only what stands behind it is here. Every other table is closed. The test schema::public::the_grants_are_what_an_answer_reads compares the list with the statements.
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
-    SELECT ON bigbrotr.read_pieces, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
+    SELECT ON bigbrotr.read_pieces, SELECT ON bigbrotr.lost, SELECT ON bigbrotr.not_read, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
     SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists,
     SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,

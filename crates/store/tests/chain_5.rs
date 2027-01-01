@@ -545,6 +545,7 @@ mod chain {
                 t_to: 1_700_000_010,
             },
             started_ms: from_ms,
+            ended_ms: until_ms,
             not_given: 0,
         };
         for (lane, at) in [(Lane::Bulk, read), (Lane::Live, heard)] {

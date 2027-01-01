@@ -115,7 +115,7 @@ fn small_overview() -> Overview {
         over_time: None,
         changes: None,
         kinds: None,
-        latest: Some(list(264_118, rows().into_iter().take(4).collect())),
+        latest: Some(list(264_118, rows().into_iter().take(4).collect()).into()),
         ..overview()
     }
 }
@@ -208,6 +208,7 @@ fn search() -> Search {
         was_secret_key: false,
         opens: None,
         form: None,
+        not_kept_before: None,
         names: names(),
         kinds: none(),
         pubkeys: Some(Counts::first(
@@ -705,6 +706,13 @@ pub(crate) fn states() -> Vec<super::Made> {
                 ..search_nothing("relay list", None, false)
             },
         ),
+        search(
+            "search-not-kept",
+            Search {
+                not_kept_before: Some(1_790_812_800),
+                ..search_nothing("a7c1", Some("event"), false)
+            },
+        ),
         search("search-empty", search_nothing("", None, false)),
         made("compare", &compare(), compare::page),
         made("compare-none", &compare_nothing(), compare::page),
@@ -723,6 +731,12 @@ pub(crate) fn states() -> Vec<super::Made> {
         problem("login", Problem::LogIn),
         problem("login-wrong", Problem::WrongToken),
         problem("not-found", Problem::NoSuchPage),
+        problem(
+            "not-found-event",
+            Problem::EventNotKept {
+                before: 1_790_812_800,
+            },
+        ),
         problem(
             "not-understood",
             Problem::NotUnderstood {

@@ -694,42 +694,58 @@ FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.events: through ids, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
--- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. A removed
--- month cuts a reading in pieces, but not for the kinds 0, 3, 5, 62 and 10002, which no month takes. What a reading
+-- Not a view of bb: what the record had and lost, [created_from, created_to) with its kinds as runs. A reading that was under
+-- way between `ended_from` and `ended_to` says nothing of it any more: read_pieces and event_copies leave it out, and history
+-- reads there again, but for the months that an operator removed (`by_hand`). A loss that another one holds whole is left
+-- out, so a floor that rises each month is one row, however long it rises.
+CREATE OR REPLACE VIEW lost AS
+WITH
+  (SELECT groupUniqArray((created_from, created_to, kinds, ended_from, ended_to, by_hand)) FROM (
+     SELECT created_from, created_to, kinds, ended_from, ended_to, false AS by_hand FROM bigbrotr.not_read FINAL
+     UNION ALL
+     -- a month: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1; never the kinds 0, 3, 5, 62 and 10002
+     SELECT multiIf(m = 0, toUInt64(0), m = 1, toUInt64(2208988800), toUInt64(toUInt16(first)) * 86400) AS created_from,
+            multiIf(m = 0, toUInt64(1577836800), m = 1, toUInt64(18446744073709551615),
+                    toUInt64(toUInt16(addMonths(first, 1))) * 86400) AS created_to,
+            CAST([(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)], 'Array(Tuple(UInt16, UInt16))') AS kinds,
+            toDateTime64(0, 3, 'UTC') AS ended_from,
+            max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended_to, true AS by_hand
+     FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first, state, updated
+           FROM bigbrotr.prune_log FINAL WHERE what IN ('months', 'keep'))
+     GROUP BY m, first)) AS every
+SELECT x.1 AS created_from, x.2 AS created_to, x.3 AS kinds, x.4 AS ended_from, x.5 AS ended_to, x.6 AS by_hand
+FROM (SELECT arrayJoin(every) AS x)
+WHERE NOT arrayExists(y -> y != x AND y.1 <= x.1 AND y.2 >= x.2 AND y.3 = x.3 AND y.4 <= x.4 AND y.5 >= x.5 AND y.6 = x.6, every);
+
+-- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. What a reading
 -- proves is one rule, here and in event_copies: the last row of a reading got furthest; it says of the kinds that it
--- asked what the relay had when it began, so nothing of the seconds after that; and nothing when an operator removed the
--- month after it began. A removal by kind,
--- author or id takes some events of a stretch and not the stretch: only event_copies reads it. One by `level` takes no
--- event. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of them than it was given.
+-- asked what the relay had when it began, so nothing of the seconds after that; and nothing of what was `lost` since, which
+-- cuts it in pieces. A removal by kind, author or id takes some events of a stretch and not the stretch: only event_copies
+-- reads it. One by `level` takes no event. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of
+-- them than it was given.
 CREATE OR REPLACE VIEW read_pieces AS
 WITH
-  -- the removed months, sorted, each with the end of its last removal: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1
-  (SELECT arraySort(groupArray((multiIf(m = 0, toUInt64(0), m = 1, toUInt64(2208988800), toUInt64(toUInt16(first)) * 86400),
-                                multiIf(m = 0, toUInt64(1577836800), m = 1, toUInt64(18446744073709551615),
-                                        toUInt64(toUInt16(addMonths(first, 1))) * 86400), ended)))
-   FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first,
-                max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
-         FROM bigbrotr.prune_log FINAL
-         WHERE what IN ('months', 'keep') GROUP BY m)) AS removed,
-  (kinds, runs) -> arrayFilter(run -> run.1 <= run.2, arrayFlatten(arrayMap(
-    asked -> arrayMap(run -> (greatest(asked.1, run.1), least(asked.2, run.2)), runs), kinds))) AS only
+  (SELECT groupArray((created_from, created_to, kinds, ended_from, ended_to)) FROM bigbrotr.lost) AS losses,
+  -- the runs without those of `gone`; a lambda named `less` would be what the engine calls for each `<`
+  (runs, gone) -> arrayFold((left, g) -> arrayFilter(r -> r.1 <= r.2, arrayFlatten(arrayMap(
+    r -> [(r.1, least(r.2, g.1 - 1)), (greatest(r.1, g.2 + 1), r.2)], left))),
+    gone, arrayMap(r -> (toInt64(r.1), toInt64(r.2)), runs)) AS kept_runs
 SELECT relay_url_id, started_at, with_auth, CAST(piece.3, 'Array(Tuple(UInt16, UInt16))') AS kinds,
        piece.1 AS created_from, piece.2 AS created_to, incomplete_created_at
 FROM (SELECT relay_url_id, started_at, with_auth, kinds AS asked, incomplete_created_at, read_back_to AS a,
              least(created_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
-             arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
+             arrayFilter(x -> x.1 < b AND x.2 > a AND x.4 <= ended_at AND x.5 >= started_at, losses) AS cuts,
+             arraySort(arrayDistinct(arrayConcat([a, b], arrayFilter(t -> a < t AND t < b, arrayConcat(cuts.1, cuts.2))))) AS ends
       FROM bigbrotr.readings FINAL
       WHERE looks_at = 'past' AND a < b)
-ARRAY JOIN if(empty(cuts), [(a, b, asked)], arrayPushBack(
-  arrayMap((a, b) -> (a, b, only(asked, [(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)])),
-           arrayPushFront(cuts.2, a), arrayPushBack(cuts.1, b)),
-  (a, b, only(asked, [(0, 0), (3, 3), (5, 5), (62, 62), (10002, 10002)])))) AS piece
-WHERE piece.1 < piece.2 AND notEmpty(piece.3);
+ARRAY JOIN arrayMap((from, to) -> (from, to, kept_runs(asked, arrayFlatten(arrayMap(x -> x.3, arrayFilter(x -> x.1 <= from AND x.2 >= to, cuts))))),
+                    arrayPopBack(ends), arrayPopFront(ends)) AS piece
+WHERE notEmpty(piece.3);
 
 CREATE OR REPLACE VIEW bb.coverage (
   created_from UInt64 COMMENT 'Start of a stretch of created_at that was read, included, Unix seconds.',
   created_to   UInt64 COMMENT 'Its end, excluded.',
-  kinds    Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were asked, as runs (first, last), both included. Readings that asked other kinds have stretches of their own.',
+  kinds    Array(Tuple(first UInt16, last UInt16)) COMMENT 'The kinds that were read, as runs (first, last), both included. Where other kinds were read there is another stretch.',
   readings UInt64 COMMENT 'The readings that make up the stretch.'
 ) AS
 WITH
@@ -744,7 +760,7 @@ WITH
 SELECT min(a) AS created_from, max(b) AS created_to, CAST(asked, 'Array(Tuple(first UInt16, last UInt16))') AS kinds, uniqExact(relay_url_id, started_at) AS readings
 FROM (SELECT *, countIf(a > reach) OVER (PARTITION BY asked ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS stretch FROM ordered)
 GROUP BY asked, stretch
-COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). A month that an operator removed counts again from the next reading on; of the kinds 0, 3, 5, 62 and 10002 no month is removed.';
+COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). What the record lost since, by [keep], by an operator or with a disk, counts again from the next reading on.';
 
 CREATE OR REPLACE VIEW bb.copy_changes_of (
   id         String           COMMENT 'Event id, lower-case hex.',
@@ -970,6 +986,9 @@ WITH
               what = 'author', startsWith(arg, concat('"', author)) AND (is_removed = 1 OR ca <= toUnixTimestamp(at)),
               0))) AS removal,
   removal.1 AS removed,
+  -- a reading that was under way in one of these says nothing of it any more
+  (SELECT groupArray((ended_from, ended_to)) FROM bigbrotr.lost
+   WHERE created_from <= ca AND ca < created_to AND arrayExists(run -> k BETWEEN run.1 AND run.2, kinds)) AS losses,
   -- every URL of the relay {relay}
   (SELECT groupArray(id) FROM bigbrotr.relay_urls
    WHERE {relay:String} != '' AND dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) IN (
@@ -1048,6 +1067,7 @@ WITH
   -- the readings that ended up to the instant and asked for its time and kind once it could be there
   looked AS (SELECT a.relay_id AS relay_id, started_at, read_back_to <= ca AS is_read, outcome = 'refused' AS is_refused,
                     has(g.held, relay_url_id) AS holds, is_read AND NOT has(incomplete_created_at, ca) AND started_at > removal.4
+                      AND NOT arrayExists(x -> x.1 <= ended_at AND x.2 >= started_at, losses)
                       -- an id that the relay listed and whose event it did not give has no row when the record did not hold it yet
                       AND (ids_not_given = 0 OR event.8 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
                       -- a copy that only auth gets, or of which the relay only lists the id: a reading without auth, or

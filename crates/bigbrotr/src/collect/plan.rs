@@ -132,6 +132,7 @@ impl ReadingPlan {
                     window,
                     started_ms,
                     not_given,
+                    ..
                 } => times.read(window, second(started_ms), not_given),
             }
         }

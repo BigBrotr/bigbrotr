@@ -36,15 +36,15 @@ pub(crate) const DAY_S: u64 = 86_400;
 const OLDEST: u64 = 1_577_836_800;
 
 /// A number that changes with all that can take from the history: another configuration, another relay map, as the reads
-/// apply it now, and a removal of months.
+/// apply it now, and what the record lost.
 const GROUND: &str = "\
     SELECT sum(of) FROM (\
       SELECT sipHash64('config', at, config_hash) AS of FROM bigbrotr.config_log \
       UNION ALL SELECT sipHash64('relay', version, relay_url_id, \
         dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id)) \
       FROM bigbrotr.relay_of_url \
-      UNION ALL SELECT sipHash64('removed', toString(what), arg, toString(state), updated) \
-      FROM bigbrotr.prune_log FINAL)";
+      UNION ALL SELECT sipHash64('lost', created_from, created_to, kinds, ended_from, ended_to) \
+      FROM bigbrotr.lost)";
 
 /// What one item is about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]

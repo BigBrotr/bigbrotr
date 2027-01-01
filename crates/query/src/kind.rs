@@ -168,7 +168,7 @@ impl Query {
             ..Filter::default()
         };
         let newest = self.newest_events(&of, 1, &mut answer.names, db).await;
-        answer.example = newest.and_then(|list| list.rows.into_iter().next());
+        answer.example = newest.and_then(|newest| newest.list.rows.into_iter().next());
         let Some(night) = night else {
             return Ok(answer);
         };

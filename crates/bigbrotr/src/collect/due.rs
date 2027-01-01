@@ -157,7 +157,7 @@ impl Times {
                 t_from: p.from,
                 t_to: p.to,
             };
-            outside(time, hole).map(move |w| Part {
+            time.without(hole).map(move |w| Part {
                 from: w.t_from,
                 to: w.t_to,
                 at: p.at,
@@ -251,17 +251,4 @@ impl Times {
 /// How long a relay rests after a reading again of `spent` seconds, so that it gets `share` percent of its time.
 pub(crate) fn rest(spent: u64, share: u64) -> u64 {
     spent * 100_u64.saturating_sub(share) / share.max(1)
-}
-
-/// What of `time` is not in `hole`: below it, and above it.
-pub(super) fn outside(time: Window, hole: Window) -> impl Iterator<Item = Window> {
-    let below = Window {
-        t_to: time.t_to.min(hole.t_from),
-        ..time
-    };
-    let above = Window {
-        t_from: time.t_from.max(hole.t_to),
-        ..time
-    };
-    [below, above].into_iter().filter(|w| !w.is_empty())
 }

@@ -307,7 +307,7 @@ async fn a_pubkey_has_what_the_record_says_of_it() {
         (rank.place, rank.of, rank.scale_of_100, rank.start_pubkeys),
         (Some(2), 3, Some(40), 1)
     );
-    let latest = p.latest.unwrap();
+    let latest = p.latest.unwrap().list;
     assert_eq!(
         (latest.total, latest.rows[0].event.created_at),
         (Some(6), AT + 3_600)
@@ -427,13 +427,13 @@ async fn words_find_names_and_texts() {
 async fn a_place_has_its_latest_events() {
     let db = record().await;
     let q = anonymous(&db).await;
-    let of_a1 = of(&q, A1).await.latest.unwrap();
+    let of_a1 = of(&q, A1).await.latest.unwrap().list;
     assert_eq!(
         (of_a1.rows[0].event.id.clone(), of_a1.total),
         (id(2), Some(6))
     );
     let ferry = q.tag_value("t", "ferry", ANSWER).await.unwrap();
-    let latest = ferry.latest.unwrap();
+    let latest = ferry.latest.unwrap().list;
     assert_eq!((latest.rows.len(), latest.total), (2, Some(2)));
     assert_eq!(latest.rows[0].found_on, Some(1));
     assert_eq!(ferry.names[A1], "Marta");

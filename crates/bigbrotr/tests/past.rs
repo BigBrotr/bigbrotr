@@ -8,14 +8,19 @@ mod common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::keep::{Events, Keep, Since};
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::{Class, Config, Handle, Hostile, Nip77, Rate, Server};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::door;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::upkeep::keep::{self, Taken};
+use bigbrotr_store::upkeep::{Turn, fit};
 
 use common::role::{Collect, RELAYS_AT, count, env, recent, urls, wait_until};
 use common::strfry::Strfry;
@@ -133,6 +138,54 @@ async fn all_that_a_relay_has_is_in_the_record() {
     }
     let events = count(&db, "SELECT count() FROM events FINAL").await;
     assert_eq!(events, u64::try_from(corpus.len()).unwrap());
+}
+
+// Property: what a narrower rule took is asked again at the next start of collect under a wider one, and is in the record as it
+// was, the events with their copies. Source of truth: the corpus of the relays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_rule_took_comes_back_with_a_wider_one() {
+    let db = TempDb::new().await;
+    let new = recent(100);
+    let old = |n: u64| note(new[0].created_at - 200 * DAY - n, &n.to_string());
+    let corpus = [(0..20).rev().map(old).collect(), new.clone()].concat();
+    let net = relays(&corpus).await;
+    let env = env(&db, &urls(&net));
+    let of = async |sql: &str| (count(&db, sql).await, there(&db).await.len());
+    let events = "SELECT uniqExact(id) FROM events";
+
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("each relay is read", &c, || async {
+        count(&db, DONE).await == 5
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
+    assert_eq!(of(events).await, (120, 600));
+
+    let (store, now) = (db.store(), SystemTime::now());
+    let narrow = Keep {
+        events: Events::Since(Since::Months(3)),
+        ..keep::read(store).await.unwrap().unwrap().keep
+    };
+    let Taken::Waits(wish, ..) = keep::take(store, &narrow, now).await.unwrap() else {
+        panic!("a rule that takes events waits for the yes");
+    };
+    assert!(keep::yes(store, &wish.code, now).await.unwrap());
+    let (rule, _) = door::rule(store).await.unwrap();
+    let min = DiskFreeMin::Bytes(1);
+    while fit::step(store, &rule, u16::MAX, min, now).await.unwrap() == Turn::More {}
+    assert_eq!(of(events).await, (100, 500));
+
+    // The file still asks for all, and the relays have their budget of new connections back.
+    let rested = "UPDATE relay_status SET conns_full = NULL; UPDATE host SET conns_full = NULL";
+    db.postgres().batch_execute(rested).await.unwrap();
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("the old events are back", &c, || async {
+        of(events).await == (120, 600)
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert!(status.success(), "{status}; log:\n{log}");
 }
 
 // Property: of a relay that we did not write the record says what the relay itself says that it keeps: what it had before we

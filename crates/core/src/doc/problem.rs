@@ -278,6 +278,10 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Sought")]
     pub what: Option<Sought>,
+    /// `not-found` of an event: those written before this second are not kept, so it can be one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub not_kept_before: Option<u64>,
     /// `invalid-filter`: one entry for each of the first 20 refused fields, and one with how many more there are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<ProblemField>,
@@ -443,6 +447,7 @@ impl ProblemDoc {
             quota: None,
             first_count: None,
             progress: None,
+            not_kept_before: None,
             state: None,
             last: None,
             over: None,

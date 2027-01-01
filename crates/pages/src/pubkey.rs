@@ -4,7 +4,7 @@ use bigbrotr_core::num;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::events::{self, Row};
+use crate::events::{self, Latest};
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
@@ -40,7 +40,7 @@ pub struct Pubkey {
     pub relay_list: Option<RelayList>,
     /// The relays that have its events; those of its relay list first.
     pub relays: Option<List<OnRelay>>,
-    pub latest: Option<List<Row>>,
+    pub latest: Option<Latest>,
     pub over_time: Option<OverTime>,
     pub hours: Option<Hours>,
     pub kinds: Option<Counts>,
@@ -262,17 +262,8 @@ pub fn page(p: &Pubkey) -> Page {
     let copies = copies.note("Its events by the relays that have them.");
     places.extend(pairs([copies].into_iter().chain(deletions(p, at))));
 
-    let latest = Section::of(
-        "latest",
-        "Latest events",
-        "latest",
-        p.latest.as_ref(),
-        |list| vec![Part::Table(events::table(at, &list.rows, false))],
-    );
-    let latest = match &p.latest {
-        Some(list) => latest.all(list.rows.len(), list.of(), of_this(Place::Events)),
-        None => latest,
-    };
+    let all = of_this(Place::Events);
+    let latest = events::latest(at, p.latest.as_ref(), false, Some(all));
     let some =
         |counts: &Option<Counts>| counts.as_ref().is_none_or(|counts| counts.total != Some(0));
     let hours = Section::of("hours", "Hours", "hours", p.hours.as_ref(), |hours| {

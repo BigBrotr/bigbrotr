@@ -5,7 +5,7 @@
 use bigbrotr_core::Window;
 use bigbrotr_core::reading::Reason;
 
-use crate::collect::due::{HOUR, LONGEST, outside};
+use crate::collect::due::{HOUR, LONGEST};
 
 /// The shortest and the longest rest of a time.
 const TIME: (u64, u64) = (HOUR, LONGEST);
@@ -103,7 +103,7 @@ impl Tries {
     fn ends(&mut self, window: Window) {
         let around = std::mem::take(&mut self.0).into_iter();
         self.0 = around
-            .flat_map(|(time, tried)| outside(time, window).map(move |time| (time, tried)))
+            .flat_map(|(time, tried)| time.without(window).map(move |time| (time, tried)))
             .collect();
     }
 

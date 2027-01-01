@@ -35,6 +35,7 @@ impl Query {
             was_secret_key: false,
             opens: None,
             form: None,
+            not_kept_before: None,
             names: Names::new(),
             pubkeys: None,
             relays: None,
@@ -113,6 +114,8 @@ impl Query {
             if form == "relay" {
                 // a part of the address can be that of another relay
                 answer.relays = self.relays_named(&answer.asked, budget).await;
+            } else {
+                answer.not_kept_before = self.not_kept(&Filter::default()).await?.before;
             }
         }
         Ok(answer)
@@ -147,7 +150,7 @@ impl Query {
         };
         match found {
             Ok(place) => Ok(Some(place.into())),
-            Err(ReadError::NotFound { .. }) => Ok(None),
+            Err(ReadError::NotFound { .. } | ReadError::NotKept { .. }) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -160,8 +163,9 @@ impl Query {
             words: Some(answer.asked.clone()),
             ..Filter::default()
         };
-        let events = self.newest_events(&of, FIRST, &mut answer.names, db).await;
-        answer.events = events;
+        let found = self.newest_events(&of, FIRST, &mut answer.names, db).await;
+        answer.not_kept_before = found.as_ref().and_then(|found| found.not_kept_before);
+        answer.events = found.map(|found| found.list);
         let kinds = kinds_with(&answer.asked);
         let row = |kind: &u16| {
             let info = KindInfo::of(*kind);

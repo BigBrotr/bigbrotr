@@ -204,6 +204,28 @@ impl Window {
         self.t_to <= self.t_from
     }
 
+    /// What both have.
+    #[must_use]
+    pub fn and(self, other: Window) -> Window {
+        Window {
+            t_from: self.t_from.max(other.t_from),
+            t_to: self.t_to.min(other.t_to),
+        }
+    }
+
+    /// What is not in `hole`: below it, and above it.
+    pub fn without(self, hole: Window) -> impl Iterator<Item = Window> {
+        let below = Window {
+            t_to: self.t_to.min(hole.t_from),
+            ..self
+        };
+        let above = Window {
+            t_from: self.t_from.max(hole.t_to),
+            ..self
+        };
+        [below, above].into_iter().filter(|w| !w.is_empty())
+    }
+
     /// The months of the record (`time::Partition`) that the window touches, the newest first; none of an empty one.
     pub fn months(self) -> impl Iterator<Item = time::Partition> {
         let mut top = (!self.is_empty()).then(|| self.t_to - 1);

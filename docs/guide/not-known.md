@@ -47,7 +47,9 @@ connection, have a delay, and it is as right as the two clocks.
 
 - A kind that `kinds` in `[keep]` says is `"not kept"` is not stored, and its number is "not known", not 0. One stored
   `"without text"` cannot be found by the search. `./bigbrotr settings --kinds 4,30023` shows how these kinds are stored.
-- `events` in `[keep]` and `./bigbrotr prune` remove events. The statistics keep the counts of what was seen.
+- What `[keep]` does not keep is not here, and each answer that it can touch says so: "Events written before 1 Oct 2026 are not
+  kept". The statistics keep the counts of what was seen. With a wider `[keep]` the relays are asked again, and give what they
+  still have; until then the time counts as not read. `./bigbrotr prune` removes events for good.
 - **Imported events** came from another program. They count as "a relay had it", and never in a time, because the clock was another
   one. Each answer names the imports that it holds.
 

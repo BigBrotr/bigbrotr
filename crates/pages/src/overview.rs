@@ -4,8 +4,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::changes::{self, Changes};
-use crate::events::{self, Row};
-use crate::list::List;
+use crate::events::{self, Latest};
 use crate::page::{AsOf, CountedTo, Fact, Line, Page, Part, Section, Where, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
@@ -46,7 +45,7 @@ pub struct Overview {
     pub over_time: Option<OverTime>,
     pub changes: Option<Changes>,
     pub kinds: Option<Counts>,
-    pub latest: Option<List<Row>>,
+    pub latest: Option<Latest>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -122,14 +121,8 @@ pub fn page(o: &Overview) -> Page {
             changes::in_short(changes, at).ways(text("All changes").to(all()).into()),
         ]);
     }
-    let latest = o.latest.as_ref().map(|list| {
-        let table = |list: &List<Row>| vec![Part::Table(events::table(at, &list.rows, true))];
-        Section::of("latest", "Latest events", "latest", Some(list), table).all(
-            list.rows.len(),
-            list.of(),
-            Place::Events,
-        )
-    });
+    let latest = (o.latest.as_ref())
+        .map(|latest| events::latest(at, Some(latest), true, Some(Place::Events.into())));
     rows.extend(pairs([at.first_of(
         "kinds",
         "Kinds",

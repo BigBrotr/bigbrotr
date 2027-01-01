@@ -799,14 +799,17 @@ async fn coverage_joins_what_was_read() {
         ))
         .await;
     }
-    let apart = "[(0,0),(3,3),(5,5),(62,62),(10002,10002)]";
-    let others = "[(1,2),(4,4),(6,61),(63,10001),(10003,65535)]";
+    // No month takes these kinds; where the others went, the stretch ends.
+    let kept =
+        |from: u64, to: u64| format!("{from} {to} [(0,0),(3,3),(5,5),(62,62),(10002,10002)] 1");
     assert_eq!(
         of("wss://b.example", false).await,
         [
-            format!("0 {began} {apart} 1"),
-            format!("{y2020} {} {others} 1", october.0),
-            format!("{} {y2040} {others} 1", october.1)
+            kept(0, y2020),
+            line(y2020, october.0, 1),
+            kept(october.0, october.1),
+            line(october.1, y2040, 1),
+            kept(y2040, began)
         ]
     );
     assert_eq!(of("wss://a.example", false).await.len(), 4);

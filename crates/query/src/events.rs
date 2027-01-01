@@ -2,15 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::clock;
 use bigbrotr_core::doc::Sought;
 use bigbrotr_core::filter::Filter;
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::{self, Axis, Date, End};
-use bigbrotr_pages::events::{Events, Row, Without};
+use bigbrotr_core::{Kind, Level, clock};
+use bigbrotr_pages::events::{Events, NotKept, Row, Without};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::shape::{Count, Counts, Thing};
 use bigbrotr_pages::things::Names;
+use bigbrotr_store::door;
 
 use crate::error::{invalid, refused};
 use crate::event::copies::Copy;
@@ -268,7 +270,7 @@ impl Query {
                 rows: self.event_rows(db, events, with_relays).await,
                 next: next.map(|next| format!("{n}-{next}")),
             },
-            not_kept: self.skipped_of(&f.kinds),
+            not_kept: self.not_kept(&f).await?,
             without,
             counted,
         })
@@ -303,6 +305,32 @@ impl Query {
         let events = page.events.into_iter().map(|(_, event)| event);
         let is_all = page.is_end && until.is_some_and(|until| until < now);
         Ok((events.collect(), (!is_all).then_some(page.at)))
+    }
+
+    /// What the rule in force leaves out of `f`. A `[keep]` of the file that waits for its yes leaves out nothing yet.
+    pub(crate) async fn not_kept(&self, f: &Filter) -> Result<NotKept, ReadError> {
+        let (rule, _) = door::rule(&self.store).await?;
+        let is_kept = |kind: &u16| rule.kinds().level(Kind(*kind)) != Level::Skip;
+        let (kept, kinds): (Vec<u16>, Vec<u16>) = f.kinds.iter().copied().partition(is_kept);
+        let has_age =
+            f.kinds.is_empty() || kept.iter().any(|kind| !STANDING.contains(&Kind(*kind)));
+        let before = rule.events_from();
+        let is_asked = has_age && f.since.unwrap_or(0) < before;
+        Ok(NotKept {
+            kinds,
+            before: is_asked.then_some(before),
+        })
+    }
+
+    /// `404` for an event that the record does not have: it can be one that the rule in force does not keep.
+    pub(crate) async fn no_event(&self, what: Sought) -> ReadError {
+        match self.not_kept(&Filter::default()).await {
+            Ok(not_kept) => match not_kept.before {
+                Some(before) => ReadError::NotKept { what, before },
+                None => ReadError::NotFound { what },
+            },
+            Err(e) => e,
+        }
     }
 
     /// For each choice of a filter that has no event: how many it has without that one.

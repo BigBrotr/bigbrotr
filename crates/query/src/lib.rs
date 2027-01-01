@@ -56,7 +56,6 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{NamesRelays, Sought, Source};
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::{Later, Locator, Look};
@@ -244,12 +243,6 @@ impl Query {
             doc.hide_paths();
         }
         doc
-    }
-
-    /// Those of `kinds` that the installation stores at `skip`.
-    pub(crate) fn skipped_of(&self, kinds: &[u16]) -> Vec<u16> {
-        let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
-        kinds.iter().copied().filter(is_skipped).collect()
     }
 
     /// Up to when the record is whole, 0 before the first epoch of collect.

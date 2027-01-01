@@ -1,8 +1,10 @@
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::{Kind, KindRuns, Window};
+use bigbrotr_core::{Access, Kind, KindRuns, RelayId, Window};
 use bigbrotr_net::actor::Part;
-use bigbrotr_store::writer::LookedAt;
+use bigbrotr_store::presence::Lost;
+use bigbrotr_store::writer::{Looked, LookedAt};
+use proptest::prelude::*;
 
 use super::{AHEAD, Asks, Brought, Came, DAY, Job, Of, ReadingPlan, Wants, Why};
 use crate::collect::due::HOUR;
@@ -27,6 +29,7 @@ fn read(window: Window, at: u64) -> LookedAt {
     LookedAt::Read {
         window,
         started_ms: i64::try_from(at * 1_000).unwrap(),
+        ended_ms: i64::try_from(at * 1_000).unwrap(),
         not_given: 0,
     }
 }
@@ -399,5 +402,84 @@ fn a_bad_time_holds_up_no_other() {
         assert_eq!(m.plan.stuck(), None, "{what}");
         let left = m.plan.left(&wants(), m.now);
         assert!(left.iter().all(|w| w.t_from > m.now - 2 * HOUR), "{what}");
+    }
+}
+
+/// What the record lost of days `from` to `to`, known to whoever looked until the second `at`.
+fn lost(from: u64, to: u64, kinds: &[u16], at: u64) -> Lost {
+    Lost {
+        window: w(from * DAY, to * DAY),
+        kinds: kinds.iter().copied().map(Kind).collect(),
+        from_ms: 0,
+        until_ms: i64::try_from(at * 1_000).unwrap(),
+    }
+}
+
+/// The plan of a start that finds these looks in the record, and what it lost since.
+fn started(looks: Vec<LookedAt>, lost: &[Lost]) -> ReadingPlan {
+    let mut plan = ReadingPlan::default();
+    for at in looks {
+        let look = Looked {
+            relay: RelayId(1),
+            access: Access::Anon,
+            kinds: KindRuns::all(),
+            at,
+        };
+        for l in look.left(lost) {
+            plan.looked(l.at, &l.kinds, &wants());
+        }
+    }
+    plan
+}
+
+/// All that `plan` asks at `now`, without what it asks again.
+fn unread(plan: &ReadingPlan, now: u64) -> Vec<Window> {
+    let mut windows = plan.left(&wants(), now);
+    windows.sort_unstable_by_key(|w| w.t_from);
+    windows
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(5_000))]
+
+    /// A start asks again what was lost since somebody looked at it, and nothing else. Source of truth: a day is known when
+    /// somebody looked at it after the last loss of a kind that is wanted.
+    #[test]
+    fn a_start_asks_again_what_was_lost(
+        // one each hour: a look at some days, or a loss of some days and one kind
+        acts in prop::collection::vec((any::<bool>(), 0..40_u64, 1..30_u64, prop::sample::select(vec![1_u16, 3, 7])), 1..12),
+    ) {
+        let first = SINCE / DAY;
+        let mut known = [false; 40];
+        let (mut looks, mut losses) = (Vec::new(), Vec::new());
+        for (n, (is_loss, from, days, kind)) in (0..).zip(&acts) {
+            let (at, to) = (NOW + n * HOUR, (from + days).min(40));
+            let of = usize::try_from(*from).unwrap()..usize::try_from(to).unwrap();
+            if *is_loss {
+                losses.push(lost(first + from, first + to, &[*kind], at));
+                if wants().all.contains(Kind(*kind)) {
+                    known[of].fill(false);
+                }
+            } else {
+                looks.push(read(w((first + from) * DAY, (first + to) * DAY), at + 1));
+                known[of].fill(true);
+            }
+        }
+        let asked = unread(&started(looks, &losses), NOW + 20 * HOUR);
+        for (day, known) in (first..).zip(&known) {
+            let noon = day * DAY + 12 * HOUR;
+            let is_asked = asked.iter().any(|w| w.contains(noon));
+            prop_assert_eq!(is_asked, !known, "day {} of {:?}, asked {:?}", day, acts, asked);
+        }
+    }
+}
+
+/// What live heard within a time that is lost counts no more, and the rest of the session does.
+#[test]
+fn a_session_counts_from_behind_a_loss() {
+    let gone = lost(0, 990, &[1], NOW);
+    for (until, asked) in [(NOW, w(SINCE, 990 * DAY)), (980 * DAY, w(SINCE, NOW))] {
+        let plan = started(vec![heard(970 * DAY, until)], std::slice::from_ref(&gone));
+        assert_eq!(unread(&plan, NOW), [asked], "until {until}");
     }
 }

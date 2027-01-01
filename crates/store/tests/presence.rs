@@ -26,6 +26,8 @@ use futures_util::{Stream, TryStreamExt};
 /// 2026-12-09 12:00:00 UTC.
 const NOON: i64 = 1_796_817_600_000;
 const HOUR: i64 = 3_600_000;
+/// The hours from `NOON` to the last one of 2299, the end of a loss that is still open: the engine knows no later time.
+const OPEN: i64 = 2_393_603;
 
 /// The tables of one epoch in the order in which the chain writes them, and the transaction that ends it.
 const STEPS: [&str; 7] = [
@@ -468,6 +470,21 @@ async fn an_event_is_where_its_last_change_says() {
             "relay {relay} at {at_ms}"
         );
     }
+
+    // The record lost that time, and the loss is open: no reading says anything of it, and a change still does.
+    let lost = format!(
+        "INSERT INTO not_read VALUES ({}, {}, [(0, 65535)], 0, fromUnixTimestamp64Milli({}), 'part lost', now64(3))",
+        window.t_from,
+        window.t_to,
+        NOON + OPEN * HOUR
+    );
+    db.clickhouse().query(&lost).execute().await.unwrap();
+    for (relay, want) in [
+        (0, word("no_longer_found", "", "unexplained")),
+        (1, word("not_checked", "not_provable", "")),
+    ] {
+        assert_eq!(answer(&db, relay, e, later).await, want, "relay {relay}");
+    }
 }
 
 // Property: of a copy that is written twice the row that came first stands, whole, on both sides of a merge: what the
@@ -568,6 +585,7 @@ async fn a_start_reads_back_what_was_looked_at() {
         LookedAt::Read {
             window: read,
             started_ms: NOON,
+            ended_ms: NOON + 3 * 60_000,
             not_given: 3,
         },
         LookedAt::Heard { from_ms, until_ms },
@@ -704,4 +722,126 @@ async fn what_a_relay_has_is_the_last_change_of_each_event() {
             assert_eq!(got, want, "{relay} {kinds:?} by {rows}");
         }
     }
+}
+
+/// A row of `read_pieces`, as far as the test reads it.
+#[derive(clickhouse::Row, serde::Deserialize)]
+struct Piece {
+    relay_url_id: u32,
+    created_from: u64,
+    created_to: u64,
+    kinds: KindRuns,
+}
+
+// Property: a look says nothing of what was lost since, by kind and by time, and says all the rest: to whoever asks how much was
+// read, and to collect, which reads it again, but for a month that an operator removed. One that began behind the loss says
+// all. Source of truth: each loss and each look asked for each day and kind here.
+#[tokio::test]
+async fn a_look_says_nothing_of_what_was_lost() {
+    type Runs = &'static [(u16, u16)];
+    /// The days, the kinds, the hours between which a look was under way that says no more.
+    type Loss = ((u64, u64), Runs, (i64, i64));
+    const ALL: Runs = &[(0, 65_535)];
+    const AGES: Runs = &[(1, 2), (4, 4), (6, 61), (63, 10_001), (10_003, 65_535)];
+    const KINDS: [u16; 6] = [0, 1, 7, 8, 62, 30_000];
+    // May 2020, in days since January 2020.
+    const MAY: (u64, u64) = (121, 152);
+    let day = |n: u64| 1_577_836_800 + n * 86_400;
+    let at = |hour: i64| NOON + hour * HOUR;
+    let losses: [Loss; 6] = [
+        ((0, 100), AGES, (-900_000, 1)),
+        // The floor rose.
+        ((0, 200), AGES, (-900_000, 3)),
+        ((0, 9_000), &[(7, 7), (9, 10_002)], (-900_000, 5)),
+        // A part of one month was lost, with what was read of it from the second hour on.
+        ((210, 220), ALL, (2, 4)),
+        ((205, 300), &[(0, 1)], (4, 4)),
+        // What nothing ended yet.
+        ((140, 150), &[(62, 62)], (3, OPEN)),
+    ];
+    let windows = [(0, 90), (80, 215), (130, 400), (212, 218)];
+    let asked: [Runs; 3] = [ALL, &[(0, 7)], &[(1, 1), (7, 8), (62, 62)]];
+    let mut looks = Vec::new();
+    for window in windows {
+        for kinds in asked {
+            looks.extend((0..7).map(|hour| (window, kinds, hour)));
+        }
+    }
+    let db = TempDb::without_fsync().await;
+    let rows = (1..).zip(&looks).map(|(relay, ((a, b), kinds, hour))| {
+        let [from, to, started] = [day(*a), day(*b), at(*hour).unsigned_abs()];
+        format!(
+            "({relay}, fromUnixTimestamp64Milli({started}), 'past', {kinds:?}, {from}, {to}, {from}, \
+             fromUnixTimestamp64Milli({}), 'complete')",
+            started + 60_000
+        )
+    });
+    let sql = format!(
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, kinds, created_from, created_to, read_back_to, ended_at, \
+         outcome) VALUES {}",
+        rows.collect::<Vec<_>>().join(", ")
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let rows = losses.iter().map(|((a, b), kinds, (from, until))| {
+        let [from, until] = [at(*from).max(0), at(*until)];
+        format!(
+            "({}, {}, {kinds:?}, fromUnixTimestamp64Milli({from}), fromUnixTimestamp64Milli({until}), 'rule', now64(3))",
+            day(*a),
+            day(*b)
+        )
+    });
+    let sql = format!(
+        "INSERT INTO not_read VALUES {}",
+        rows.collect::<Vec<_>>().join(", ")
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let by_hand = format!(
+        "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
+         (1, now64(3), 'months', '[202005]', 'done', fromUnixTimestamp64Milli({}))",
+        at(3)
+    );
+    db.clickhouse().query(&by_hand).execute().await.unwrap();
+
+    let is_in = |runs: Runs, kind: u16| runs.iter().any(|(a, b)| (*a..=*b).contains(&kind));
+    let says = |with_hand: bool| {
+        let mut says = BTreeSet::new();
+        for (relay, ((a, b), kinds, hour)) in (1_u32..).zip(&looks) {
+            for (day, kind) in (*a..*b).flat_map(|d| KINDS.map(|k| (d, k))) {
+                let lost = losses.iter().any(|((a, b), kinds, (from, until))| {
+                    (*a..*b).contains(&day) && is_in(kinds, kind) && from <= hour && hour <= until
+                });
+                let removed = (MAY.0..MAY.1).contains(&day) && is_in(AGES, kind) && *hour <= 3;
+                if is_in(kinds, kind) && !lost && !(with_hand && removed) {
+                    says.insert((relay, day, kind));
+                }
+            }
+        }
+        says
+    };
+    let days = |pieces: Vec<(u32, u64, u64, KindRuns)>| {
+        let mut says = BTreeSet::new();
+        for (relay, from, to, kinds) in pieces {
+            for day in (from - day(0)) / 86_400..(to - day(0)) / 86_400 {
+                for kind in KINDS.into_iter().filter(|k| kinds.contains(Kind(*k))) {
+                    assert!(says.insert((relay, day, kind)), "said twice");
+                }
+            }
+        }
+        says
+    };
+    let sql = "SELECT relay_url_id, created_from, created_to, kinds FROM read_pieces";
+    let rows: Vec<Piece> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    let rows = rows.into_iter();
+    let rows = rows.map(|p| (p.relay_url_id, p.created_from, p.created_to, p.kinds));
+    assert_eq!(days(rows.collect()), says(true));
+
+    let lost = presence::lost(db.store()).await.unwrap();
+    assert_eq!(lost.len(), 5, "the floor is one row: {lost:?}");
+    let looked: Vec<Looked> = presence::looked(db.store()).try_collect().await.unwrap();
+    let pieces = looked.into_iter().flat_map(|l| l.left(&lost));
+    let pieces = pieces.map(|l| match l.at {
+        LookedAt::Read { window, .. } => (l.relay.0, window.t_from, window.t_to, l.kinds),
+        LookedAt::Heard { .. } => panic!("no live look is here"),
+    });
+    assert_eq!(days(pieces.collect()), says(false));
 }

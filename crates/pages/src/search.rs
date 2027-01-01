@@ -26,6 +26,8 @@ pub struct Search {
     pub opens: Option<To>,
     /// What the words can be, when they have the form of an id and it is not known: `event`, `pubkey`, `relay`.
     pub form: Option<&'static str>,
+    /// No event was found, and those written before this second are not kept.
+    pub not_kept_before: Option<u64>,
     pub names: Names,
     /// An empty list is "none found"; `null` is "no data", when the words could not be looked for.
     pub pubkeys: Option<Counts>,
@@ -143,7 +145,10 @@ fn nothing(s: &Search) -> Option<Part> {
         Some("relay") => "This installation does not know a relay with this address.",
         _ => "No name and no text has these words.",
     };
-    Some(Message::nothing(text(words), vec![]))
+    let older = s.not_kept_before.map_or(String::new(), |before| {
+        format!(" {}", crate::events::older(before))
+    });
+    Some(Message::nothing(text(format!("{words}{older}")), vec![]))
 }
 
 fn what_to_type() -> Section {

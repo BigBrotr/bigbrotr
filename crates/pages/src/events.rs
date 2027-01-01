@@ -14,7 +14,7 @@ use crate::page::{
 use crate::say;
 use crate::shape::At;
 use crate::things::{self, Names};
-use crate::to::Place;
+use crate::to::{Place, To};
 
 /// The answer of `/v1/events`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -30,12 +30,44 @@ pub struct Events {
     /// When the newest one came.
     pub newest_ms: Option<i64>,
     pub events: List<Row>,
-    /// Of the kinds that were asked, those that this installation does not keep.
-    pub not_kept: Vec<u16>,
+    pub not_kept: NotKept,
     /// Events found with one choice less, when there is none: the name of the choice and how many.
     pub without: Vec<Without>,
     /// Counted in place of listed: by day, month or kind.
     pub counted: Option<crate::shape::Counts>,
+}
+
+/// What this installation does not keep of what was asked, so nobody can say here that there is none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotKept {
+    pub kinds: Vec<u16>,
+    /// The events written before this second; `null`: it keeps those of any age.
+    pub before: Option<u64>,
+}
+
+/// `Events written before 1 Oct 2026 are not kept.`
+pub(crate) fn older(before: u64) -> String {
+    let day = say::date(before).map_or_else(|| before.to_string(), say::day);
+    format!("Events written before {day} are not kept.")
+}
+
+/// The newest events of a place.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct Latest {
+    #[serde(flatten)]
+    pub list: List<Row>,
+    /// There is none, and those written before this second are not kept; left out where there are some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_kept_before: Option<u64>,
+}
+
+impl From<List<Row>> for Latest {
+    fn from(list: List<Row>) -> Latest {
+        Latest {
+            list,
+            not_kept_before: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -138,10 +170,11 @@ pub fn page(e: &Events) -> Page {
     }));
     about.extend(e.newest_ms.map(|ms| {
         text(format!(
-            "The newest came {}.",
+            "The newest came {}. ",
             say::ago(things::seconds(ms), e.as_of)
         ))
     }));
+    about.extend(e.not_kept.before.map(older).map(text));
     Page {
         to: e.asked.to(Place::Events),
         title: text("Events").into(),
@@ -170,7 +203,7 @@ fn nothing(e: &Events) -> Part {
             quiet(events),
         ]
     };
-    let kinds: Vec<String> = e.not_kept.iter().map(u16::to_string).collect();
+    let kinds: Vec<String> = e.not_kept.kinds.iter().map(u16::to_string).collect();
     let says = match kinds.as_slice() {
         [] => "No event is like this.".to_owned(),
         [kind] => format!("This installation does not keep kind {kind}."),
@@ -180,6 +213,19 @@ fn nothing(e: &Events) -> Part {
         ),
     };
     Message::nothing(text(says), e.without.iter().map(way).collect())
+}
+
+/// The section of a place with its newest events. `all`: where the rest of them stands.
+pub(crate) fn latest(at: At, latest: Option<&Latest>, is_all: bool, all: Option<To>) -> Section {
+    let rows = |latest: &Latest| vec![Part::Table(table(at, &latest.list.rows, is_all))];
+    let section = Section::of("latest", "Latest events", "latest", latest, rows);
+    if let Some(before) = latest.and_then(|latest| latest.not_kept_before) {
+        return section.none(&older(before));
+    }
+    match (latest, all) {
+        (Some(Latest { list, .. }), Some(all)) => section.all(list.rows.len(), list.of(), all),
+        _ => section,
+    }
 }
 
 /// `is_all`: of many authors, the newest first; else of one.

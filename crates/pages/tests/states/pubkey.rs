@@ -1,7 +1,7 @@
 //! Pubkeys with many events and with few, the list of all, and events in a list.
 
 use bigbrotr_core::time::Date;
-use bigbrotr_pages::events::{self, Events, Without};
+use bigbrotr_pages::events::{self, Events, NotKept, Without};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::page::CountedTo;
@@ -227,7 +227,7 @@ fn many() -> Pubkey {
                 ),
             ],
         )),
-        latest: Some(list(18_204, latest)),
+        latest: Some(list(18_204, latest).into()),
         over_time: Some(OverTime {
             read_from: None,
             ..months(vec![
@@ -379,7 +379,7 @@ fn few() -> Pubkey {
                 on("reedquay", RelayState::Online, (false, false), Some(21)),
             ],
         )),
-        latest: Some(list(41, rows().into_iter().skip(9).take(1).collect())),
+        latest: Some(list(41, rows().into_iter().skip(9).take(1).collect()).into()),
         hours: Some(hours(3)),
         kinds: Some(kinds(&[(37001, 38), (1, 3)], (0, 0), 41)),
         hashtags: Some(Counts::parts(EVENTS, vec![], 41)),
@@ -501,7 +501,7 @@ fn all_events() -> Events {
             approximate: true,
             ..list(585_204_118, rows())
         },
-        not_kept: vec![],
+        not_kept: NotKept::default(),
         without: vec![],
         counted: None,
     }
@@ -556,6 +556,16 @@ pub(crate) fn states() -> Vec<super::Made> {
         super::made("pubkeys-unranked", &unranked_pubkeys(), pubkeys::page),
         events("events", all_events()),
         events("events-none", no_events()),
+        events(
+            "events-not-kept",
+            Events {
+                not_kept: NotKept {
+                    kinds: vec![9_802],
+                    before: Some(1_790_812_800),
+                },
+                ..no_events()
+            },
+        ),
         events("events-counted", counted_events()),
     ]
 }

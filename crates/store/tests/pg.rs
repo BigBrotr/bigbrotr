@@ -484,12 +484,12 @@ async fn probe_fields_read_and_write() {
                refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
                conns_full, day, conns_day, requests_day, refusals_day, \
                attempts, next_attempt, last_error, live_rate, live_event_at, \
-               bucket, read_pause_ms, history_bytes, served_today, cold_bytes, wanted, invalid, \
+               bucket, read_pause_ms, history_bytes, served_today, cold_bytes, invalid, \
                silence_closes, seen_on_no_other, history_filter) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', '1900-01-01 00:00:00+00', true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
                '2026-12-01', 9, 11, '{\"429\": 2}', 4, \
-               '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 17, \
+               '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, \
                '{\"sig\": 1}', 18, 0.5, 'public')",
             &[&key(full)],
         )

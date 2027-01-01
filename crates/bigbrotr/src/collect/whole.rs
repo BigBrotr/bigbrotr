@@ -275,6 +275,7 @@ fn read(window: Window, at: u64) -> LookedAt {
     LookedAt::Read {
         window,
         started_ms: ms(at),
+        ended_ms: ms(at),
         not_given: 0,
     }
 }

@@ -299,11 +299,117 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
                     t_to: r.created_to,
                 },
                 started_ms: r.started_ms,
+                ended_ms: r.ended_ms,
                 not_given: r.not_given,
             }
         },
     };
     flow(rows, "read the times that were looked at", looked)
+}
+
+/// What the record had and lost: a look that was under way between the two moments says nothing of it any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    pub window: Window,
+    pub kinds: KindRuns,
+    pub from_ms: i64,
+    pub until_ms: i64,
+}
+
+/// All that is to be read again. What an operator removed is not in it: it stays away.
+pub async fn lost(store: &Store) -> Result<Vec<Lost>, Error> {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Row {
+        created_from: u64,
+        created_to: u64,
+        kinds: KindRuns,
+        from_ms: i64,
+        until_ms: i64,
+    }
+    let sql = "SELECT created_from, created_to, kinds, toUnixTimestamp64Milli(ended_from) AS from_ms, \
+                      toUnixTimestamp64Milli(ended_to) AS until_ms FROM lost WHERE NOT by_hand ORDER BY ALL";
+    let rows: Vec<Row> = (store.clickhouse().query(sql).fetch_all().await)
+        .map_err(ch_error("read what was lost"))?;
+    let lost = |r: Row| Lost {
+        window: Window {
+            t_from: r.created_from,
+            t_to: r.created_to,
+        },
+        kinds: r.kinds,
+        from_ms: r.from_ms,
+        until_ms: r.until_ms,
+    };
+    Ok(rows.into_iter().map(lost).collect())
+}
+
+impl Looked {
+    /// The same look in pieces, each with the kinds of which it still says something: none, where all of them are `lost`.
+    pub fn left(self, lost: &[Lost]) -> Vec<Looked> {
+        let (from_ms, until_ms) = match self.at {
+            LookedAt::Heard { from_ms, until_ms } => (from_ms, until_ms),
+            LookedAt::Read {
+                started_ms,
+                ended_ms,
+                ..
+            } => (started_ms, ended_ms),
+        };
+        let was_there = |l: &&Lost| l.from_ms <= until_ms && from_ms <= l.until_ms;
+        lost.iter().filter(was_there).fold(vec![self], |left, l| {
+            left.into_iter().flat_map(|look| look.cut(l)).collect()
+        })
+    }
+
+    fn cut(self, lost: &Lost) -> Vec<Looked> {
+        let time = self.at.time();
+        let inside = time.and(lost.window);
+        if inside.is_empty() {
+            return vec![self];
+        }
+        let around = time.without(lost.window).map(|w| (w, self.kinds.clone()));
+        let inside = [(inside, self.kinds.without(&lost.kinds))];
+        let piece = |(window, kinds)| Looked {
+            kinds,
+            at: self.at.only(window),
+            ..self.clone()
+        };
+        around.chain(inside).map(piece).collect()
+    }
+}
+
+impl LookedAt {
+    /// The `created_at` of it, or the time of arrival, which is the same for an event that comes live.
+    fn time(self) -> Window {
+        let second = |ms: i64| u64::try_from(ms / 1_000).unwrap_or(0);
+        match self {
+            LookedAt::Heard { from_ms, until_ms } => Window {
+                t_from: second(from_ms),
+                t_to: second(until_ms),
+            },
+            LookedAt::Read { window, .. } => window,
+        }
+    }
+
+    /// The part `window` of its time.
+    fn only(self, window: Window) -> LookedAt {
+        let ms = |second: u64| i64::try_from(second.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        match self {
+            LookedAt::Heard { from_ms, until_ms } => LookedAt::Heard {
+                from_ms: from_ms.max(ms(window.t_from)),
+                until_ms: until_ms.min(ms(window.t_to)),
+            },
+            LookedAt::Read {
+                started_ms,
+                ended_ms,
+                not_given,
+                ..
+            } => LookedAt::Read {
+                window,
+                started_ms,
+                ended_ms,
+                not_given,
+            },
+        }
+    }
 }
 
 /// Each row as it comes, as `made` makes it; `at` is what an error says that was done.

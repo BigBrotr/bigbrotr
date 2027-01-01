@@ -3,9 +3,8 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::events::{self, Row};
+use crate::events::{self, Latest};
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::list::List;
 use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, pairs, quiet, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Moved, OverTime, over_time};
@@ -135,7 +134,7 @@ pub struct Value {
     /// The same word with other large and small letters.
     pub also_written: Option<Vec<String>>,
     pub events_by_month: Option<OverTime>,
-    pub latest: Option<List<Row>>,
+    pub latest: Option<Latest>,
     pub kinds: Option<Counts>,
     /// Other values of the same tag in the same events.
     pub together_with: Option<Counts>,
@@ -183,17 +182,7 @@ pub fn value_page(v: &Value) -> Page {
         by_month,
         OverTime::chart,
     );
-    let latest = Section::of(
-        "latest",
-        "Latest events",
-        "latest",
-        v.latest.as_ref(),
-        |list| vec![Part::Table(events::table(at, &list.rows, true))],
-    );
-    let latest = match (&v.latest, all) {
-        (Some(list), Some(all)) => latest.all(list.rows.len(), list.of(), all),
-        _ => latest,
-    };
+    let latest = events::latest(at, v.latest.as_ref(), true, all);
     let kinds = at.counts("kinds", "Kinds", "Kind", &v.kinds);
     let together = at.counts("together-with", "Together with", "Value", &v.together_with);
     let relays = at.counts("relays", "Relays", "Relay", &v.relays);

@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::events;
 use crate::page::{AsOf, Fact, Message, Page, Part, Section, code, text};
 use crate::say;
 use crate::to::Place;
@@ -16,6 +17,10 @@ pub enum Problem {
     /// The token is not one of this installation.
     WrongToken,
     NoSuchPage,
+    /// No event is this one here, and those written before this second are not kept.
+    EventNotKept {
+        before: u64,
+    },
     /// The question is not in a form that this place takes.
     NotUnderstood {
         why: String,
@@ -78,6 +83,18 @@ pub fn page(problem: &Problem) -> Page {
                 vec![message("Nothing is at this address", words, false, &places)],
             )
         }
+        Problem::EventNotKept { before } => (
+            "Not found",
+            vec![message(
+                "This event is not here",
+                format!(
+                    "A relay that was not read yet can have it. {}",
+                    events::older(*before)
+                ),
+                false,
+                &[("Events", Place::Events), overview],
+            )],
+        ),
         Problem::NotUnderstood { why } => (
             "Not understood",
             vec![message(

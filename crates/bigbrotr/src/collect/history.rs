@@ -4,6 +4,8 @@
 //! out from here too.
 
 mod progress;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -86,6 +88,11 @@ impl Setup {
 pub(super) async fn bottom(store: &Store) -> Result<Option<u64>, Error> {
     let rule = keep::read(store).await?;
     Ok(rule.and_then(|rule| (rule.keep.events != Events::New).then_some(rule.floors.events)))
+}
+
+/// The bottom that asks less; `None` asks nothing.
+fn highest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    a.zip(b).map(|(a, b)| a.max(b))
 }
 
 /// The parts of the role that the runner drives.
@@ -222,10 +229,13 @@ impl Runner {
         let mut plans: HashMap<RelayId, ReadingPlan> = HashMap::new();
         let mut looked = std::pin::pin!(presence::looked(&self.parts.store));
         let mut readings = 0_u64;
+        let lost = presence::lost(&self.parts.store).await?;
         while let Some(l) = looked.next().await {
             let l = l?;
             let plan = plans.entry(l.relay).or_default();
-            plan.looked(l.at, &l.kinds, &self.wants);
+            for l in l.left(&lost) {
+                plan.looked(l.at, &l.kinds, &self.wants);
+            }
             readings += 1;
         }
         self.plans = plans;
@@ -250,14 +260,15 @@ impl Runner {
         }
     }
 
-    /// The bottom of history now. One that differs goes into `config_log`, where each coverage reads it.
+    /// The bottom of history now. One that rose goes into `config_log`, where each coverage reads it. It sinks at the next start
+    /// only: what left the record is still known to the dedupe map, so what a relay gave of it would be a copy with no event.
     async fn bottom(&mut self) {
         if self.now < self.bottom_at + BOTTOM_EVERY {
             return;
         }
         let store = &self.parts.store;
         let read = async {
-            let bottom = bottom(store).await?;
+            let bottom = highest(self.wants.since, bottom(store).await?);
             if bottom != self.wants.since {
                 self.setup.log(store, unix_ms(self.now), bottom).await?;
             }

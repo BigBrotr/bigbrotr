@@ -54,9 +54,7 @@ impl Query {
             [] => {
                 let proof = self.lacks(&before, &of, db.rest).await;
                 proof.map_err(|e| db.refused(e))?;
-                Err(ReadError::NotFound {
-                    what: Sought::Event,
-                })
+                Err(self.no_event(Sought::Event).await)
             }
             [id] if hex::decode_to_slice(id, &mut bytes).is_ok() => Ok(EventId(bytes)),
             ids => {

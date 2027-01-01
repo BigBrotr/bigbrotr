@@ -218,29 +218,6 @@ pub async fn states(
     .collect()
 }
 
-/// The `args` of the `queued` row of the job `name`, such as the announcement of `keep`; `None` with no such row and
-/// with one that has none.
-pub async fn queued_args(
-    c: &impl GenericClient,
-    name: &str,
-) -> Result<Option<serde_json::Value>, Error> {
-    let at = "read the queued row of a job";
-    let row = c
-        .query_opt(
-            "SELECT args FROM job WHERE name = $1 AND state = 'queued'",
-            &[&name],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    row.map_or(Ok(None), |row| json(&row, 0, at))
-}
-
-/// `queued_args` on the connection of the store: collect reads the announcement of `keep` for the bottom of history.
-pub async fn stored_args(store: &Store, name: &str) -> Result<Option<serde_json::Value>, Error> {
-    let read = async |pg: &tokio_postgres::Client| queued_args(pg, name).await;
-    store.postgres_run(Again::Always, read).await
-}
-
 /// One row of `standing`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Standing {
@@ -909,16 +886,6 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let done = jobs_done(&c, tables, jobs).await;
             (c, done)
-        })
-        .await
-    }
-
-    /// The `args` of the `queued` row of the job `name` (`queued_args`): maintain reads the announcement of `keep` at
-    /// each tick.
-    pub async fn queued_args(&self, name: &str) -> Result<Option<serde_json::Value>, Error> {
-        self.run(Again::Always, |c| async move {
-            let args = queued_args(&c, name).await;
-            (c, args)
         })
         .await
     }

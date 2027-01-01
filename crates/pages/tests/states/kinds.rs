@@ -4,6 +4,7 @@ use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::copies::{self, Copies, Copy, Question};
 use bigbrotr_pages::event::{Method, State};
+use bigbrotr_pages::events::Latest;
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::kind::{self, Kind};
 use bigbrotr_pages::kinds::{self, Kinds};
@@ -426,7 +427,7 @@ fn photography() -> tag::Value {
         on_one_relay_only: Some(0.382),
         also_written: Some(vec!["Photography".into(), "PHOTOGRAPHY".into()]),
         events_by_month: Some(months(vec![course(EVENTS, 101_204.0, 95_300.0, 23)])),
-        latest: Some(list(1_825_203, rows().into_iter().take(4).collect())),
+        latest: Some(list(1_825_203, rows().into_iter().take(4).collect()).into()),
         kinds: Some(kinds(&[(1, 80_418), (20, 14_022)], (9, 6_764), 101_204)),
         together_with: Some(Counts::parts(
             IN_BOTH,
@@ -443,6 +444,17 @@ fn photography() -> tag::Value {
                 101_204,
             )
         }),
+    }
+}
+
+/// Its events are older than the rule keeps.
+fn photography_of_before() -> tag::Value {
+    tag::Value {
+        latest: Some(Latest {
+            list: list(0, vec![]),
+            not_kept_before: Some(1_790_812_800),
+        }),
+        ..photography()
     }
 }
 
@@ -638,6 +650,7 @@ pub(crate) fn states() -> Vec<super::Made> {
         super::made("tag", &hashtag(), tag::page),
         super::made("tag-no-data", &unknown_tag(), tag::page),
         super::made("tag-value", &photography(), tag::value_page),
+        super::made("value-not-kept", &photography_of_before(), tag::value_page),
         super::made("tags", &all_tags(), tags::page),
     ]
 }

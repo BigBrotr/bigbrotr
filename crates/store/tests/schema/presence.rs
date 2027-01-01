@@ -400,23 +400,18 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (coverage("wss://unserved.example", false), around),
         (coverage("wss://login.example", true), Vec::new()),
         (coverage("wss://nowhere.example", false), Vec::new()),
-        // A removal of a month takes none of the kinds of `STANDING`, so they have a stretch of their own, which has the
-        // month. The one of `pruned` ended before the second reading began, which so says all again.
+        // A removal of a month takes none of the kinds of `STANDING`, so both readings say that month of these alone. The one
+        // of `pruned` ended before the second reading began, which so says all again.
         (
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
              FROM bb.coverage(relay = 'wss://never.example', with_auth = false) ORDER BY created_from, created_to"
                 .to_owned(),
             if is_pruned {
-                vec![
-                    format!("0 {OCT} 1"),
-                    format!("0 {TO} 1"),
-                    format!("0 {second} 1"),
-                    format!("{NOV} {TO} 1"),
-                ]
+                vec![format!("0 {second} 2"), format!("{OCT} {NOV} 1")]
             } else {
                 vec![
                     format!("0 {OCT} 2"),
-                    format!("0 {second} 2"),
+                    format!("{OCT} {NOV} 2"),
                     format!("{NOV} {second} 2"),
                 ]
             },

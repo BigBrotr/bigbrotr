@@ -117,6 +117,8 @@ pub enum ReadError {
     IndexIncomplete(Incomplete),
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
+    /// `404 not-found` of an event: the record has none, and those written before this second are not kept.
+    NotKept { what: Sought, before: u64 },
     /// `404 not-found`: the key is no node of the graph of this run of the ranking.
     NotInTheGraph { run: u32 },
     /// `503 rank-unavailable`: seeds are set, and no run has converged yet: `last` is the newest, `over` the graph that
@@ -340,6 +342,19 @@ impl ReadError {
                 },
                 Vec::new(),
             ),
+            ReadError::NotKept { what, before } => ProblemDoc {
+                not_kept_before: Some(*before),
+                ..ProblemDoc::not_found(
+                    *what,
+                    "Not found".to_owned(),
+                    format!(
+                        "no {} with this reference, and events written before {} are not kept",
+                        what.as_str(),
+                        date(i32::try_from(before / 86_400).unwrap_or(i32::MAX))
+                    ),
+                    Vec::new(),
+                )
+            },
             ReadError::NoRelay { url } => {
                 let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
@@ -452,6 +467,7 @@ impl ReadError {
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. }
+            | ReadError::NotKept { .. }
             | ReadError::NotInTheGraph { .. }
             | ReadError::NoRelay { .. }
             | ReadError::RelayWaits { .. } => 4,

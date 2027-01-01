@@ -9,12 +9,17 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::filter::Filter;
+use bigbrotr_core::keep::{self as rule, Keep, Since, Stored};
+use bigbrotr_core::nip19::Input;
+use bigbrotr_core::policy::Selector;
+use bigbrotr_core::time::Date;
 use bigbrotr_core::{Digest, Event, EventId, Kind, KindRuns, PubKey, Sha256};
 use bigbrotr_pages::events::Events;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_query::Query;
+use bigbrotr_query::{EventAsked, Query, ReadError};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::upkeep::keep::{self, Taken};
 
 use common::fixture::{A2, A3, A4, quote, tag};
 use common::{A1, ANSWER, INS, T0, acknowledge, anonymous, database, query, rebuild, run};
@@ -97,10 +102,20 @@ fn world() -> Vec<Ev> {
     made.collect()
 }
 
-async fn record(all: &[Ev]) -> TempDb {
-    let db = database().await;
+/// Words can be searched from now on: of the events that come after it.
+async fn words(db: &TempDb) {
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::all()).await.unwrap();
+    let ready = r#"{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}"#;
+    let says = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), '{ready}')"
+    );
+    db.postgres().batch_execute(&says).await.unwrap();
+}
+
+async fn record(all: &[Ev]) -> TempDb {
+    let db = database().await;
+    words(&db).await;
     for sql in [
         "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://one.example', 'clearnet', 1, now64(3), 'seed'), (2, 'wss://two.example', 'clearnet', 2, now64(3), 'seed'), \
@@ -154,11 +169,6 @@ async fn record(all: &[Ev]) -> TempDb {
         run(&db, &sql).await;
     }
     rebuild(&db).await;
-    let ready = r#"{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}"#;
-    let says = format!(
-        "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), '{ready}')"
-    );
-    db.postgres().batch_execute(&says).await.unwrap();
     let batches: Vec<u64> = (0..BATCHES).map(|n| E0 + n * 2_000).collect();
     acknowledge(&db, &batches).await;
     db
@@ -415,4 +425,78 @@ async fn an_answer_says_what_stands_beside_the_events() {
         .collect();
     let notes = all.iter().filter(|one| one.event.kind.0 == 1).count();
     assert_eq!(without, [("tag", u64::try_from(notes).unwrap())]);
+}
+
+// Property: an answer on events that this installation does not keep says so, by kind and by age, and never only that there
+// is none: a list, one event by its id, a search, and the latest events of a place. A question that they cannot be in says
+// nothing of them, and a rule that waits for its yes leaves out nothing. Source of truth: three months before today, by the
+// calendar.
+#[tokio::test]
+async fn an_answer_says_what_is_not_kept() {
+    let db = database().await;
+    words(&db).await;
+    let now = std::time::SystemTime::now();
+    let taken = keep::take(db.store(), &Keep::ALL, now).await.unwrap();
+    assert!(matches!(taken, Taken::Same), "{taken:?}");
+    let file = Keep {
+        events: rule::Events::Since(Since::Months(3)),
+        kinds: vec![(Selector::Kind(Kind(7)), Stored::Nothing)],
+        ..Keep::ALL
+    };
+    let Taken::Waits(wish, ..) = keep::take(db.store(), &file, now).await.unwrap() else {
+        panic!("the rule takes something");
+    };
+    let q = query(&db).await;
+    let not_kept = async |asked: &[(&'static str, &str)]| {
+        let asked: Vec<_> = (asked
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned())))
+        .collect();
+        let found = ask(&q, &asked, 10).await.not_kept;
+        (found.kinds, found.before)
+    };
+    let id = [0xab; 32];
+    let input = Input::Event(EventId(id));
+    let asked = EventAsked {
+        at_ms: None,
+        every_relay: false,
+        state: None,
+        relay: None,
+        list: None,
+        after: None,
+        limit: 10,
+    };
+    let one = || q.event(&input, &asked, ANSWER);
+    assert_eq!(not_kept(&[("kind", "1,7")]).await, (vec![], None));
+    let none = one().await.unwrap_err();
+    assert!(matches!(none, ReadError::NotFound { .. }), "{none:?}");
+
+    assert!(keep::yes(db.store(), &wish.code, now).await.unwrap());
+    let today = Date::from_days(i64::try_from(common::now() / DAY).unwrap());
+    let before = Since::Months(3).oldest(today);
+    let day = |second: u64| Date::from_days(i64::try_from(second / DAY).unwrap()).to_string();
+    let (from, older) = (day(before), day(before - 1));
+    for (asked, kinds, is_older) in [
+        (vec![], vec![], true),
+        (vec![("kind", "1,7")], vec![7], true),
+        (vec![("until", older.as_str())], vec![], true),
+        (vec![("since", older.as_str())], vec![], true),
+        (vec![("since", from.as_str())], vec![], false),
+        // A profile and a list of follows have no age.
+        (vec![("kind", "0,3")], vec![], false),
+        (vec![("kind", "7")], vec![7], false),
+    ] {
+        let is = (kinds, is_older.then_some(before));
+        assert_eq!(not_kept(&asked).await, is, "{asked:?}");
+    }
+    let none = one().await.unwrap_err();
+    assert!(none.to_string().contains(&from), "{none}");
+    for text in [hex::encode(id).as_str(), "words that nobody wrote"] {
+        let found = q.search(text, ANSWER).await.unwrap();
+        assert_eq!(found.not_kept_before, Some(before), "{text}");
+    }
+    let place = q.tag_value("t", "nobody", ANSWER).await.unwrap();
+    let latest = place.latest.unwrap();
+    let is = (latest.list.total, latest.not_kept_before);
+    assert_eq!(is, (Some(0), Some(before)));
 }

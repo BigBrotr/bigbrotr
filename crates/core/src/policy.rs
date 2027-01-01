@@ -581,6 +581,21 @@ impl KindRuns {
         other.0.iter().all(is_in)
     }
 
+    /// The kinds that are not in `other`.
+    #[must_use]
+    pub fn without(&self, other: &KindRuns) -> KindRuns {
+        let mut left = self.0.clone();
+        for [c, d] in &other.0 {
+            let around = |[a, b]: [u16; 2]| {
+                let below = c.checked_sub(1).map(|c| [a, b.min(c)]);
+                let above = d.checked_add(1).map(|d| [a.max(d), b]);
+                below.into_iter().chain(above).filter(|[a, b]| a <= b)
+            };
+            left = left.into_iter().flat_map(around).collect();
+        }
+        KindRuns(left)
+    }
+
     pub fn runs(&self) -> &[[u16; 2]] {
         &self.0
     }

@@ -21,7 +21,10 @@ pub(crate) fn page(doc: &ProblemDoc, id: &str, has_login: bool, reader: Reader) 
                 events_waiting: None,
             }
         }
-        (_, 404) => Problem::NoSuchPage,
+        (_, 404) => match doc.not_kept_before {
+            Some(before) => Problem::EventNotKept { before },
+            None => Problem::NoSuchPage,
+        },
         (_, 429 | 503) => Problem::TooMany {
             wait_s: doc.retry_after_s.map_or(1, u64::from),
         },

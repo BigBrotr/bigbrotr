@@ -3,10 +3,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use bigbrotr_core::keep::{Events, Keep, Since};
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::place::{self, Asked, Form, Screen};
 use bigbrotr_serve::web;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::upkeep::keep::{self, Taken};
 use serde_json::{Value, json};
 
 use crate::common::{OPS, READ, access, asked, get, installation, query, start};
@@ -56,7 +58,8 @@ fn offered(page: &str) -> Vec<String> {
 
 // Property: the page of an event, its JSON, its list as a file and the event alone say the same: each relay of the list
 // stands on the page of the relays with its state, and the numbers of the states are those of the rows. What the reader asks
-// wrong is refused with the words that are right. Source of truth: the copies that `story` writes for its note.
+// wrong is refused with the words that are right, and an event that is not here can be one that is not kept. Source of truth:
+// the copies that `story` writes for its note.
 #[tokio::test]
 async fn an_event_is_one_answer() {
     let db: TempDb = story("mara", "a <b>text</b>").await;
@@ -141,8 +144,32 @@ async fn an_event_is_one_answer() {
         );
         assert!(errors.to_string().contains(says), "{errors}");
     }
-    let unknown = get(addr, &format!("/event/{}", "ab".repeat(32))).await;
-    assert_eq!(unknown.status, 404);
+    let unknown = format!("/event/{}", "ab".repeat(32));
+    let unknown = async || {
+        (
+            get(addr, &unknown).await,
+            get(addr, &format!("/v1{unknown}")).await,
+        )
+    };
+    let (page, data) = unknown().await;
+    assert_eq!((page.status, data.status), (404, 404));
+    assert_eq!(data.json()["not_kept_before"], Value::Null);
+    // with a rule that takes the old ones it can be one of them
+    let now = std::time::SystemTime::now();
+    keep::take(db.store(), &Keep::ALL, now).await.unwrap();
+    let three_months = Keep {
+        events: Events::Since(Since::Months(3)),
+        ..Keep::ALL
+    };
+    let Taken::Waits(wish, ..) = keep::take(db.store(), &three_months, now).await.unwrap() else {
+        panic!("the rule takes something");
+    };
+    assert!(keep::yes(db.store(), &wish.code, now).await.unwrap());
+    let (page, data) = unknown().await;
+    assert_eq!((page.status, data.status), (404, 404));
+    assert!(data.json()["not_kept_before"].is_u64(), "{}", data.text());
+    let said = page.text().contains("are not kept.");
+    assert!(said, "{}", page.text());
 }
 
 // Property: no text of a stranger is markup in the pages of an event or turns their line, and each link and each file of

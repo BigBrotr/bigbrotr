@@ -412,10 +412,10 @@ impl Reader<'_> {
     /// One event; `404` for an id that the record does not have.
     pub(crate) async fn by_id(self, id: &EventId) -> Result<Stored, ReadError> {
         let read = self.by_ids(&[*id], &Conditions::none(), u64::MAX).await?;
-        let lost = ReadError::NotFound {
-            what: Sought::Event,
-        };
-        read.events.into_iter().next().ok_or(lost)
+        match read.events.into_iter().next() {
+            Some(event) => Ok(event),
+            None => Err(self.query.no_event(Sought::Event).await),
+        }
     }
 
     /// The id that `input` names: of an address that of its newest version.
@@ -432,10 +432,10 @@ impl Reader<'_> {
         before.complete()?;
         let newest = self.newest(std::slice::from_ref(&of)).await?;
         self.query.missed(&before).await?;
-        let lost = ReadError::NotFound {
-            what: Sought::Coordinate,
-        };
-        newest.get(&of).map(|(_, id)| id.0).ok_or(lost)
+        match newest.get(&of) {
+            Some((_, id)) => Ok(id.0),
+            None => Err(self.query.no_event(Sought::Coordinate).await),
+        }
     }
 
     /// Those of `events` that a newer version of the record has replaced.
