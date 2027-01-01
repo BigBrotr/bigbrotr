@@ -1942,7 +1942,7 @@ pub(crate) async fn rebuilt(db: &TempDb, tbl: Locator) {
 async fn answer(db: &TempDb, input: &Input) -> &'static str {
     match lookup::event(db.store(), input, None, i64::from(CUT) * 86_400_000).await {
         Ok(found) => match found.plan {
-            ReadPath::IdIndex => "by id",
+            ReadPath::Ids => "by id",
             ReadPath::Address => "by address",
             ReadPath::Scan => "by scan",
         },
@@ -1953,15 +1953,15 @@ async fn answer(db: &TempDb, input: &Input) -> &'static str {
 }
 
 // Property: after a restore, an event that arrived 30 days before the cut of the backup answers "index incomplete", by
-// its id and by its address (its copies are read through `id_index`), and so does an id that no event has.
+// its id and by its address (its copies are read through `ids`), and so does an id that no event has.
 // After a whole rebuild of each locator the old event is found both ways and the unknown id is "not found". The backup
-// holds the state `ok` of `id_index`, which says nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
-// docs/spec/api.md#res-event (an id not in `id_index` while it is incomplete), and the two events written here.
+// holds the state `ok` of `ids`, which says nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
+// docs/spec/api.md#res-event (an id not in `ids` while it is incomplete), and the two events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_day_is_never_not_found() {
     let (a, old, new) = old_and_new().await;
-    rebuilt(&a, Locator::IdIndex).await;
-    assert_eq!(states(&a, Locator::IdIndex).await, ok("ok"));
+    rebuilt(&a, Locator::Ids).await;
+    assert_eq!(states(&a, Locator::Ids).await, ok("ok"));
     let by_id = |e: &Event| Input::Event(e.id);
     let by_address = Input::Address(Coordinate {
         kind: old.kind,
@@ -2322,7 +2322,7 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 // docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
-    let rows = ["list_span", "id_index", "rank_runs", "current"];
+    let rows = ["list_span", "ids", "rank_runs", "current"];
     let more = ["rank", "deletion", "gone_since"];
     let (b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
@@ -2353,7 +2353,7 @@ async fn queues_statistics_rebuild() {
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_statistics_no_row() {
-    let (_b, doc, jobs) = with_derived(&["id_index", "rank"]).await;
+    let (_b, doc, jobs) = with_derived(&["ids", "rank"]).await;
     assert_eq!(jobs, []);
     assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
 }
@@ -2374,7 +2374,7 @@ async fn document_names_statistics() {
 }
 
 // Property (edge: an empty backup): a backup of an installation with no event restores; an id that no event has answers
-// "index incomplete" until the whole rebuild of `id_index`, which has no month to read, and "not found" after it.
+// "index incomplete" until the whole rebuild of `ids`, which has no month to read, and "not found" after it.
 // Source of truth: docs/spec/deploy.md#restore (step 8), the record with no row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_backup_waits_for_the_rebuild() {
@@ -2386,7 +2386,7 @@ async fn empty_backup_waits_for_the_rebuild() {
     assert!(doc.ok, "{doc:?}");
     let unknown = Input::Event(EventId([0xab; 32]));
     assert_eq!(answer(&b, &unknown).await, "incomplete");
-    rebuilt(&b, Locator::IdIndex).await;
+    rebuilt(&b, Locator::Ids).await;
     assert_eq!(answer(&b, &unknown).await, "not found");
     clean(&target).await;
 }
@@ -2403,7 +2403,7 @@ async fn the_first_prune_after_a_restore() {
     let id = run(a.store(), &target, plan(start())).await.unwrap().id;
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &id).await.unwrap();
-    rebuilt(&b, Locator::IdIndex).await;
+    rebuilt(&b, Locator::Ids).await;
     let ch = b.clickhouse();
     let rows = async |table: &str, e: &Event| -> u64 {
         let sql = format!("SELECT count() FROM {table} WHERE id = unhex(?)");

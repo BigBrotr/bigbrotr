@@ -51,7 +51,7 @@ pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], insert_day: i
 }
 
 pub(crate) const ALL: [Locator; 4] = [
-    Locator::IdIndex,
+    Locator::Ids,
     Locator::Tags,
     Locator::ByTime,
     Locator::ByAuthor,

@@ -645,15 +645,15 @@ async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
 
 // Property: the known read names exactly the ids whose copy is at the second of the key, each once, whatever the
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
-// list names the ids with a copy, with their second and kind; one with a row in `id_index` alone, as after a prune
+// list names the ids with a copy, with their second and kind; one with a row in `ids` alone, as after a prune
 // of its month, is not known, but with provenance `off`, where that locator says it. Nothing asked reads nothing. Source
-// of truth: SQL on `copy_changes` and `id_index`.
+// of truth: SQL on `copy_changes` and `ids`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
     const FROM: u64 = 1_796_688_000;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    for table in ["copy_changes", "id_index"] {
+    for table in ["copy_changes", "ids"] {
         let stop = format!("SYSTEM STOP MERGES {table}");
         ch.query(&stop).execute().await.unwrap();
     }
@@ -668,7 +668,7 @@ async fn known_read_equals_the_record() {
         .await
         .unwrap();
         ch.query(&format!(
-            "INSERT INTO id_index SELECT substring(SHA256(toString(number)), 1, 8), {FROM} + number % 100, number % 7, \
+            "INSERT INTO ids SELECT substring(SHA256(toString(number)), 1, 8), {FROM} + number % 100, number % 7, \
              'abcd' FROM numbers({n})"
         ))
         .execute()
@@ -711,7 +711,7 @@ async fn known_read_equals_the_record() {
     ids.push(EventId([9; 32]));
     let pruned = EventId([8; 32]);
     ids.push(pruned);
-    let row = format!("INSERT INTO id_index VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
+    let row = format!("INSERT INTO ids VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
     ch.query(&row).execute().await.unwrap();
     for provenance in [Provenance::All, Provenance::Off] {
         let window = Window::EMPTY;
@@ -819,7 +819,7 @@ async fn a_need_list_reads_the_shorter_way() {
         ),
         // The last id of the month has no row.
         (
-            "id_index",
+            "ids",
             "substring(SHA256(toString(number)), 1, 8), at, 1, 'abcd'",
         ),
     ] {
@@ -888,7 +888,7 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     for part in 0..3 {
         for sql in [
             format!(
-                "INSERT INTO id_index SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
+                "INSERT INTO ids SELECT substring(id, 1, 8), at, kind, 'abcd' FROM ({events}) WHERE number % 3 = {part}"
             ),
             format!(
                 "INSERT INTO copy_changes (created_at, id, relay_url_id, method, with_auth, first, kind) \
@@ -976,7 +976,7 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     );
 
     // Two events that the locator lacks, one of them outside of the piece.
-    ch.query("TRUNCATE TABLE id_index").execute().await.unwrap();
+    ch.query("TRUNCATE TABLE ids").execute().await.unwrap();
     let (_, id, at, kind) = &rows[1];
     let window = Window {
         t_from: *at,
@@ -1002,7 +1002,7 @@ async fn a_need_list_reads_no_range_of_many_months() {
             "SHA256(toString(number)), 1, 'req', false, (20796, now64(3), ''), 1",
         ),
         (
-            "id_index (created_at, id8, kind, pk4)",
+            "ids (created_at, id8, kind, pk4)",
             "substring(SHA256(toString(number)), 1, 8), 1, 'abcd'",
         ),
     ] {

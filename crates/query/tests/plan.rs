@@ -317,13 +317,13 @@ async fn paths_equal_direct() {
         );
         for limit in [1, 500] {
             let (ids, plan) = walk(&q, &filter(&with_limit(&json, limit))).await;
-            assert_eq!(plan, ["id_index"], "{json}");
+            assert_eq!(plan, ["ids"], "{json}");
             assert_eq!(ids, both, "{json}, limit {limit}");
         }
         let count = q.count(&filter(&json), None, ANSWER).await.unwrap();
         assert_eq!(
             (count.count, count.plan.as_str()),
-            (Some(u64::try_from(n).unwrap()), "id_index"),
+            (Some(u64::try_from(n).unwrap()), "ids"),
             "{json}"
         );
     }
@@ -936,7 +936,7 @@ async fn limits_run() {
     let list: Vec<String> = (0..1_000).map(|i| format!("\"30023:{A5}:d{i}\"")).collect();
 
     // 1,000 ids with the 1,000 addresses: 500 current versions and 500 older ones by id give the 500 current ones
-    rebuild(&db, &[Locator::IdIndex, Locator::Tags]).await;
+    rebuild(&db, &[Locator::Ids, Locator::Tags]).await;
     let asked: Vec<String> = db
         .clickhouse()
         .query(&format!(
@@ -964,7 +964,7 @@ async fn limits_run() {
         list.join(", ")
     ));
     let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
-    assert_eq!(page.page.plan, "id_index");
+    assert_eq!(page.page.plan, "ids");
     assert!(page.page.next.is_none());
     assert_eq!(ids_of(&page), both);
     assert_eq!(q.count(&f, None, ANSWER).await.unwrap().count, Some(500));
@@ -992,7 +992,7 @@ async fn limits_run() {
     // budget holds.
     let reader = db.reader().await;
     let of_address = "startsWith(log_comment, 'query address ')";
-    let of_ids = "startsWith(log_comment, 'query id_index ')";
+    let of_ids = "startsWith(log_comment, 'query ids ')";
     let of_versions = "(query LIKE '%PARTITION BY kind, pubkey, address%' OR query LIKE '%min(first_seen)%') \
                        AND query NOT LIKE '%query_log%'";
     for (cond, n, is_all) in [
@@ -1157,7 +1157,7 @@ async fn budget_refuses_before_running() {
         of_versions(&page.unwrap_err(), &json);
         of_versions(&q.count(&f, None, small).await.unwrap_err(), &json);
     }
-    // `ids` with `coordinates`: the `id_index` rows of the note and its body are inside the budget, the versions of the
+    // `ids` with `coordinates`: the `ids` rows of the note and its body are inside the budget, the versions of the
     // address are not
     let json = format!(
         r#"{{"ids": ["{}"], "coordinates": ["30023:{A2}:a"]}}"#,
@@ -1222,7 +1222,7 @@ async fn budget_refuses_before_running() {
     // estimated every time, and `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to
     // `until`, by each path, then by the best one, with its halves for the `since` that fits: 31 down to one second of
     // `by_time`, whose granule never does, and 23 to the last granule of `events`, of 226 rows, and the look for an event in
-    // it. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the versions,
+    // it. The page of `ids` with `coordinates` read the `ids` rows and the body of its id, and ended at the versions,
     // which the engine refused as it did for the pages of the address (below); then the page inside the budget: the estimate of the range of `by_time`, its batch,
     // then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
@@ -1239,10 +1239,10 @@ async fn budget_refuses_before_running() {
     expected.extend([paths[0]; 1 + 23]);
     expected.push("query events_key read");
     expected.extend([
-        "query id_index estimate",
-        "query id_index read",
-        "query id_index estimate",
-        "query id_index read",
+        "query ids estimate",
+        "query ids read",
+        "query ids estimate",
+        "query ids read",
         "query by_time estimate",
         "query by_time read",
         "query by_time read",
@@ -1280,7 +1280,7 @@ async fn budget_refuses_before_running() {
     assert_eq!(failed, ["ExceptionBeforeStart 158"; 5 * 3]);
 }
 
-// Property: a miss while `id_index` waits for its whole rebuild is `503 index-incomplete`, for one event and for a page of
+// Property: a miss while `ids` waits for its whole rebuild is `503 index-incomplete`, for one event and for a page of
 // ids, and so is a list on `tags` then; after the rebuild the same miss is `404`, and an event that the locator lacked is
 // found. Source of truth: docs/spec/api.md#read-paths ("never 404") and the states written here.
 #[tokio::test]
@@ -1306,7 +1306,7 @@ async fn incomplete_not_absent() {
         tags: vec![tag(&["t", "nostr"])],
     };
     run(&db, &insert_events(&[skipped])).await;
-    for l in [Locator::IdIndex, Locator::Tags] {
+    for l in [Locator::Ids, Locator::Tags] {
         testkit::is_whole(db.postgres(), l, false).await;
     }
     let q = query(&db).await;
@@ -1315,7 +1315,7 @@ async fn incomplete_not_absent() {
     for hex in [id_of(2), MISSING.to_owned()] {
         let err = q.event(&id(&hex), None, ANSWER).await.unwrap_err();
         assert!(
-            matches!(&err, ReadError::IndexIncomplete(l) if l.locator == Locator::IdIndex),
+            matches!(&err, ReadError::IndexIncomplete(l) if l.locator == Locator::Ids),
             "{err:?}"
         );
         let p = err.problem();
@@ -1328,7 +1328,7 @@ async fn incomplete_not_absent() {
     let ids = filter(&format!(r#"{{"ids": ["{}", "{MISSING}"]}}"#, id_of(2)));
     assert!(matches!(
         q.events(&ids, Newest::OfAnyDate, None, ANSWER).await,
-        Err(ReadError::IndexIncomplete(l)) if l.locator == Locator::IdIndex
+        Err(ReadError::IndexIncomplete(l)) if l.locator == Locator::Ids
     ));
     // a found id is no miss: the page answers all the same
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
@@ -1348,7 +1348,7 @@ async fn incomplete_not_absent() {
     );
 
     testkit::locate(db.store(), &ALL, "1").await;
-    for l in [Locator::IdIndex, Locator::Tags] {
+    for l in [Locator::Ids, Locator::Tags] {
         testkit::is_whole(db.postgres(), l, true).await;
     }
     assert_eq!(

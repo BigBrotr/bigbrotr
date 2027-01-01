@@ -70,7 +70,7 @@ pub use relays::{RelayFilter, Socket, Sort, collected_relays};
 pub enum LookupError {
     /// No stored event, and the id index is complete (`404 not-found`).
     NotFound,
-    /// No row in an `id_index` that can lack that of a stored event: the record may hold the event
+    /// No row in an `ids` that can lack that of a stored event: the record may hold the event
     /// (`503 index-incomplete`, docs/spec/api.md#read-paths).
     IndexIncomplete(Incomplete),
     /// An author reference (`npub1…`, `nprofile1…`) where an event is asked.
@@ -166,7 +166,7 @@ pub async fn current(
     current.map(|v| v.id).ok_or(LookupError::NotFound)
 }
 
-/// `event` with the hook of a test, awaited once between the look at `id_index` and the first read through it.
+/// `event` with the hook of a test, awaited once between the look at `ids` and the first read through it.
 #[cfg(feature = "testkit")]
 pub async fn event_with(
     store: &Store,
@@ -180,7 +180,7 @@ pub async fn event_with(
 
 /// The event that `input` names, for `event_versions`, `event_seen` and `event_relays`, at `at_ms`: by default W, so what
 /// live brought is in it at once; before the first epoch of collect `now_ms`, the time of the caller. An id goes through
-/// `id_index`; an address gives the current version of its coordinate (docs/spec/data.md#current-state, future rule
+/// `ids`; an address gives the current version of its coordinate (docs/spec/data.md#current-state, future rule
 /// included).
 pub async fn event_head(
     door: impl Into<Door<'_>>,
@@ -246,7 +246,7 @@ async fn head_in(
     let (body, plan, versions) = match input {
         Input::Event(id) | Input::Hex(id) => {
             let body = reads.by_id(&hex::encode(id.0), &before).await?;
-            (body, Plan::IdIndex, None)
+            (body, Plan::Ids, None)
         }
         Input::Address(c) => {
             let (body, versions) = reads.current(c).await?;
@@ -282,8 +282,8 @@ async fn seen_in(
 }
 
 /// The slow door of `event --scan --since D` (docs/spec/cli.md#event): reads `events` by `created_at` from `since`
-/// (Unix seconds), with no `id_index`, so it answers while the id index is rebuilt. The sightings, the presence and
-/// the write relays read through `id_index` (the lookup views), so they are `null` in its document. It reads whole
+/// (Unix seconds), with no `ids`, so it answers while the id index is rebuilt. The sightings, the presence and
+/// the write relays read through `ids` (the lookup views), so they are `null` in its document. It reads whole
 /// months, so no request limits it: the profile of the ClickHouse user holds (docs/spec/api.md#budget).
 pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found, LookupError> {
     let reads = Reads::of(store.into()).await?;
@@ -602,15 +602,12 @@ impl<'s> Reads<'s> {
         Ok(self.door.store.as_of_ms().await?.unwrap_or(0))
     }
 
-    /// The instant of an answer (`Reads::at`), and the look at `id_index` before the reads through it.
+    /// The instant of an answer (`Reads::at`), and the look at `ids` before the reads through it.
     async fn start(&self, at_ms: Option<i64>, now_ms: i64) -> Result<(i64, Look), Error> {
-        tokio::try_join!(
-            self.at(at_ms, now_ms),
-            self.door.store.look(Locator::IdIndex)
-        )
+        tokio::try_join!(self.at(at_ms, now_ms), self.door.store.look(Locator::Ids))
     }
 
-    /// `IndexIncomplete` unless a miss of the id `hex` in `id_index` since the look `before` proves that the record lacks the
+    /// `IndexIncomplete` unless a miss of the id `hex` in `ids` since the look `before` proves that the record lacks the
     /// event (docs/spec/cli.md#exit-codes).
     async fn missed(&self, before: &Look, hex: &str) -> Result<(), LookupError> {
         let of = format!("id8 = substring(unhex('{hex}'), 1, 8)");
@@ -629,7 +626,7 @@ impl<'s> Reads<'s> {
         Ok(before.proves_absence(&later, found))
     }
 
-    /// The body of the id `hex` through `id_index`, after the look `before`.
+    /// The body of the id `hex` through `ids`, after the look `before`.
     async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
         let found: Option<Body> = self
             .query(&format!(
@@ -648,8 +645,8 @@ impl<'s> Reads<'s> {
         }
     }
 
-    /// `IndexIncomplete` where the event of `head` has no sighting because `id_index` hides them. An address finds its body
-    /// by the key of `events`, and the views its sightings and presence through `id_index`: only the row of the event there
+    /// `IndexIncomplete` where the event of `head` has no sighting because `ids` hides them. An address finds its body
+    /// by the key of `events`, and the views its sightings and presence through `ids`: only the row of the event there
     /// tells.
     async fn unseen(&self, head: &Head) -> Result<(), LookupError> {
         if head.plan != Plan::Address {

@@ -363,7 +363,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("refetch --cancel", ""),
         ],
     ),
-    ("rebuild", &[("rebuild id_index", "")]),
+    ("rebuild", &[("rebuild ids", "")]),
     ("reconcile", &[("reconcile", "")]),
     (
         "scrub",

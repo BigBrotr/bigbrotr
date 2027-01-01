@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn an_index_says_how_long() {
         let answer = |progress| {
-            let locator = Locator::IdIndex;
+            let locator = Locator::Ids;
             let problem = ReadError::from(Incomplete { locator, progress }).problem();
             let wait = problem.retry_after_s.unwrap();
             (problem.detail, problem.fix.concat(), wait)

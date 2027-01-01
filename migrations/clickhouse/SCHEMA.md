@@ -320,7 +320,7 @@ SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name
 
 Lookup view. Parameters: id String.
 
-The event {id}, as bb.events: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.
+The event {id}, as bb.events: through ids, then the events key. No row: not stored, or its insert day is not indexed yet.
 
 Answers: Which event has this id?
 
@@ -410,7 +410,7 @@ SELECT kind, count() AS events FROM bb.events_of(author = '74b5e5ee60b911b3e732c
 
 Lookup view. Parameters: kind UInt16.
 
-The newest 100 events of kind {kind}, newest first, as bb.events: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.events with the kind and a created_at range.
+The newest 100 events of kind {kind}, newest first, as bb.events: the newest 100 rows of its list, each read on its own events key range. Older events of a kind: bb.events with the kind and a created_at range.
 
 Answers: What are the newest 100 events of this kind?
 
@@ -757,7 +757,7 @@ SELECT state, count() AS relays FROM bb.relay_urls GROUP BY state ORDER BY relay
 
 Lookup view. Parameters: name String, value String.
 
-The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.
+The events with the single-letter tag {name} = {value}, through the list of the tag. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.
 
 Answers: Which events have this single-letter tag with this value?
 

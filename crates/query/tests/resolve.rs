@@ -51,7 +51,7 @@ async fn table() {
          (2, 'wss://two.example/path', 'clearnet', 0, now64(3), 'seed')",
     )
     .await;
-    rebuild(&db, &[Locator::IdIndex, Locator::ByAuthor]).await;
+    rebuild(&db, &[Locator::Ids, Locator::ByAuthor]).await;
     let q = query(&db).await;
 
     let coordinate = Coordinate {
@@ -127,7 +127,7 @@ async fn table() {
     assert_eq!(reads.statements(&db).await, 0);
 
     // a day that the locators can lack: what is found is an answer, a miss is none
-    for locator in [Locator::IdIndex, Locator::ByAuthor] {
+    for locator in [Locator::Ids, Locator::ByAuthor] {
         testkit::is_whole(db.postgres(), locator, false).await;
     }
     let found = q.resolve(&hex::encode(EVENT), ANSWER).await.unwrap();

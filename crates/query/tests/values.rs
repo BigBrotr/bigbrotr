@@ -35,7 +35,7 @@ async fn quiet_authors() -> TempDb {
     let at = format!("{oldest} + number * 288");
     let tags = "if(number = 17, [['t', 'rare']], [])";
     bodies(&db, "q", 327_680, ["1", author, &at, tags]).await;
-    rebuild(&db, &[Locator::IdIndex, Locator::Tags, Locator::ByTime]).await;
+    rebuild(&db, &[Locator::Ids, Locator::Tags, Locator::ByTime]).await;
     for part in 0..8 {
         run(
             &db,

@@ -40,8 +40,8 @@ restore_s=$(($(date +%s) - t0))
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=|" "$DIR/.env"   # it never writes into the copy
 up "$DIR"
 # No backup holds the locators: maintain makes them again, and an event is read by its id only then.
-until [ "$(pg "$DIR" "SELECT count(*) FROM derived WHERE tbl = 'id_index' AND state = 'ok'")" = 1 ]; do
-  [ $(($(date +%s) - t0)) -lt 86400 ] || acc_fail "id_index is not whole a day after the restore began"; sleep 30
+until [ "$(pg "$DIR" "SELECT count(*) FROM derived WHERE tbl = 'ids' AND state = 'ok'")" = 1 ]; do
+  [ $(($(date +%s) - t0)) -lt 86400 ] || acc_fail "ids is not whole a day after the restore began"; sleep 30
 done
 (cd "$DIR" && docker compose stop maintain) > /dev/null 2>&1
 

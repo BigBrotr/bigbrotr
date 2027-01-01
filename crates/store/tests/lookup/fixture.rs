@@ -209,7 +209,7 @@ fn insert_readings(all: &[Rd]) -> String {
 pub(crate) struct Rec {
     pub(crate) relays: Vec<(u32, String)>,
     pub(crate) events: Vec<Ev>,
-    /// The ids of `events` that `id_index` does not hold.
+    /// The ids of `events` that `ids` does not hold.
     pub(crate) unindexed: Vec<String>,
     pub(crate) sightings: Vec<Sg>,
     pub(crate) readings: Vec<Rd>,
@@ -306,7 +306,7 @@ impl Rec {
                 format!(" WHERE id NOT IN ({})", skip.join(", "))
             };
             out.push(format!(
-                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events{not}"
+                "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events{not}"
             ));
             out.push(format!(
                 "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events{not}"

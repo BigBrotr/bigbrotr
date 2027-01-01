@@ -24,8 +24,8 @@ use common::role::DEADLINE;
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
-/// What `rebuild id_index` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
-const FIRST_LINES: &str = "id_index · from events, one partition at a time\n\
+/// What `rebuild ids` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
+const FIRST_LINES: &str = "ids · from events, one partition at a time\n\
      stop\tsafe\tthe same command, or maintain, starts the table again; until it ends, a read can miss a stored event\n";
 
 /// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
@@ -105,7 +105,7 @@ async fn record(db: &TempDb) -> Vec<&'static str> {
     vec!["before 2020", "2024-11", "2024-12", "2025-01", "from 2040"]
 }
 
-/// The rows that `id_index` must hold, built here from docs/spec/data.md#locators: the first 8 bytes of the id, the
+/// The rows that `ids` must hold, built here from docs/spec/data.md#locators: the first 8 bytes of the id, the
 /// time, the kind and the first 4 bytes of the pubkey of each row of `events`.
 async fn expected(db: &TempDb) -> BTreeSet<String> {
     rows(
@@ -116,11 +116,11 @@ async fn expected(db: &TempDb) -> BTreeSet<String> {
     .await
 }
 
-async fn id_index(db: &TempDb) -> BTreeSet<String> {
+async fn ids(db: &TempDb) -> BTreeSet<String> {
     rows(
         db,
         "SELECT DISTINCT concat(hex(id8), '/', toString(created_at), '/', toString(kind), '/', hex(pk4)) \
-         FROM id_index FINAL",
+         FROM ids FINAL",
     )
     .await
 }
@@ -135,11 +135,11 @@ async fn rows(db: &TempDb, sql: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// A row of `id_index` that no event has: a damaged locator.
+/// A row of `ids` that no event has: a damaged locator.
 async fn stray(db: &TempDb) -> String {
     db.clickhouse()
         .query(
-            "INSERT INTO id_index (id8, created_at, kind, pk4) \
+            "INSERT INTO ids (id8, created_at, kind, pk4) \
              SELECT unhex(repeat('77', 8)), 1, 1, unhex('77777777')",
         )
         .execute()
@@ -159,7 +159,7 @@ async fn state(db: &TempDb) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>)
         .iter()
         .map(|r| r.get(0))
         .collect();
-    (events, id_index(db).await, derived)
+    (events, ids(db).await, derived)
 }
 
 /// The `governor` row of collect with the go-ahead for bulk work.
@@ -211,7 +211,7 @@ async fn beside_collect<T>(
 }
 
 // Property: `rebuild` of a record table (`events`, `copy_changes`), of a name that is no table, of a name with SQL in
-// it or of a locator in upper case exits 2 and names each table that a rebuild takes. The record, `id_index` and the `derived` rows stay as they were. Source of truth:
+// it or of a locator in upper case exits 2 and names each table that a rebuild takes. The record, `ids` and the `derived` rows stay as they were. Source of truth:
 // docs/spec/cli.md#rebuild ("A record table is refused with exit 2") and #exit-codes; the rows written here.
 #[tokio::test]
 async fn refuses_what_no_rebuild_takes() {
@@ -226,13 +226,13 @@ async fn refuses_what_no_rebuild_takes() {
         &["rebuild", "copy_changes"],
         &["rebuild", "nothing"],
         // Hostile: SQL in the name, and a locator in another case, are no table name.
-        &["rebuild", "id_index; TRUNCATE TABLE events"],
-        &["rebuild", "ID_INDEX"],
+        &["rebuild", "ids; TRUNCATE TABLE events"],
+        &["rebuild", "IDS"],
     ] {
         let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         let said = stderr(&out);
-        for table in ["id_index", "by_author"] {
+        for table in ["ids", "by_author"] {
             assert!(said.contains(table), "{args:?}: {said}");
         }
         assert_eq!(state(&db).await, before, "{args:?}");
@@ -254,9 +254,9 @@ async fn refuses_what_no_rebuild_takes() {
     assert_eq!(doc["type"], "/docs/problems#usage");
 }
 
-// Property (restricted): `rebuild id_index` with a file that does not exist, and with a file whose
+// Property (restricted): `rebuild ids` with a file that does not exist, and with a file whose
 // `disk_free_min` has no unit, exits 2 with the reason and the fix, before any engine: without the engine addresses the
-// answer is the same. No `job` row and no `governor` row is written, and the record, `id_index` and `derived` stay as
+// answer is the same. No `job` row and no `governor` row is written, and the record, `ids` and `derived` stay as
 // they were. Source of truth: docs/spec/cli.md#rebuild (the reason, word for word, and "before any engine is reached"),
 // docs/spec/config.md#resources (`disk_free_min` is `"auto"`, a size or a percent), the rows by SQL.
 #[tokio::test]
@@ -268,7 +268,7 @@ async fn refused_without_a_checked_file() {
     let malformed = config(&db, Some("200"));
     for file in [malformed.with_extension("missing"), malformed] {
         for engines in [true, false] {
-            let args = ["rebuild", "id_index", "--json"];
+            let args = ["rebuild", "ids", "--json"];
             let mut run = command("bigbrotr", db.name(), &file, &args);
             if !engines {
                 run.env_remove("BIGBROTR_CLICKHOUSE_URL")
@@ -301,7 +301,7 @@ async fn refused_without_a_checked_file() {
     assert_eq!(state(&db).await, before);
 }
 
-// Property: with no session on the collect lock, `rebuild id_index` asks for the go-ahead with a governor tick
+// Property: with no session on the collect lock, `rebuild ids` asks for the go-ahead with a governor tick
 // of its own under the `disk_free_min` of the file of `-c`: a value above the free space puts the tick under the
 // collection guard, so the process writes a `governor` row with that guard, `bulk = stop` and no `collect` key, and
 // rebuilds no month: the table is empty and the run has printed only its first line when the test ends the process. The
@@ -325,7 +325,7 @@ async fn alone_ticks_with_the_file_value() {
         &db,
         Some(&format!("{}GB", free.div_ceil(1_000_000_000).max(1))),
     );
-    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "id_index"])
+    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "ids"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -348,13 +348,13 @@ async fn alone_ticks_with_the_file_value() {
     assert_eq!((row.guard, row.bulk), (Guard::Collection, Bulk::Stop));
     assert!(row.stages.get("collect").is_none(), "{}", row.stages);
     assert_eq!(String::from_utf8(out.stdout).unwrap(), FIRST_LINES);
-    assert_eq!(id_index(&db).await, BTreeSet::new());
-    assert_eq!(state(&db).await.2, ["id_index/rebuilding"]);
+    assert_eq!(ids(&db).await, BTreeSet::new());
+    assert_eq!(state(&db).await.2, ["ids/rebuilding"]);
 }
 
-// Property: `rebuild id_index` on a record of three months and both overflow partitions, with a stray row in
-// `id_index` and none for the record, prints its first lines, one line per month oldest first, then the last line with
-// the count of months; exits 0; and `id_index` then equals the build from `events` by this test's SQL. `--json` prints
+// Property: `rebuild ids` on a record of three months and both overflow partitions, with a stray row in
+// `ids` and none for the record, prints its first lines, one line per month oldest first, then the last line with
+// the count of months; exits 0; and `ids` then equals the build from `events` by this test's SQL. `--json` prints
 // one `bigbrotr.maintain.rebuild/1` with the same months. Source of truth: docs/spec/cli.md#rebuild,
 // docs/spec/statistics.md#rebuild ("Locators"), the rows of docs/spec/data.md#locators built here with SQL.
 #[tokio::test]
@@ -365,11 +365,11 @@ async fn command_at_the_top_level() {
     let planted = stray(&db).await;
     let want = expected(&db).await;
     assert_eq!(want.len(), 6);
-    assert_eq!(id_index(&db).await, BTreeSet::from([planted]));
+    assert_eq!(ids(&db).await, BTreeSet::from([planted]));
 
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "ids"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(id_index(&db).await, want);
+    assert_eq!(ids(&db).await, want);
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), months.len() + 3, "{text}");
@@ -380,9 +380,9 @@ async fn command_at_the_top_level() {
         assert!(cells[2].parse::<f64>().is_ok(), "{line}");
     }
     let last: Vec<&str> = lines[months.len() + 2].split('\t').collect();
-    assert_eq!(last[..3], ["id_index", "rebuilt", "5"], "{text}");
+    assert_eq!(last[..3], ["ids", "rebuilt", "5"], "{text}");
 
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "ids", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let raw = String::from_utf8(out.stdout).unwrap();
     assert_eq!(raw.lines().count(), 1, "{raw}");
@@ -391,7 +391,7 @@ async fn command_at_the_top_level() {
         "{raw}"
     );
     let doc: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(doc["table"], "id_index");
+    assert_eq!(doc["table"], "ids");
     let named: Vec<&str> = doc["months"]
         .as_array()
         .unwrap()
@@ -399,7 +399,7 @@ async fn command_at_the_top_level() {
         .map(|m| m["month"].as_str().unwrap())
         .collect();
     assert_eq!(named, months);
-    assert_eq!(id_index(&db).await, want);
+    assert_eq!(ids(&db).await, want);
     let schema = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["schema", "json", "maintain.rebuild"])
         .output()
@@ -465,7 +465,7 @@ async fn by_arrival_at_the_top_level() {
     assert_eq!(state(&db).await.2, ["by_arrival/ok"]);
 }
 
-// Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote.
+// Property: SIGINT after the first month of `rebuild ids` ends it with exit 130 and the text of what it wrote.
 // While it runs and after the stop, the state of the table is `rebuilding`, `event` finds the event of that month, and
 // for an event of a month not read yet, as for an id that no event has, it exits 1 with `index-incomplete` and the share
 // of the months that are done, never 4. The
@@ -488,7 +488,7 @@ async fn interrupted_then_again() {
         .await
         .unwrap();
     let file = config(&db, None);
-    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "id_index"])
+    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "ids"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -519,7 +519,7 @@ async fn interrupted_then_again() {
         let incomplete = (1, kind, Value::from(100 / months.len()));
         let want = [found.clone(), incomplete.clone(), incomplete];
         assert_eq!(answers(), want, "{when}");
-        assert_eq!(state(&db).await.2, ["id_index/rebuilding"], "{when}");
+        assert_eq!(state(&db).await.2, ["ids/rebuilding"], "{when}");
     };
     reads("while it runs").await;
     let pid = child.id().to_string();
@@ -535,28 +535,28 @@ async fn interrupted_then_again() {
         .unwrap();
     assert_eq!(code, Some(130), "{said}");
     assert!(
-        said.contains("rebuild id_index stopped: 1 month is in the table"),
+        said.contains("rebuild ids stopped: 1 month is in the table"),
         "{said}"
     );
-    assert!(said.contains("bigbrotr rebuild id_index"), "{said}");
+    assert!(said.contains("bigbrotr rebuild ids"), "{said}");
     reads("after the stop").await;
 
     db.postgres()
         .batch_execute("DROP VIEW governor; ALTER TABLE governor_row RENAME TO governor")
         .await
         .unwrap();
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "ids", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["stop"]["state"], "safe", "{doc}");
-    assert_eq!(id_index(&db).await, expected(&db).await);
-    assert_eq!(state(&db).await.2, ["id_index/ok"]);
+    assert_eq!(ids(&db).await, expected(&db).await);
+    assert_eq!(state(&db).await.2, ["ids/ok"]);
     let unknown = (4, Value::from("/docs/problems#not-found"), Value::Null);
     assert_eq!(answers(), [found.clone(), found, unknown]);
 }
 
-// Property (race): while another session holds the job lock `rebuild:id_index`, `rebuild id_index` exits 1,
-// says that a rebuild of the table runs, and changes no row of the record, of `id_index` or of `derived`; once the
+// Property (race): while another session holds the job lock `rebuild:ids`, `rebuild ids` exits 1,
+// says that a rebuild of the table runs, and changes no row of the record, of `ids` or of `derived`; once the
 // lock is free the same command runs. Source of truth: docs/spec/data.md#postgresql ("Job lock": a second runner
 // exits), docs/spec/cli.md#exit-codes (1: a retry later can succeed); the lock taken here with the SQL of the spec.
 #[tokio::test]
@@ -567,41 +567,35 @@ async fn second_runner_exits() {
     let planted = stray(&db).await;
     let held = db
         .postgres()
-        .query_one(
-            "SELECT pg_try_advisory_lock(hashtext('rebuild:id_index'))",
-            &[],
-        )
+        .query_one("SELECT pg_try_advisory_lock(hashtext('rebuild:ids'))", &[])
         .await
         .unwrap();
     assert!(held.get::<_, bool>(0));
     let before = state(&db).await;
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "ids", "--json"]).await;
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
-        stderr(&out).contains("a rebuild of id_index runs in another process"),
+        stderr(&out).contains("a rebuild of ids runs in another process"),
         "{}",
         stderr(&out)
     );
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["type"], "/docs/problems#rebuild-running");
     assert_eq!(state(&db).await, before);
-    assert!(id_index(&db).await.contains(&planted));
+    assert!(ids(&db).await.contains(&planted));
 
     db.postgres()
-        .query_one(
-            "SELECT pg_advisory_unlock(hashtext('rebuild:id_index'))",
-            &[],
-        )
+        .query_one("SELECT pg_advisory_unlock(hashtext('rebuild:ids'))", &[])
         .await
         .unwrap();
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "ids"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(id_index(&db).await, expected(&db).await);
+    assert_eq!(ids(&db).await, expected(&db).await);
 }
 
 // Property (restricted): as the SQL user `census`, which may not write the locators or `derived_state`, `rebuild
-// id_index` with a checked file exits 2 with the privilege problem (a retry without a change fails again), and
-// `id_index` and the `derived` rows stay as they were. Source of truth: the grants of the migrations (the store test
+// ids` with a checked file exits 2 with the privilege problem (a retry without a change fails again), and
+// `ids` and the `derived` rows stay as they were. Source of truth: the grants of the migrations (the store test
 // `rebuild_as_the_sql_users`), docs/spec/cli.md#exit-codes.
 #[tokio::test]
 async fn restricted_user_changes_nothing() {
@@ -615,7 +609,7 @@ async fn restricted_user_changes_nothing() {
         &db.user("census"),
         db.name(),
         &config(&db, None),
-        &["rebuild", "id_index", "--json"],
+        &["rebuild", "ids", "--json"],
     )
     .output()
     .unwrap();

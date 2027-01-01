@@ -517,7 +517,7 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
     let orphans: Vec<_> = orphans.into_iter().map(|line| vec![line]).collect();
     s.row("orphans", &orphans);
     let mut index = vec![
-        vec!["no backup holds them: maintain builds each one again, id_index".to_owned()],
+        vec!["no backup holds them: maintain builds each one again, ids".to_owned()],
         vec!["first and by_arrival last; until then a search that misses says".to_owned()],
         vec!["\"index incomplete\", never \"not found\"".to_owned()],
         vec!["to build one now: bigbrotr rebuild <index>".to_owned()],

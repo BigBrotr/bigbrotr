@@ -85,7 +85,7 @@ async fn envelope_schema() {
     )[0]
     .clone();
     for (fields, plan) in [
-        (format!(r#""ids": ["{id}"]"#), "id_index"),
+        (format!(r#""ids": ["{id}"]"#), "ids"),
         (format!(r#""coordinates": ["30023:{A1}:a"]"#), "address"),
         (
             format!(r#""authors": ["{A1}"], "kinds": [1]"#),

@@ -26,7 +26,7 @@ WITH
     FROM ids AS i INNER JOIN (
       SELECT DISTINCT created_at, id, kind FROM bigbrotr.events
       WHERE pubkey = {P} AND id IN (SELECT id FROM ids)
-        AND (kind, created_at) IN (SELECT kind, created_at FROM bigbrotr.id_index
+        AND (kind, created_at) IN (SELECT kind, created_at FROM bigbrotr.ids
                                    WHERE id8 IN (SELECT toFixedString(substring(id, 1, 8), 8) FROM ids))) AS e
       ON e.id = i.id
     UNION ALL

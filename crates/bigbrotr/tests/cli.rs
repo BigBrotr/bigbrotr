@@ -390,18 +390,18 @@ async fn migrate_applies_once() {
 // docs/spec/cli.md#command-tree (`maintain`, `rebuild <table>`) and #exit-codes.
 #[test]
 fn maintain_takes_no_subcommand() {
-    let out = bigbrotr(&["maintain", "rebuild", "id_index"], &[]);
+    let out = bigbrotr(&["maintain", "rebuild", "ids"], &[]);
     assert_eq!(out.status.code(), Some(2));
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(
         said.contains("tip: a command of this name exists: 'bigbrotr rebuild'"),
         "{said}"
     );
-    let out = bigbrotr(&["maintain", "id_index"], &[]);
+    let out = bigbrotr(&["maintain", "ids"], &[]);
     assert_eq!(out.status.code(), Some(2));
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(!said.contains("tip:"), "{said}");
-    refuses(&["maintain", "rebuild", "id_index"], "usage");
+    refuses(&["maintain", "rebuild", "ids"], "usage");
 }
 
 /// The lock of `migrate`, "bbmigrat": the `pg_advisory_lock` key that every run takes before it reads the ledgers
@@ -896,7 +896,7 @@ fn v03_tree() {
         &["upgrade", "0.5"],
         &["upgrade", "0.5.0", "--from", &file],
         &["rebuild"],
-        &["maintain", "rebuild", "id_index"],
+        &["maintain", "rebuild", "ids"],
         &["completions", "tcsh"],
         &["census", "discover"],
         &["census", "--interval", "60"],

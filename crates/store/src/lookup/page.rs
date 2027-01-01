@@ -314,7 +314,7 @@ pub(super) async fn relays(
         items: Vec::new(),
         missing: Missing::default(),
         next: None,
-        plan: super::Plan::IdIndex.as_str().to_owned(),
+        plan: super::Plan::Ids.as_str().to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
         links: Links::default(),

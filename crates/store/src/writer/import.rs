@@ -18,8 +18,8 @@ use tokio_postgres::{Client, GenericClient};
 use super::doubt::Blocks;
 use super::{
     COMMIT_CEILING, ChangeRow, Epoch, EventRow, Found, ImportIds, PresenceChange, by_arrival_rows,
-    by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
-    level_value, registry_rows, row_bytes, send, tag_rows,
+    by_author_rows, by_time_rows, content_len, copied_ids, ids_rows, insert_client, level_value,
+    registry_rows, row_bytes, send, tag_rows,
 };
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
@@ -152,12 +152,15 @@ impl Store {
         let since = self.disk.since();
         let writer = BodyWriter::Import(run);
         let mut blocks = Blocks::of(&lock.pg, run).await?;
-        while !blocks.is_done() {
-            // A removal goes between two slices.
-            blocks.next(&self.copy_door().await?).await?;
-        }
-        if !blocks.numbers().is_empty() {
+        while !blocks.numbers().is_empty() {
+            while !blocks.is_done() {
+                // A removal goes between two slices.
+                blocks.next(&self.copy_door().await?).await?;
+            }
             self.disk.sync(since).await?;
+            if blocks.on_disk() {
+                break;
+            }
         }
         let freed = open_epoch::release(&lock.pg, writer).await?;
         if freed > 0 {
@@ -516,11 +519,11 @@ impl ImportWriter {
         self.insert_refs(lock, "events", &bodies).await?;
         self.wait_for_disk(since, waited, waits).await?;
         let changes: Vec<&ChangeRow> = epoch.changes.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
+        let (ids, tags) = (ids_rows(epoch, found), tag_rows(epoch, found));
         let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
         tokio::try_join!(
             self.insert_refs(lock, "copy_changes", &changes),
-            self.insert(lock, "id_index", &id_index),
+            self.insert(lock, "ids", &ids),
             self.insert(lock, "tags", &tags),
             self.insert(lock, "by_time", &by_time),
             self.insert(lock, "by_author", &by_author),

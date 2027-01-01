@@ -313,7 +313,7 @@ struct Absent {
     ids: Vec<EventId>,
     /// `kind:pubkey:d`.
     coordinates: Vec<String>,
-    /// The look at `id_index` before the read of the ids.
+    /// The look at `ids` before the read of the ids.
     before: Option<Look>,
 }
 
@@ -1041,7 +1041,7 @@ impl<'q> Reads<'q> {
             ..Filter::default()
         };
         if !others.ids.is_empty() {
-            absent.before = Some(self.q.look(Locator::IdIndex).await?);
+            absent.before = Some(self.q.look(Locator::Ids).await?);
             let stored = self.stored(&others).await.map_err(|e| match e {
                 ReadError::QueryTooBroad { budget, cause, .. } => ReadError::QueryTooBroad {
                     budget,
@@ -1069,7 +1069,7 @@ impl<'q> Reads<'q> {
         self.bodies(f, None, &locs, &Member::Filter).await
     }
 
-    /// The `not_found` of a page: `absent` without the ids that the page has. `503 index-incomplete` when `id_index` did
+    /// The `not_found` of a page: `absent` without the ids that the page has. `503 index-incomplete` when `ids` did
     /// not hold every stored event: an id is then missed, not absent. So is one that is being stored, but in a walk by
     /// arrival, whose `f` is `None`: its next page has it.
     async fn not_found(
@@ -1106,7 +1106,7 @@ impl<'q> Reads<'q> {
     ) -> Result<(), ReadError> {
         self.find_relay(f).await?;
         match plan::fixed(f) {
-            Some(Plan::IdIndex) => take(self.by_ids(f, page).await?),
+            Some(Plan::Ids) => take(self.by_ids(f, page).await?),
             Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
             // `by_arrival` reads it
             Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
@@ -1670,8 +1670,8 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// `ids`: their `id_index` rows, then their bodies; with `coordinates` too, only the bodies that are the current
-    /// version of an asked coordinate. A miss in an incomplete `id_index` is `503 index-incomplete`: the record may
+    /// `ids`: their rows of the table `ids`, then their bodies; with `coordinates` too, only the bodies that are the current
+    /// version of an asked coordinate. A miss in an incomplete table `ids` is `503 index-incomplete`: the record may
     /// hold the event.
     async fn by_ids<T: Item>(
         &mut self,
@@ -1699,10 +1699,10 @@ impl<'q> Reads<'q> {
         self.standing(f, rows).await
     }
 
-    /// The `id_index` rows of the ids of `f`.
+    /// The rows of the table `ids` of the ids of `f`.
     async fn locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
         let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
-        let sql = [id_index(&prefixes)];
+        let sql = [places_of(&prefixes)];
         self.expect(&sql, f, of_keys(prefixes.len(), OF_BODY))
             .await?;
         self.read(&sql[0], f).await
@@ -1710,7 +1710,7 @@ impl<'q> Reads<'q> {
 
     /// The same, when none of the ids can be missing from the locator alone.
     async fn all_locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
-        let before = self.q.look(Locator::IdIndex).await?;
+        let before = self.q.look(Locator::Ids).await?;
         let locs = self.locs(f).await?;
         let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
         let ids = f.ids.iter().map(|i| hex::encode(&i.0[..8]));
@@ -1739,8 +1739,8 @@ impl<'q> Reads<'q> {
         let authors = (!authors.is_empty()).then(|| one_of("pk4", &authors));
         let conditions = [of_kinds("kind", f), authors].into_iter().flatten();
         let conditions: String = conditions.map(|c| format!(" AND {c}")).collect();
-        let look = self.q.look(Locator::IdIndex).await?;
-        let sql = [id_index(&ids) + &conditions];
+        let look = self.q.look(Locator::Ids).await?;
+        let sql = [places_of(&ids) + &conditions];
         self.expect(&sql, f, of_keys(f.ids.len(), OF_BODY)).await?;
         let locs: Vec<Loc> = self.read(&sql[0], f).await?;
         let unfound = self.unfound.get_or_insert_with(|| Unfound {
@@ -2142,18 +2142,18 @@ fn not_in<'a>(asked: &'a [EventId], known: &HashSet<&str>) -> impl Iterator<Item
         .filter(|id| !known.contains(hex::encode(id.0).as_str()))
 }
 
-/// The read of the `id_index` rows of these id prefixes (16 hex characters each).
-fn id_index(prefixes: &[String]) -> String {
+/// The read of the `ids` rows of these id prefixes (16 hex characters each).
+fn places_of(prefixes: &[String]) -> String {
     let list = prefixes.iter().map(|p| format!("unhex('{p}')"));
     format!(
         "SELECT DISTINCT kind, created_at, lower(hex(pk4)) AS pk, lower(hex(id8)) AS idp \
-         FROM bigbrotr.id_index WHERE id8 IN ({})",
+         FROM bigbrotr.ids WHERE id8 IN ({})",
         join(list)
     )
 }
 
 /// The read of the `by_time` rows of these sightings: the newest events of a relay are neighbours there, and anywhere in
-/// `id_index`.
+/// `ids`.
 fn by_time(seen: &[Seen]) -> String {
     let key = |s: &Seen| {
         format!(
@@ -2434,7 +2434,7 @@ fn tag_param(letter: char) -> String {
     format!("tv_{}", u32::from(letter))
 }
 
-/// The 8-byte prefix of an id in lower-case hex, as `id_index` and `by_time` hold it.
+/// The 8-byte prefix of an id in lower-case hex, as `ids` and `by_time` hold it.
 fn prefix(id: &str) -> String {
     id.chars().take(16).collect()
 }

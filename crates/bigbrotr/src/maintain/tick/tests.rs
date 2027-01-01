@@ -1078,7 +1078,7 @@ async fn derived_lag() {
     };
     put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
     put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
-    put("id_index", checkpoint::State::Failed, NOW - 2 * HOUR).await;
+    put("ids", checkpoint::State::Failed, NOW - 2 * HOUR).await;
 
     let url = db.postgres_url();
     let mut m = maintain(&db, &url, courier(None, None)).await;

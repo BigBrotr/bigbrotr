@@ -105,7 +105,7 @@ async fn two_queue_at_once() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let own = second(&db).await;
-    let name = [String::from("rebuild:id_index")];
+    let name = [String::from("rebuild:ids")];
     pg.batch_execute("BEGIN").await.unwrap();
     job::queue(pg, &name, &json!({ "by": 1 })).await.unwrap();
     let args = json!({ "by": 2 });

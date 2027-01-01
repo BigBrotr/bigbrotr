@@ -1043,7 +1043,7 @@ mod one_sync {
         "events",
         "copy_changes",
         "readings",
-        "id_index",
+        "ids",
         "tags",
         "by_time",
         "by_author",
@@ -1279,10 +1279,7 @@ mod one_sync {
             // The copies, and the one that a reading found gone.
             let changes = "SELECT count() FROM copy_changes FINAL";
             assert_eq!(ch_count(&db, changes).await, 41);
-            assert_eq!(
-                ch_count(&db, "SELECT count() FROM id_index FINAL").await,
-                20
-            );
+            assert_eq!(ch_count(&db, "SELECT count() FROM ids FINAL").await, 20);
             assert_eq!(ch_count(&db, "SELECT count() FROM readings FINAL").await, 3);
             assert_eq!(pg_count(&db, "SELECT events FROM seen").await, 20);
             let acknowledged = pg_count(&db, "SELECT epoch FROM batch").await;
@@ -1481,7 +1478,7 @@ mod one_sync {
         let wrong = ch.query("SELECT toUInt8('')").execute().await;
         wrong.unwrap_err();
         assert_eq!(tick(&db, HOUR).await, [""; 0]);
-        for (table, in_the_wait) in [("by_arrival", true), ("id_index", false)] {
+        for (table, in_the_wait) in [("by_arrival", true), ("ids", false)] {
             let part = damage(&db, table, CODEC).await;
             let read = format!("SELECT * FROM {table} FORMAT Null");
             let took = loop {
@@ -1676,7 +1673,7 @@ mod one_sync {
         assert_eq!(pg_count(&db, BATCHES).await, 5);
     }
 
-    // Property: while a journal of collect holds an epoch, an id of it that `id_index` lacks is answered "index incomplete",
+    // Property: while a journal of collect holds an epoch, an id of it that `ids` lacks is answered "index incomplete",
     // never "not found", with no open number too: a power cut took the row of an acknowledged epoch of live, and maintain
     // freed the number of an epoch of history that a collect left before its locators. An import took later numbers. After
     // the next start each id is found, and one that nobody sent is not. Source of truth: the events of this test.
@@ -1692,13 +1689,13 @@ mod one_sync {
         let Lanes { mut live, mut bulk } = db.writers().await;
         let mut of_live = walk(0, &events[..10], &relays, 1_000);
         testkit::commit(&mut live, &mut of_live).await.unwrap();
-        refuse(&db, "id_index").await;
+        refuse(&db, "ids").await;
         disk.answers(Ok(()));
         let mut of_history = walk(0, &events[10..20], &relays, 2_000);
         assert!(testkit::commit(&mut bulk, &mut of_history).await.is_err());
         drop((live, bulk));
-        allow(&db, "id_index").await;
-        let cut = "TRUNCATE TABLE id_index";
+        allow(&db, "ids").await;
+        let cut = "TRUNCATE TABLE ids";
         db.clickhouse().query(cut).execute().await.unwrap();
         // The session of the writer that was dropped ends a moment later.
         let freed = loop {
@@ -2026,13 +2023,7 @@ mod one_sync {
             });
             let counts = async || {
                 let mut counts = Vec::new();
-                for table in [
-                    "events",
-                    "by_arrival",
-                    "copy_changes",
-                    "id_index",
-                    "readings",
-                ] {
+                for table in ["events", "by_arrival", "copy_changes", "ids", "readings"] {
                     counts.push(ch_count(&db, &format!("SELECT count() FROM {table}")).await);
                 }
                 counts

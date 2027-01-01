@@ -244,8 +244,9 @@ async fn stored(
             must_have_copy(),
             kept::unnamed(&format!("created_at IN ({times})")),
             any(&|b| format!(
-                "(kind = {} AND startsWith(pubkey, unhex('{}')) AND {})",
+                "(kind = {} AND pk4 = unhex('{}') AND startsWith(pubkey, unhex('{}')) AND {})",
                 b.kind,
+                &b.pubkey[..8],
                 b.pubkey,
                 key(b)
             )),

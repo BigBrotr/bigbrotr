@@ -59,14 +59,7 @@ async fn fixture() -> TempDb {
     rebuild(&db, &ALL).await;
     merge(
         &db,
-        &[
-            "events",
-            "sightings",
-            "id_index",
-            "tags",
-            "by_time",
-            "by_author",
-        ],
+        &["events", "sightings", "ids", "tags", "by_time", "by_author"],
     )
     .await;
     db

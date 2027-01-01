@@ -38,7 +38,7 @@ flowchart LR
     relays[(relay_urls / hosts / relay_state_log / relay_of_url)]
   end
   subgraph DER[ClickHouse derived, rebuilt by SQL]
-    loc[id_index / tags / by_time / by_author / by_arrival]
+    loc[ids / tags / by_time / by_author / by_arrival]
     stats[statistics and coverage tables]
     census[relay_latest / relay_health_day]
   end
@@ -57,7 +57,7 @@ flowchart LR
 | `readings` | one reading of a URL: live or a past time, how far it got, why it ended | `(relay_url_id, started_at, looks_at)` | ≪ 1 |
 | `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, written_by, host, relay_url_id, at)` | — |
-| `id_index`, `tags`, `by_time`, `by_author`, `by_arrival` | locators into the `events` key; `by_arrival` keeps the last 35 days (default) | by id, tag, kind and time, author and time, arrival | 1, 2.86, 1, 1, 1 |
+| `ids`, `tags`, `by_time`, `by_author`, `by_arrival` | locators into the `events` key; `by_arrival` keeps the last 35 days (default) | by id, tag, kind and time, author and time, arrival | 1, 2.86, 1, 1, 1 |
 | statistics tables | counts per insert day, exact by `FINAL` or `GROUP BY` | see [spec/statistics.md](spec/statistics.md) | — |
 
 Rules that hold the model together:
@@ -79,7 +79,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 | `events`, the default levels (`encrypted = "lean"`) | about 282 (estimate from measured shares, [spec/data.md#kind-groups](spec/data.md#kind-groups)) |
 | `sightings`, one row per canonical relay | 52.1 (measured: 5.38 B per row × 9.69) |
 | `sightings`, one row per address, as an import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
-| locators | 75.8 (measured: `id_index` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
+| locators | 75.8 (measured: `ids` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
 | statistics | 40.8 (measured: 6.82 GB on the test corpus, with fewer tables than today) |
 | `samples` | about 4 (estimate: 40.3 B per row, measured on synthetic rows, [spec/data.md#samples](spec/data.md#samples)) |
 

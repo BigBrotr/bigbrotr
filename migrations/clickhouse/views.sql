@@ -590,19 +590,16 @@ COMMENT 'The keys of the newest run of the ranking that converged, from the poin
 -- statement asks for no mark.
 CREATE OR REPLACE VIEW event_found AS
 WITH
-  -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
+  -- the ids rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
   (SELECT groupArray((kind, created_at, pk4)) FROM (
-     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index WHERE id8 = substring(unhex({id:String}), 1, 8)
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids WHERE id8 = substring(unhex({id:String}), 1, 8)
      LIMIT 8)) AS l
 SELECT e.*, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                 concat(toString(kind), ':', lower(hex(pubkey)), ':',
                        if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
 FROM bigbrotr.events AS e FINAL
--- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
--- prefix from startsWith, one term per row; PREWHERE, for with FINAL the engine reads every column of the granule else
-PREWHERE (startsWith(e.pubkey, l[1].3) OR startsWith(e.pubkey, l[2].3) OR startsWith(e.pubkey, l[3].3) OR startsWith(e.pubkey, l[4].3)
-       OR startsWith(e.pubkey, l[5].3) OR startsWith(e.pubkey, l[6].3) OR startsWith(e.pubkey, l[7].3) OR startsWith(e.pubkey, l[8].3))
-  AND has(l, (e.kind, e.created_at, substring(e.pubkey, 1, 4)))
+-- PREWHERE, for with FINAL the engine reads every column of the granule else
+PREWHERE has(l, (e.kind, e.created_at, e.pk4))
   AND e.id = unhex({id:String})
 SETTINGS do_not_merge_across_partitions_select_final = 1;
 
@@ -632,7 +629,7 @@ WITH
     WHERE kind = 5 AND pubkey IN (SELECT pubkey FROM page) AND t[1] IN ('e', 'a')
       AND t[2] IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page) AND t[2] != ''
       AND created_at IN (
-        SELECT created_at FROM bigbrotr.tags
+        SELECT created_at FROM bigbrotr.lists
         WHERE name IN ('e', 'a') AND kind = 5 AND pk4 IN (SELECT substring(pubkey, 1, 4) FROM page)
           AND value IN (SELECT arrayJoin([lower(hex(id)), coordinate]) FROM page))
     UNION ALL
@@ -662,7 +659,7 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
        toBool(if(e.id IN (SELECT id FROM requests WHERE tk = 'v'), true, if(asked, false, NULL))) AS vanish_requested
 FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The event {id}, as bb.events: through id_index, then the events key. No row: not stored, or its insert day is not indexed yet.';
+COMMENT 'The event {id}, as bb.events: through ids, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
 -- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. A removed
 -- month cuts a reading in pieces, but not for the kinds 0, 3, 5, 62 and 10002, which no month takes. What a reading
@@ -727,7 +724,7 @@ CREATE OR REPLACE VIEW bb.copy_changes_of (
   noticed_at DateTime64(3)    COMMENT 'When it was noticed first, UTC milliseconds.',
   delay_ms   Nullable(Int64)  COMMENT 'noticed_at - created_at in milliseconds, for an event that first came live here; else NULL.'
 ) AS
-WITH loc AS (SELECT created_at FROM bigbrotr.id_index
+WITH loc AS (SELECT created_at FROM bigbrotr.ids
              WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
 SELECT lower({id:String}) AS id, r.relay AS relay, r.url AS url, g.change_number AS change_number,
        multiIf(g.change_number = 0, 'found', g.change_number % 2 = 1, 'not_found', 'found_again') AS state,
@@ -766,11 +763,11 @@ WITH
                     concat(toString(kind), ':', lower(hex(pubkey)), ':',
                            if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
     FROM bigbrotr.events AS e FINAL
-    WHERE e.pubkey = unhex({author:String})
+    WHERE e.pk4 = substring(unhex({author:String}), 1, 4) AND e.pubkey = unhex({author:String})
       AND (has({kinds:Array(UInt16)}, e.kind)                     -- the events key, per kind
-           OR (empty({kinds:Array(UInt16)})                       -- every kind: through by_author
-               AND (e.kind, e.created_at) IN (SELECT kind, created_at FROM bigbrotr.by_author
-                                              WHERE pk8 = substring(unhex({author:String}), 1, 8))))),
+           OR (empty({kinds:Array(UInt16)})                       -- every kind: through the list of the author
+               AND (e.kind, e.created_at) IN (SELECT kind, created_at FROM bigbrotr.lists
+                                              WHERE name = '.' AND value = substring(unhex({author:String}), 1, 8))))),
   -- the requests that name a row of the page: its id, its coordinate or its author, as in bb.events
   requests AS (
     SELECT p.id AS id, d.tk AS tk
@@ -811,18 +808,18 @@ CREATE OR REPLACE VIEW bb.feed (
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
 ) AS
 WITH
-  -- The newest 100 locator rows of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
+  -- The newest 100 rows of the list of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
   -- raise and a rebuilt day each write it again), and it counts once: the read goes in key order from the end of each
   -- part, the copies of a row meet in the merge of the parts, and the read stops at row 100. So it reads the copies of
   -- those 100 rows and about 2 granules of each part, never the kind. The first two settings do that: with no LIMIT at
   -- the read (DISTINCT stops it), the engine buffers each part before the merge (2.1 M rows read of 3 M) and reads
   -- blocks of 65,409 rows (162,000 of 1.2 M). The other three are the defaults of the engine: a caller that sets one
-  -- to 0 would turn the read in key order off and read every by_time row of the kind. A setting of this SELECT wins
+  -- to 0 would turn the read in key order off and read the whole list of the kind. A setting of this SELECT wins
   -- over the caller's; on the inner SELECT the three have no effect (measured).
-  (SELECT groupArray((created_at, id8, pk4)) FROM (
-     SELECT DISTINCT created_at, id8, pk4 FROM bigbrotr.by_time WHERE kind = {kind:UInt16}
-     ORDER BY created_at DESC, id8 DESC, pk4 DESC LIMIT 100)
-   SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024,   -- a block is one granule of by_time
+  (SELECT groupArray((created_at, pk4, id4)) FROM (
+     SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists WHERE name = ':' AND value = toString({kind:UInt16})
+     ORDER BY created_at DESC, kind DESC, pk4 DESC, id4 DESC LIMIT 100)
+   SETTINGS read_in_order_use_buffering = 0, max_block_size = 2048,   -- a block is one granule of lists
             optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1) AS n,
   (SELECT max(done_insert_day) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked,
   page AS (
@@ -830,47 +827,9 @@ WITH
                     concat(toString(kind), ':', lower(hex(pubkey)), ':',
                            if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
     FROM bigbrotr.events AS e FINAL
-    -- One key range of events per locator row: the kind, the pubkey prefix pk4, and created_at, which the engine takes
-    -- from the tuple in has(n, ...). It finds no key range through substring(pubkey, 1, 4) or an array of prefixes, only
-    -- through a constant prefix in startsWith: so one term per row, and the rows read do not grow with the kind. A row of
-    -- n that does not exist is a tuple of zeros: its range holds no row of n.
     WHERE e.kind = {kind:UInt16}
-      AND (startsWith(e.pubkey, n[1].3) OR startsWith(e.pubkey, n[2].3) OR startsWith(e.pubkey, n[3].3)
-           OR startsWith(e.pubkey, n[4].3) OR startsWith(e.pubkey, n[5].3) OR startsWith(e.pubkey, n[6].3)
-           OR startsWith(e.pubkey, n[7].3) OR startsWith(e.pubkey, n[8].3) OR startsWith(e.pubkey, n[9].3)
-           OR startsWith(e.pubkey, n[10].3) OR startsWith(e.pubkey, n[11].3) OR startsWith(e.pubkey, n[12].3)
-           OR startsWith(e.pubkey, n[13].3) OR startsWith(e.pubkey, n[14].3) OR startsWith(e.pubkey, n[15].3)
-           OR startsWith(e.pubkey, n[16].3) OR startsWith(e.pubkey, n[17].3) OR startsWith(e.pubkey, n[18].3)
-           OR startsWith(e.pubkey, n[19].3) OR startsWith(e.pubkey, n[20].3) OR startsWith(e.pubkey, n[21].3)
-           OR startsWith(e.pubkey, n[22].3) OR startsWith(e.pubkey, n[23].3) OR startsWith(e.pubkey, n[24].3)
-           OR startsWith(e.pubkey, n[25].3) OR startsWith(e.pubkey, n[26].3) OR startsWith(e.pubkey, n[27].3)
-           OR startsWith(e.pubkey, n[28].3) OR startsWith(e.pubkey, n[29].3) OR startsWith(e.pubkey, n[30].3)
-           OR startsWith(e.pubkey, n[31].3) OR startsWith(e.pubkey, n[32].3) OR startsWith(e.pubkey, n[33].3)
-           OR startsWith(e.pubkey, n[34].3) OR startsWith(e.pubkey, n[35].3) OR startsWith(e.pubkey, n[36].3)
-           OR startsWith(e.pubkey, n[37].3) OR startsWith(e.pubkey, n[38].3) OR startsWith(e.pubkey, n[39].3)
-           OR startsWith(e.pubkey, n[40].3) OR startsWith(e.pubkey, n[41].3) OR startsWith(e.pubkey, n[42].3)
-           OR startsWith(e.pubkey, n[43].3) OR startsWith(e.pubkey, n[44].3) OR startsWith(e.pubkey, n[45].3)
-           OR startsWith(e.pubkey, n[46].3) OR startsWith(e.pubkey, n[47].3) OR startsWith(e.pubkey, n[48].3)
-           OR startsWith(e.pubkey, n[49].3) OR startsWith(e.pubkey, n[50].3) OR startsWith(e.pubkey, n[51].3)
-           OR startsWith(e.pubkey, n[52].3) OR startsWith(e.pubkey, n[53].3) OR startsWith(e.pubkey, n[54].3)
-           OR startsWith(e.pubkey, n[55].3) OR startsWith(e.pubkey, n[56].3) OR startsWith(e.pubkey, n[57].3)
-           OR startsWith(e.pubkey, n[58].3) OR startsWith(e.pubkey, n[59].3) OR startsWith(e.pubkey, n[60].3)
-           OR startsWith(e.pubkey, n[61].3) OR startsWith(e.pubkey, n[62].3) OR startsWith(e.pubkey, n[63].3)
-           OR startsWith(e.pubkey, n[64].3) OR startsWith(e.pubkey, n[65].3) OR startsWith(e.pubkey, n[66].3)
-           OR startsWith(e.pubkey, n[67].3) OR startsWith(e.pubkey, n[68].3) OR startsWith(e.pubkey, n[69].3)
-           OR startsWith(e.pubkey, n[70].3) OR startsWith(e.pubkey, n[71].3) OR startsWith(e.pubkey, n[72].3)
-           OR startsWith(e.pubkey, n[73].3) OR startsWith(e.pubkey, n[74].3) OR startsWith(e.pubkey, n[75].3)
-           OR startsWith(e.pubkey, n[76].3) OR startsWith(e.pubkey, n[77].3) OR startsWith(e.pubkey, n[78].3)
-           OR startsWith(e.pubkey, n[79].3) OR startsWith(e.pubkey, n[80].3) OR startsWith(e.pubkey, n[81].3)
-           OR startsWith(e.pubkey, n[82].3) OR startsWith(e.pubkey, n[83].3) OR startsWith(e.pubkey, n[84].3)
-           OR startsWith(e.pubkey, n[85].3) OR startsWith(e.pubkey, n[86].3) OR startsWith(e.pubkey, n[87].3)
-           OR startsWith(e.pubkey, n[88].3) OR startsWith(e.pubkey, n[89].3) OR startsWith(e.pubkey, n[90].3)
-           OR startsWith(e.pubkey, n[91].3) OR startsWith(e.pubkey, n[92].3) OR startsWith(e.pubkey, n[93].3)
-           OR startsWith(e.pubkey, n[94].3) OR startsWith(e.pubkey, n[95].3) OR startsWith(e.pubkey, n[96].3)
-           OR startsWith(e.pubkey, n[97].3) OR startsWith(e.pubkey, n[98].3) OR startsWith(e.pubkey, n[99].3)
-           OR startsWith(e.pubkey, n[100].3))
       -- prefixes collide: the row decides
-      AND has(n, (e.created_at, substring(e.id, 1, 8), substring(e.pubkey, 1, 4)))),
+      AND has(n, (e.created_at, e.pk4, substring(e.id, 1, 4)))),
   -- the requests that name a row of the page: its id, its coordinate or its author, as in bb.events
   requests AS (
     SELECT p.id AS id, d.tk AS tk
@@ -893,7 +852,7 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The newest 100 events of kind {kind}, newest first, as bb.events: the newest 100 rows of by_time, each read on its own events key range. Older events of a kind: bb.events with the kind and a created_at range.';
+COMMENT 'The newest 100 events of kind {kind}, newest first, as bb.events: the newest 100 rows of its list, each read on its own events key range. Older events of a kind: bb.events with the kind and a created_at range.';
 
 CREATE OR REPLACE VIEW bb.tagged (
   id         String COMMENT 'Event id, lower-case hex.',
@@ -901,46 +860,14 @@ CREATE OR REPLACE VIEW bb.tagged (
   pubkey     String COMMENT 'Public key of the author, lower-case hex.',
   created_at UInt64 COMMENT 'The time the author wrote, Unix seconds, as signed.'
 ) AS
-WITH
-  -- the pubkey prefixes of the tag rows, 101 at most: more than 100 authors have no key range each
-  (SELECT groupArray(pk4) FROM (
-     SELECT DISTINCT pk4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String} LIMIT 101)) AS a
 SELECT lower(hex(e.id)) AS id, e.kind AS kind, lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at
 FROM bigbrotr.events AS e FINAL
--- The events key range of each author, as in bb.feed: kind and created_at from the tuple, the pubkey prefix from
--- startsWith. A tag of more than 100 authors reads every event of the kinds and months of its rows.
-WHERE (length(a) > 100
-       OR startsWith(e.pubkey, a[1]) OR startsWith(e.pubkey, a[2]) OR startsWith(e.pubkey, a[3]) OR startsWith(e.pubkey, a[4])
-       OR startsWith(e.pubkey, a[5]) OR startsWith(e.pubkey, a[6]) OR startsWith(e.pubkey, a[7]) OR startsWith(e.pubkey, a[8])
-       OR startsWith(e.pubkey, a[9]) OR startsWith(e.pubkey, a[10]) OR startsWith(e.pubkey, a[11]) OR startsWith(e.pubkey, a[12])
-       OR startsWith(e.pubkey, a[13]) OR startsWith(e.pubkey, a[14]) OR startsWith(e.pubkey, a[15]) OR startsWith(e.pubkey, a[16])
-       OR startsWith(e.pubkey, a[17]) OR startsWith(e.pubkey, a[18]) OR startsWith(e.pubkey, a[19]) OR startsWith(e.pubkey, a[20])
-       OR startsWith(e.pubkey, a[21]) OR startsWith(e.pubkey, a[22]) OR startsWith(e.pubkey, a[23]) OR startsWith(e.pubkey, a[24])
-       OR startsWith(e.pubkey, a[25]) OR startsWith(e.pubkey, a[26]) OR startsWith(e.pubkey, a[27]) OR startsWith(e.pubkey, a[28])
-       OR startsWith(e.pubkey, a[29]) OR startsWith(e.pubkey, a[30]) OR startsWith(e.pubkey, a[31]) OR startsWith(e.pubkey, a[32])
-       OR startsWith(e.pubkey, a[33]) OR startsWith(e.pubkey, a[34]) OR startsWith(e.pubkey, a[35]) OR startsWith(e.pubkey, a[36])
-       OR startsWith(e.pubkey, a[37]) OR startsWith(e.pubkey, a[38]) OR startsWith(e.pubkey, a[39]) OR startsWith(e.pubkey, a[40])
-       OR startsWith(e.pubkey, a[41]) OR startsWith(e.pubkey, a[42]) OR startsWith(e.pubkey, a[43]) OR startsWith(e.pubkey, a[44])
-       OR startsWith(e.pubkey, a[45]) OR startsWith(e.pubkey, a[46]) OR startsWith(e.pubkey, a[47]) OR startsWith(e.pubkey, a[48])
-       OR startsWith(e.pubkey, a[49]) OR startsWith(e.pubkey, a[50]) OR startsWith(e.pubkey, a[51]) OR startsWith(e.pubkey, a[52])
-       OR startsWith(e.pubkey, a[53]) OR startsWith(e.pubkey, a[54]) OR startsWith(e.pubkey, a[55]) OR startsWith(e.pubkey, a[56])
-       OR startsWith(e.pubkey, a[57]) OR startsWith(e.pubkey, a[58]) OR startsWith(e.pubkey, a[59]) OR startsWith(e.pubkey, a[60])
-       OR startsWith(e.pubkey, a[61]) OR startsWith(e.pubkey, a[62]) OR startsWith(e.pubkey, a[63]) OR startsWith(e.pubkey, a[64])
-       OR startsWith(e.pubkey, a[65]) OR startsWith(e.pubkey, a[66]) OR startsWith(e.pubkey, a[67]) OR startsWith(e.pubkey, a[68])
-       OR startsWith(e.pubkey, a[69]) OR startsWith(e.pubkey, a[70]) OR startsWith(e.pubkey, a[71]) OR startsWith(e.pubkey, a[72])
-       OR startsWith(e.pubkey, a[73]) OR startsWith(e.pubkey, a[74]) OR startsWith(e.pubkey, a[75]) OR startsWith(e.pubkey, a[76])
-       OR startsWith(e.pubkey, a[77]) OR startsWith(e.pubkey, a[78]) OR startsWith(e.pubkey, a[79]) OR startsWith(e.pubkey, a[80])
-       OR startsWith(e.pubkey, a[81]) OR startsWith(e.pubkey, a[82]) OR startsWith(e.pubkey, a[83]) OR startsWith(e.pubkey, a[84])
-       OR startsWith(e.pubkey, a[85]) OR startsWith(e.pubkey, a[86]) OR startsWith(e.pubkey, a[87]) OR startsWith(e.pubkey, a[88])
-       OR startsWith(e.pubkey, a[89]) OR startsWith(e.pubkey, a[90]) OR startsWith(e.pubkey, a[91]) OR startsWith(e.pubkey, a[92])
-       OR startsWith(e.pubkey, a[93]) OR startsWith(e.pubkey, a[94]) OR startsWith(e.pubkey, a[95]) OR startsWith(e.pubkey, a[96])
-       OR startsWith(e.pubkey, a[97]) OR startsWith(e.pubkey, a[98]) OR startsWith(e.pubkey, a[99]) OR startsWith(e.pubkey, a[100]))
-  AND (e.kind, e.created_at, substring(e.pubkey, 1, 4), substring(e.id, 1, 4)) IN
-      (SELECT kind, created_at, pk4, id4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String})
+WHERE (e.kind, e.created_at, e.pk4, substring(e.id, 1, 4)) IN
+      (SELECT kind, created_at, pk4, id4 FROM bigbrotr.lists WHERE name = {name:String} AND value = {value:String})
   -- a prefix only narrows: the tags of the event decide
   AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.';
+COMMENT 'The events with the single-letter tag {name} = {value}, through the list of the tag. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.';
 
 -- Not views of bb: the lists of a kind at a cut (docs/spec/statistics.md#rank), in one place for every reader: the graph
 -- of the follows ({kind} = 3) and the public mutes (10000). {cut} is an insert day: only the versions that had entered by
@@ -1069,7 +996,7 @@ WITH
   -- a relay gives the newest version alone, so its silence says nothing of a version that the record knows to be
   -- replaced: also by one that came after the last day of `current`
   replaced OR (SELECT count() FROM bigbrotr.events
-               WHERE repl AND kind = k AND pubkey = unhex(event.5) AND created_at >= ca
+               WHERE repl AND kind = k AND pk4 = unhex(substring(event.5, 1, 8)) AND pubkey = unhex(event.5) AND created_at >= ca
                  AND insert_day > (SELECT max(if(state = 'ok', done_insert_day, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current')
                  AND tuple(created_at, bitNot(id)) > version AND created_at <= (toUInt64(insert_day) + 2) * 86400
                  AND (k < 30000 OR hex(sipHash128(arrayFirst(t -> t[1] = 'd', tags)[2])) = substring(event.6, 1, 32))) > 0
@@ -1164,7 +1091,7 @@ WITH
   -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
   -- event_found. A text that is no whole id names no event.
   (SELECT groupArray((kind, created_at, pk4)) FROM (
-     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids
      WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
   (SELECT groupArray(((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)), id, facts)) FROM bigbrotr.stored_facts
    WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)

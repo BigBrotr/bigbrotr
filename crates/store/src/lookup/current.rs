@@ -128,8 +128,11 @@ pub(super) fn list(of: &[&Coordinate], term: impl Fn(&Coordinate) -> String) -> 
 
 /// The condition on `events` that its key reads.
 pub(super) fn of_authors(of: &[&Coordinate]) -> String {
-    let author = |c: &Coordinate| format!("({}, {})", c.kind.0, unhex(&c.pubkey.0));
-    format!("(kind, pubkey) IN ({})", list(of, author))
+    let author = |c: &Coordinate| {
+        let (pk4, pubkey) = (unhex(&c.pubkey.0[..4]), unhex(&c.pubkey.0));
+        format!("({}, {pk4}, {pubkey})", c.kind.0)
+    };
+    format!("(kind, pk4, pubkey) IN ({})", list(of, author))
 }
 
 /// The read of the times that `locator` has for each of `of`: `by_author` for the kind, `tags` for the `d`.

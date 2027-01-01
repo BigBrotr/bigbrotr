@@ -159,7 +159,7 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 
 | Input | Target |
 |---|---|
-| 64 hex characters | the event page when `id_index` has the id; the author page when an event of that pubkey is stored; a choice page when both are true; "not found here" otherwise |
+| 64 hex characters | the event page when `ids` has the id; the author page when an event of that pubkey is stored; a choice page when both are true; "not found here" otherwise |
 | `note1…`, `nevent1…` | the event page |
 | `naddr1…`, `kind:pubkey:d` | the event page of the current version of that coordinate |
 | `npub1…`, `nprofile1…` | the author page |

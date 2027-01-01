@@ -24,7 +24,8 @@ use crate::{Error, Store};
 text_enum! {
     /// The tables that find an event by something other than its key, made from `events`.
     Locator {
-        IdIndex = "id_index",
+        Lists = "lists",
+        Ids = "ids",
         Tags = "tags",
         ByTime = "by_time",
         ByAuthor = "by_author",
@@ -32,9 +33,10 @@ text_enum! {
     }
 }
 
-/// The locators that an epoch writes after its bodies. `by_arrival` is written before them.
-pub const LOCATORS: [Locator; 4] = [
-    Locator::IdIndex,
+/// The locators that an epoch writes with its bodies (`lists`) and after them. `by_arrival` is written before them.
+pub const LOCATORS: [Locator; 5] = [
+    Locator::Lists,
+    Locator::Ids,
     Locator::Tags,
     Locator::ByTime,
     Locator::ByAuthor,

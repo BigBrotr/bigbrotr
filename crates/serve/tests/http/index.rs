@@ -125,7 +125,7 @@ async fn resolve_over_http() {
         id(1)
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
-    testkit::locate(db.store(), &[Locator::IdIndex, Locator::ByAuthor], "1").await;
+    testkit::locate(db.store(), &[Locator::Ids, Locator::ByAuthor], "1").await;
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let resolved = async |input: &str| {
         let input = input

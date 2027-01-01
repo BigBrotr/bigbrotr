@@ -139,7 +139,7 @@ fn no_secret(text: &str) -> String {
 }
 
 /// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
-/// (`maintain` before `rebuild id_index`): that command. `--compare` where no number stands for it: the questions that
+/// (`maintain` before `rebuild ids`): that command. `--compare` where no number stands for it: the questions that
 /// have one. A word that is no command of a group (`schema nope`): all the commands of the group; clap names only one
 /// that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
@@ -926,7 +926,7 @@ mod tests {
     #[test]
     fn failure_classes() {
         let incomplete = Failure::read(&ReadError::IndexIncomplete(Incomplete {
-            locator: Locator::IdIndex,
+            locator: Locator::Ids,
             progress: Some(62),
         }));
         assert_eq!(exit_code(incomplete.class), 1);

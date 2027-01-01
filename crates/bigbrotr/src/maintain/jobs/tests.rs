@@ -387,16 +387,16 @@ async fn rebuilds(db: &TempDb, tbl: Locator) -> Vec<String> {
     rows.iter().map(|r| r.get(0)).collect()
 }
 
-/// Empties `id_index`, as the loss of its parts does.
-async fn lose_id_index(db: &TempDb) {
-    let sql = "TRUNCATE TABLE id_index";
+/// Empties `ids`, as the loss of its parts does.
+async fn lose_ids(db: &TempDb) {
+    let sql = "TRUNCATE TABLE ids";
     db.clickhouse().query(sql).execute().await.unwrap();
     assert!(unfound(db).await > 0);
 }
 
-/// The events with no row in `id_index`.
+/// The events with no row in `ids`.
 async fn unfound(db: &TempDb) -> u64 {
-    let sql = "SELECT count() FROM events WHERE left(id, 8) NOT IN (SELECT id8 FROM id_index)";
+    let sql = "SELECT count() FROM events WHERE left(id, 8) NOT IN (SELECT id8 FROM ids)";
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
@@ -829,12 +829,12 @@ async fn backup_between_months() {
         daily("backup", Work::Backup),
         daily("scrub", Work::Scrub),
     ];
-    let filled_index = "SELECT count() > 0 FROM id_index";
+    let filled_index = "SELECT count() > 0 FROM ids";
     // The rows of a step are in `<table>_next`, then in the table: before the rebuild no table of the statistics has one.
     // `day_…` is a working table, not one of them.
     let filled_next = "SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND active AND rows > 0 \
                        AND match(table, '_(next|day|month)$') AND NOT startsWith(table, 'day_')";
-    let of_index = "startsWith(query, 'INSERT INTO id_index ')";
+    let of_index = "startsWith(query, 'INSERT INTO ids ')";
     let of_next = "match(query, '(^|\\n)INSERT INTO [a-z_]+_(slice|next)\\\\s')";
     for (table, filled, fills) in [
         (LOCATORS, filled_index, of_index),
@@ -852,8 +852,8 @@ async fn backup_between_months() {
         let _lock = db.store().collect_lock().await.unwrap();
         clean_stop(&db).await;
         if long == "locators" {
-            lose_id_index(&db).await;
-            queue(&db, Locator::IdIndex).await;
+            lose_ids(&db).await;
+            queue(&db, Locator::Ids).await;
         }
         let mut m = with_table(&db, &s3.facts, table, 1).await;
         let with = Arc::clone(&m.jobs.with);
@@ -892,12 +892,10 @@ async fn backup_between_months() {
         if long == "locators" {
             assert_eq!(fills.len(), 5, "{fills:?}");
             assert_eq!(
-                logged(&db, "query LIKE 'TRUNCATE TABLE id_index%'")
-                    .await
-                    .len(),
+                logged(&db, "query LIKE 'TRUNCATE TABLE ids%'").await.len(),
                 1
             );
-            assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done"]);
+            assert_eq!(rebuilds(&db, Locator::Ids).await, ["done"]);
             assert_eq!(unfound(&db).await, 0);
         } else {
             let tables = ["author_kind", "current"];
@@ -1353,7 +1351,7 @@ async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
 
 // maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
-// go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
+// go-ahead rebuild them with no command, `ids` first: the event is then found and the unknown id is "not found",
 // while the four others wait. A backup that is due goes between two of them. At the end each is `ok`.
 // Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/code.md#maintain-jobs (the order of the table), the
 // events written here, the rows of `derived`.
@@ -1399,7 +1397,10 @@ async fn locators_after_a_restore() {
         names
     });
     assert_eq!(first.await, ["relay_map", "keep", "locators"]);
-    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
+    assert_eq!(
+        open().await,
+        ["by_arrival", "by_author", "by_time", "lists", "tags"]
+    );
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
@@ -1477,14 +1478,14 @@ async fn a_stopped_prune_ends_at_a_tick() {
     assert_eq!(left, (0, 0, 0));
 }
 
-// maintain::queued_locator_is_rebuilt. Property: a queued job row `rebuild:id_index` waits while bulk work has no
-// go-ahead, and with one it runs once: `id_index` has the row of each event again and the row is `done`. While another
-// process holds the lock of that rebuild, as `bigbrotr rebuild id_index` does, the row waits and is tried again a minute
+// maintain::queued_locator_is_rebuilt. Property: a queued job row `rebuild:ids` waits while bulk work has no
+// go-ahead, and with one it runs once: `ids` has the row of each event again and the row is `done`. While another
+// process holds the lock of that rebuild, as `bigbrotr rebuild ids` does, the row waits and is tried again a minute
 // later. A maintain that stops in the middle of the rebuild leaves the row `running` and the state `rebuilding`, so an
 // id answers "index incomplete"; the maintain that starts next runs the rebuild again, whole, and so it does with a row
 // that was queued while none ran. Source of truth:
 // docs/spec/code.md#maintain-jobs, docs/spec/statistics.md#rebuild ("A rebuild that stops is started again from step
-// 1"), the rows of `job` and `derived`, and a count of `events` against `id_index`.
+// 1"), the rows of `job` and `derived`, and a count of `events` against `ids`.
 #[tokio::test]
 async fn queued_locator_is_rebuilt() {
     let db = TempDb::new().await;
@@ -1496,25 +1497,25 @@ async fn queued_locator_is_rebuilt() {
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
     assert_eq!(started, ["relay_map", "keep", "compaction", "scrub"]);
 
-    lose_id_index(&db).await;
-    queue(&db, Locator::IdIndex).await;
+    lose_ids(&db).await;
+    queue(&db, Locator::Ids).await;
     collect(&db, 0, Bulk::Pause, NOW).await;
     let (started, now) = until_idle(&mut m, now).await;
     assert!(started.is_empty(), "{started:?}");
-    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["queued"]);
+    assert_eq!(rebuilds(&db, Locator::Ids).await, ["queued"]);
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, now)).await;
     assert_eq!(started, ["locators"]);
-    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done"]);
+    assert_eq!(rebuilds(&db, Locator::Ids).await, ["done"]);
     assert_eq!(unfound(&db).await, 0);
 
-    lose_id_index(&db).await;
-    queue(&db, Locator::IdIndex).await;
+    lose_ids(&db).await;
+    queue(&db, Locator::Ids).await;
     let person = m.jobs.with.session().await.unwrap();
-    assert!(person.try_lock("rebuild:id_index").await.unwrap());
+    assert!(person.try_lock("rebuild:ids").await.unwrap());
     let (started, after) = with_go_ahead(&db, until_idle(&mut m, now)).await;
     assert_eq!(started, ["locators"]);
-    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done", "queued"]);
-    person.unlock("rebuild:id_index").await.unwrap();
+    assert_eq!(rebuilds(&db, Locator::Ids).await, ["done", "queued"]);
+    person.unlock("rebuild:ids").await.unwrap();
     // The tick that took the result is `after` less one tick.
     let again = after - TICK_MS + MINUTE_MS;
     assert_eq!(
@@ -1523,7 +1524,7 @@ async fn queued_locator_is_rebuilt() {
     );
     let started = with_go_ahead(&db, step(&mut m, again)).await;
     assert_eq!(started, Some("locators"));
-    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done", "done"]);
+    assert_eq!(rebuilds(&db, Locator::Ids).await, ["done", "done"]);
     assert_eq!(unfound(&db).await, 0);
 
     // A collect whose go-ahead ends when a rebuild has begun: the rebuild waits before its first month.
@@ -1537,11 +1538,11 @@ async fn queued_locator_is_rebuilt() {
         )
         .await
         .unwrap();
-    queue(&db, Locator::IdIndex).await;
+    queue(&db, Locator::Ids).await;
     let now = again + TICK_MS;
     m.tick(at(now)).await;
     assert_eq!(running(&m), ["locators"]);
-    within("the emptied id_index", async {
+    within("the emptied ids", async {
         while unfound(&db).await < 5 {
             tokio::task::yield_now().await;
         }
@@ -1551,7 +1552,7 @@ async fn queued_locator_is_rebuilt() {
     assert_eq!(running(&m), ["locators"]);
     m.stop(at(now + 2 * TICK_MS)).await;
     unlock(m).await;
-    let left = rebuilds(&db, Locator::IdIndex).await;
+    let left = rebuilds(&db, Locator::Ids).await;
     assert_eq!(left, ["done", "done", "running"]);
     assert_eq!(answer(&db, stored[0].id).await, "incomplete");
     db.postgres()
@@ -1561,16 +1562,16 @@ async fn queued_locator_is_rebuilt() {
 
     // The end of the session frees the lock of the stopped rebuild some moments after the stop.
     within("the lock of the stopped rebuild", async {
-        while !person.try_lock("rebuild:id_index").await.unwrap() {
+        while !person.try_lock("rebuild:ids").await.unwrap() {
             tokio::task::yield_now().await;
         }
     })
     .await;
-    person.unlock("rebuild:id_index").await.unwrap();
+    person.unlock("rebuild:ids").await.unwrap();
     let mut m = working(&db, no_target()).await;
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
     assert_eq!(started, ["locators"]);
-    let left = rebuilds(&db, Locator::IdIndex).await;
+    let left = rebuilds(&db, Locator::Ids).await;
     assert_eq!(left, ["done", "done", "done"]);
     assert_eq!(unfound(&db).await, 0);
     assert_eq!(answer(&db, stored[0].id).await, "found");
@@ -1578,12 +1579,12 @@ async fn queued_locator_is_rebuilt() {
     // A row that was queued while no maintain ran.
     m.stop(at(now)).await;
     unlock(m).await;
-    lose_id_index(&db).await;
-    queue(&db, Locator::IdIndex).await;
+    lose_ids(&db).await;
+    queue(&db, Locator::Ids).await;
     let mut m = working(&db, no_target()).await;
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
     assert_eq!(started, ["locators"]);
-    let left = rebuilds(&db, Locator::IdIndex).await;
+    let left = rebuilds(&db, Locator::Ids).await;
     assert_eq!(left, ["done", "done", "done", "done"]);
     assert_eq!(unfound(&db).await, 0);
 }
@@ -1600,15 +1601,15 @@ async fn a_failing_locator_stops_no_other() {
     let mut m = working(&db, no_target()).await;
     let (_, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
 
-    lose_id_index(&db).await;
+    lose_ids(&db).await;
     let rename = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
-    rename("RENAME TABLE id_index TO id_index_away").await;
-    queue(&db, Locator::IdIndex).await;
+    rename("RENAME TABLE ids TO ids_away").await;
+    queue(&db, Locator::Ids).await;
     queue(&db, Locator::Tags).await;
     let (started, after) = with_go_ahead(&db, until_idle(&mut m, now)).await;
     assert_eq!(started, ["locators"]);
     assert_eq!(rebuilds(&db, Locator::Tags).await, ["done"]);
-    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["running"]);
+    assert_eq!(rebuilds(&db, Locator::Ids).await, ["running"]);
 
     // The tick that took the result is `after` less one tick.
     let again = after - TICK_MS + HOUR_MS;
@@ -1628,7 +1629,7 @@ async fn a_failing_locator_stops_no_other() {
     }
 
     person.unlock("rebuild:tags").await.unwrap();
-    rename("RENAME TABLE id_index_away TO id_index").await;
+    rename("RENAME TABLE ids_away TO ids").await;
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + 2 * HOUR_MS)).await;
     let whole = started.iter().filter(|n| **n == "locators").count();
     assert_eq!(whole, 2, "{started:?}");
@@ -1637,7 +1638,7 @@ async fn a_failing_locator_stops_no_other() {
 
 // Property: a rebuild that failed waits an hour, but not once a damaged part has left its table: then it goes at the next
 // tick, also when it had begun before the part left and failed after it. With no other part gone, the one after it waits
-// its hour again. Source of truth: the starts of the job, and the events with no row in `id_index`.
+// its hour again. Source of truth: the starts of the job, and the events with no row in `ids`.
 #[tokio::test]
 async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
     let db = TempDb::new().await;
@@ -1648,10 +1649,10 @@ async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
     let (_, mut now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
 
     // Without the table each run fails, as on a part that no read can take.
-    lose_id_index(&db).await;
+    lose_ids(&db).await;
     let rename = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
-    rename("RENAME TABLE id_index TO id_index_away").await;
-    queue(&db, Locator::IdIndex).await;
+    rename("RENAME TABLE ids TO ids_away").await;
+    queue(&db, Locator::Ids).await;
     for part_leaves in ["after the end", "in the run", "never"] {
         ended(&mut m).await;
         with_go_ahead(&db, m.tick(at(now))).await;
@@ -1669,7 +1670,7 @@ async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
     let early = with_go_ahead(&db, step(&mut m, now)).await;
     assert_ne!(early, Some("locators"));
     m.jobs.part_is_out(now);
-    rename("RENAME TABLE id_index_away TO id_index").await;
+    rename("RENAME TABLE ids_away TO ids").await;
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + TICK_MS)).await;
     assert!(started.contains(&"locators"), "{started:?}");
     assert_eq!(unfound(&db).await, 0);

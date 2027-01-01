@@ -1657,14 +1657,14 @@ fn derived_lag_names_three() {
     i.behind = whole_but(&[
         ("by_time", late(50)),
         ("tags", late(40)),
-        ("id_index", late(30)),
+        ("ids", late(30)),
         ("kind_day", late(26)),
         ("relay_day", late(25)),
         ("author_day", late(23)),
     ]);
     assert_eq!(
         (rule("DerivedLag").condition)(&i).as_deref(),
-        Some("by_time, tags, id_index and 2 more not whole for 2 d 2 h")
+        Some("by_time, tags, ids and 2 more not whole for 2 d 2 h")
     );
 }
 

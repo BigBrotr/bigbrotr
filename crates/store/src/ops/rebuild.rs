@@ -43,9 +43,14 @@ pub(crate) struct Rows {
 }
 
 /// The key of a locator that has one row for each body, and the same of a row of `events`.
-const ID_INDEX: (&str, &str) = (
+const IDS: (&str, &str) = (
     "id8, created_at, kind, pk4",
     "toFixedString(substring(id, 1, 8), 8), created_at, kind, toFixedString(substring(pubkey, 1, 4), 4)",
+);
+/// Of `events ARRAY JOIN lists AS l`, as the view `lists_of_events`.
+pub(super) const LISTS: (&str, &str) = (
+    "name, value, created_at, kind, pk4, id4",
+    "l.name, l.value, created_at, kind, pk4, substring(id, 1, 4)",
 );
 const BY_TIME: (&str, &str) = (
     "kind, created_at, id8, pk4",
@@ -67,7 +72,7 @@ impl Rows {
                     gone: row.map_or(0, |row| row.rolled),
                 }
             }
-            Locator::IdIndex | Locator::Tags | Locator::ByTime | Locator::ByAuthor => {
+            Locator::Lists | Locator::Ids | Locator::Tags | Locator::ByTime | Locator::ByAuthor => {
                 Rows::of_chain(tbl)
             }
         })
@@ -100,7 +105,8 @@ impl Rows {
         );
         let tbl = self.tbl;
         let (columns, select) = match tbl {
-            Locator::IdIndex => ID_INDEX,
+            Locator::Ids => IDS,
+            Locator::Lists => LISTS,
             Locator::Tags => (
                 "name, value, created_at, kind, pk4, id4",
                 "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
@@ -110,10 +116,12 @@ impl Rows {
             Locator::ByArrival => ("epoch, id8, kind, created_at, pk4", arrival.as_str()),
         };
         let joined = match tbl {
+            Locator::Lists => " FINAL ARRAY JOIN lists AS l",
             Locator::Tags => " FINAL ARRAY JOIN tags AS tag",
             _ => "",
         };
         let own = match tbl {
+            Locator::Lists => format!(" {PER_PARTITION}, {SMALL_BLOCKS}"),
             Locator::Tags => {
                 format!(
                     " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}, {SMALL_BLOCKS}"
@@ -124,7 +132,7 @@ impl Rows {
                 " AND insert_day > {} SETTINGS max_partitions_per_insert_block = 0",
                 self.gone
             ),
-            Locator::IdIndex | Locator::ByTime | Locator::ByAuthor => String::new(),
+            Locator::Ids | Locator::ByTime | Locator::ByAuthor => String::new(),
         };
         format!(
             "INSERT INTO {} ({columns}) SELECT {select} FROM {table}{joined} {filter}{own}",
@@ -133,35 +141,53 @@ impl Rows {
     }
 }
 
-/// The rows of the four locators of `LOCATORS` for the bodies of `keys`, which `events` holds, for a writer that ended
-/// after its bodies: those that the chain writes for them. The key of a body gives them but its tags, which are read by
-/// key. `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes
-/// nothing.
-pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
-    let ch = door.ch();
-    let send = async |tbl: Locator, table: &str, filter: &str, fields: &[String]| {
-        let insert = Rows::of_chain(tbl).insert_from(table, filter);
-        let query = in_one_go(fallback::with_fields(ch.query(&insert), fields));
-        let at = format!("write the {} rows of stored bodies", tbl.as_str());
-        door.send(&at, query).await
-    };
-    for batch in keys.chunks(fallback::BATCH) {
-        let (table, fields) = fallback::as_table(batch);
-        for tbl in [Locator::IdIndex, Locator::ByTime, Locator::ByAuthor] {
-            send(tbl, &table, "", &fields).await?;
-        }
-    }
+/// The rows of `lists` for each body of `keys` that `events` holds, for a writer that ended after its bodies. The view
+/// wrote them only if it ended too, and it sees no body that was merged since. The caller waits for the disk before
+/// `of_bodies`: an id that `ids` holds is not asked for again, so its event is in every list.
+pub(crate) async fn lists_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+    from_events(door, Locator::Lists, keys).await
+}
+
+async fn from_events(door: &CopyDoor, tbl: Locator, keys: &[Key]) -> Result<(), Error> {
     let mut months = fallback::by_month(keys);
     while let Some(of) = months.pop() {
         let (filter, fields) = of.filter();
-        if let Err(e) = send(Locator::Tags, "events", &filter, &fields).await {
+        if let Err(e) = send(door, tbl, "events", &filter, &fields).await {
             fallback::in_halves(&mut months, of, e)?;
+        }
+    }
+    Ok(())
+}
+
+async fn send(
+    door: &CopyDoor,
+    tbl: Locator,
+    table: &str,
+    filter: &str,
+    fields: &[String],
+) -> Result<(), Error> {
+    let insert = Rows::of_chain(tbl).insert_from(table, filter);
+    let query = in_one_go(fallback::with_fields(door.ch().query(&insert), fields));
+    let at = format!("write the {} rows of stored bodies", tbl.as_str());
+    door.send(&at, query).await
+}
+
+/// The rows of the other `LOCATORS` for the bodies of `keys`, which `events` holds and whose `lists_of_bodies` are on the
+/// disk: those that the chain writes for them. The key of a body gives them but its tags, which are read by key.
+/// `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes nothing.
+pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+    let ch = door.ch();
+    from_events(door, Locator::Tags, keys).await?;
+    for batch in keys.chunks(fallback::BATCH) {
+        let (table, fields) = fallback::as_table(batch);
+        for tbl in [Locator::Ids, Locator::ByTime, Locator::ByAuthor] {
+            send(door, tbl, &table, "", &fields).await?;
         }
     }
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
         for (tbl, (columns, select)) in [
-            (Locator::IdIndex, ID_INDEX),
+            (Locator::Ids, IDS),
             (Locator::ByTime, BY_TIME),
             (Locator::ByAuthor, BY_AUTHOR),
         ] {

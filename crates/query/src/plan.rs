@@ -10,8 +10,8 @@ use crate::walk::TERMS;
 /// A read path. `as_str` is the informative `plan` of every page: a client must not branch on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
-    /// `ids`: `id_index` (8-byte id prefix), then the key of `events`.
-    IdIndex,
+    /// `ids`: the table `ids` (8-byte id prefix), then the key of `events`.
+    Ids,
     /// `coordinates`: the key of `events` with the current-state rules (docs/spec/data.md#current-state).
     Address,
     /// `authors` + `kinds`: the key of `events`.
@@ -35,7 +35,7 @@ pub enum Plan {
 impl Plan {
     pub fn as_str(self) -> &'static str {
         match self {
-            Plan::IdIndex => "id_index",
+            Plan::Ids => "ids",
             Plan::Address => "address",
             Plan::EventsKey => "events_key",
             Plan::ByAuthor => "by_author",
@@ -51,7 +51,7 @@ impl Plan {
     /// What its read is of, for the sentence of a refusal: the name of a plan is a word for programs.
     pub(crate) fn reads(self) -> &'static str {
         match self {
-            Plan::IdIndex => "the events with these ids",
+            Plan::Ids => "the events with these ids",
             Plan::Address => "the events at these addresses",
             Plan::EventsKey => "the events of these authors and kinds",
             Plan::ByAuthor => "the events of these authors",
@@ -212,7 +212,7 @@ pub fn fixed(f: &Filter) -> Option<Plan> {
     if f.sort == EventSort::ArrivedMs {
         Some(Plan::Arrival)
     } else if !f.ids.is_empty() {
-        Some(Plan::IdIndex)
+        Some(Plan::Ids)
     } else {
         (!f.coordinates.is_empty()).then_some(Plan::Address)
     }
@@ -294,11 +294,11 @@ mod tests {
         let id = r#""ids": ["0101010101010101010101010101010101010101010101010101010101010101"]"#;
         let address = r#""coordinates": ["30023:1111111111111111111111111111111111111111111111111111111111111111:a"]"#;
         for (fields, plan) in [
-            (vec![id], Some(Plan::IdIndex)),
+            (vec![id], Some(Plan::Ids)),
             (vec![address], Some(Plan::Address)),
-            (vec![id, address, A], Some(Plan::IdIndex)),
+            (vec![id, address, A], Some(Plan::Ids)),
             (vec![address, r##""#t": ["x"]"##], Some(Plan::Address)),
-            (vec![r#""search": "x""#, id], Some(Plan::IdIndex)),
+            (vec![r#""search": "x""#, id], Some(Plan::Ids)),
             (vec![r#""search": "x""#, RELAY], None),
             (vec![id, r#""sort": "arrived_ms""#], Some(Plan::Arrival)),
             (vec![A, r#""kinds": [1]"#, RELAY], None),

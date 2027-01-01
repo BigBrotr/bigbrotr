@@ -37,7 +37,7 @@ pub(crate) const STEPS: [&str; 8] = [
     "by_arrival",
     "events",
     "copy_changes",
-    "id_index",
+    "ids",
     "tags",
     "readings",
     "batch",
@@ -206,9 +206,15 @@ pub(crate) fn change(e: &Event, seq: u16, nth: i64) -> PresenceChange {
     }
 }
 
+/// From now on the step fails. `lists` is written with the bodies: they land, their rows of the lists do not, and the
+/// epoch ends at the step after them, as with a kill between the two.
 pub(crate) async fn refuse(db: &TempDb, step: &str) {
     if step == "batch" {
         db.refuse_insert_postgres("batch").await;
+    } else if step == "lists" {
+        let detach = "DETACH TABLE IF EXISTS lists_of_events";
+        db.clickhouse().query(detach).execute().await.unwrap();
+        db.revoke_insert("ids").await;
     } else {
         db.revoke_insert(step).await;
     }
@@ -217,6 +223,10 @@ pub(crate) async fn refuse(db: &TempDb, step: &str) {
 pub(crate) async fn allow(db: &TempDb, step: &str) {
     if step == "batch" {
         db.allow_insert_postgres("batch").await;
+    } else if step == "lists" {
+        let attach = "ATTACH TABLE IF NOT EXISTS lists_of_events";
+        db.clickhouse().query(attach).execute().await.unwrap();
+        db.grant_insert("ids").await;
     } else {
         db.grant_insert(step).await;
     }
@@ -269,8 +279,9 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
         ("by_arrival", "*"),
         ("events", "*"),
         ("copy_changes", "*"),
-        ("id_index", "*"),
+        ("ids", "*"),
         ("tags", "*"),
+        ("lists", "*"),
         ("readings", "*"),
     ] {
         let text = db
@@ -607,8 +618,8 @@ pub(crate) async fn canon_loader(db: &TempDb) {
     }
 }
 
-/// Every row of the four locators, as TSV.
-pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
+/// Every row of `LOCATORS`, as TSV.
+pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 5] {
     let mut out = LOCATORS.map(|_| Vec::new());
     for (rows, locator) in out.iter_mut().zip(LOCATORS) {
         let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());

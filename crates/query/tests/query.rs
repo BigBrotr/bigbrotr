@@ -393,7 +393,7 @@ async fn doors_have_the_budget() {
     .await;
     run(
         &db,
-        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+        "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
     )
     .await;
     let id: String = db

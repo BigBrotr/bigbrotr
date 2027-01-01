@@ -817,7 +817,7 @@ async fn too_many_addresses() {
     rebuild(&db, &ALL).await;
     let epoch = format!("{E0} + intDiv(created_at - {INS} * 86400, 1000) * {STEP}");
     arrive(&db, &epoch, "1").await;
-    merge(&db, &["events", "by_arrival", "id_index"]).await;
+    merge(&db, &["events", "by_arrival", "ids"]).await;
     let q = query(&db).await;
     let max = 6_000;
     let newest: Vec<(String, String)> = db
@@ -1065,20 +1065,20 @@ fn admitted(e: &Event, relay: RelayId) -> bigbrotr_core::verify::Admitted {
 
 // Property (race): a client without a token that follows an id gets its event once, also when the event is stored while
 // a page is read. Stored while the walk waits for its end, it is on that page; stored after the end was read, while the
-// walk waits for its look at `id_index`, it is on the next one: no position passes an event that the page left out.
+// walk waits for its look at `ids`, it is on the next one: no position passes an event that the page left out.
 // Source of truth: the epochs written here, and docs/spec/api.md#arrival ("Many ids or coordinates"). A lock of
 // PostgreSQL holds each of the two reads: of the table of the open numbers, and one that a view in place of `derived`
-// asks for at the row of `id_index`.
+// asks for at the row of `ids`.
 #[tokio::test]
 async fn an_id_stored_while_a_page_is_read() {
     let db = database().await;
     epoch_of(&db, "live", E0, 3).await;
     db.postgres()
         .batch_execute(
-            "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) VALUES ('id_index', 0, 1, 'ok', now()); \
+            "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) VALUES ('ids', 0, 1, 'ok', now()); \
              ALTER TABLE derived RENAME TO derived_row; \
              CREATE VIEW derived AS SELECT * FROM derived_row \
-             WHERE CASE WHEN tbl = 'id_index' THEN pg_advisory_xact_lock_shared(1) IS NOT NULL ELSE true END",
+             WHERE CASE WHEN tbl = 'ids' THEN pg_advisory_xact_lock_shared(1) IS NOT NULL ELSE true END",
         )
         .await
         .unwrap();
@@ -1119,7 +1119,7 @@ async fn an_id_stored_while_a_page_is_read() {
             run(
                 &db,
                 &format!(
-                    "INSERT INTO id_index (id8, created_at, kind, pk4) \
+                    "INSERT INTO ids (id8, created_at, kind, pk4) \
                      SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events WHERE {cond}"
                 ),
             )

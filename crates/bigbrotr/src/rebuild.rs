@@ -63,7 +63,7 @@ fn locator(name: &str) -> Result<Locator, Failure> {
                  nothing was changed",
                 REBUILT.map(Locator::as_str).join(", ")
             ),
-            vec!["bigbrotr rebuild id_index".into()],
+            vec!["bigbrotr rebuild ids".into()],
         )
     })
 }

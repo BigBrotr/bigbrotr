@@ -147,13 +147,13 @@ impl Rows<'_> {
             Of::Between { after, last } => {
                 if after.is_some() {
                     sql.push_str(
-                        " AND (kind > ? OR kind = ? AND (pubkey > unhex(?) OR pubkey = unhex(?) \
+                        " AND (kind > ? OR kind = ? AND pk4 >= substring(unhex(?), 1, 4) AND (pubkey > unhex(?) OR pubkey = unhex(?) \
                          AND (created_at > ? OR created_at = ? AND id > unhex(?))))",
                     );
                 }
                 if last.is_some() {
                     sql.push_str(
-                        " AND (kind < ? OR kind = ? AND (pubkey < unhex(?) OR pubkey = unhex(?) \
+                        " AND (kind < ? OR kind = ? AND pk4 <= substring(unhex(?), 1, 4) AND (pubkey < unhex(?) OR pubkey = unhex(?) \
                          AND (created_at < ? OR created_at = ? AND id <= unhex(?))))",
                     );
                 }
@@ -163,8 +163,9 @@ impl Rows<'_> {
                     .iter()
                     .map(|k| {
                         format!(
-                            "({}, unhex('{}'), {}, unhex('{}'))",
+                            "({}, unhex('{}'), unhex('{}'), {}, unhex('{}'))",
                             k.kind,
+                            hex::encode(&k.pubkey[..4]),
                             hex::encode(k.pubkey),
                             k.created_at,
                             hex::encode(k.id)
@@ -172,7 +173,7 @@ impl Rows<'_> {
                     })
                     .collect();
                 sql.push_str(&format!(
-                    " AND (kind, pubkey, created_at, id) IN ({})",
+                    " AND (kind, pk4, pubkey, created_at, id) IN ({})",
                     keys.join(", ")
                 ));
             }
@@ -190,6 +191,7 @@ impl Rows<'_> {
             query = query
                 .bind(k.kind)
                 .bind(k.kind)
+                .bind(&pubkey)
                 .bind(&pubkey)
                 .bind(&pubkey)
                 .bind(k.created_at)
@@ -474,7 +476,7 @@ async fn keys(ch: &Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<Kept>, Error
     let query = ids.tag(
         ch.query(&format!(
             "SELECT kind, pubkey, created_at, id, _part AS part, _part_offset AS offset FROM events FINAL \
-             WHERE {} ORDER BY kind, pubkey, created_at, id LIMIT {PAGE} {PER_PARTITION}, {KEYS}",
+             WHERE {} ORDER BY kind, pk4, pubkey, created_at, id LIMIT {PAGE} {PER_PARTITION}, {KEYS}",
             rows.filter()
         )),
         "scrub",

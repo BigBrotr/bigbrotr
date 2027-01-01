@@ -9,7 +9,7 @@ pub(crate) const A2: &str = "222222222222222222222222222222222222222222222222222
 pub(crate) const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 /// The first 8 bytes of A1: one `by_author` prefix and one `by_time` prefix for two authors.
 pub(crate) const A4: &str = "1111111111111111999999999999999999999999999999999999999999999999";
-/// Two ids with one 8-byte prefix and one `created_at`: one `id_index` group.
+/// Two ids with one 8-byte prefix and one `created_at`: one `ids` group.
 pub(crate) const TWIN1: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000001";
 pub(crate) const TWIN2: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000002";
 

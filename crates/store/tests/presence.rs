@@ -33,7 +33,7 @@ const STEPS: [&str; 10] = [
     "by_arrival",
     "events",
     "copy_changes",
-    "id_index",
+    "ids",
     "tags",
     "by_time",
     "by_author",

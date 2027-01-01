@@ -157,7 +157,7 @@ impl Author<'_> {
     }
 
     /// Where the events that the tags of `requests` name are found, by the place of the tag; `None` where an id
-    /// has no row and `id_index` can lack one.
+    /// has no row and `ids` can lack one.
     async fn since(
         &self,
         requests: &[Request],
@@ -176,7 +176,7 @@ impl Author<'_> {
         let look = async || {
             let coordination = self.q.coordination.lock().await;
             coordination
-                .look(Locator::IdIndex)
+                .look(Locator::Ids)
                 .await
                 .map_err(LookupError::Store)
         };

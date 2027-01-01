@@ -1,6 +1,6 @@
 //! The SQL recipes of v0.3 (docs/spec/api.md#sql-recipes), run from the page of the guide, docs/guide/sql-recipes.md, as the
 //! user `reader` on the engines of compose.yaml. The fixture is written through the writer of collect, so the lookup
-//! keys (`id_index`, `by_author`, `tags`) exist; the sightings that the writer of v0.3 cannot write (after AUTH, of an
+//! keys (`ids`, `by_author`, `tags`) exist; the sightings that the writer of v0.3 cannot write (after AUTH, of an
 //! import) are SQL rows. Each expected answer is computed in Rust from the fixture definition, never by a query.
 #![allow(clippy::unwrap_used, clippy::panic)]
 

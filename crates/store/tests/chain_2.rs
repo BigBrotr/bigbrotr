@@ -678,7 +678,7 @@ mod chain {
             rows
         };
         // `tags` comes last: a commit that it alone refuses is no acknowledgement either, and the last one waits for it.
-        let refused = ["id_index", "by_time", "by_author", "tags"];
+        let refused = ["ids", "by_time", "by_author", "tags"];
         for table in refused {
             db.revoke_insert(table).await;
         }
@@ -689,7 +689,8 @@ mod chain {
         }
         let ack = w.commit(&epoch).await.unwrap();
         assert!(ack.locators_ms >= 3_000, "{ack:?}");
-        assert_eq!(rows().await, [30, 10, 30, 30]);
+        // `lists`: the pubkey and the kind of each, and the 10 tags
+        assert_eq!(rows().await, [70, 30, 10, 30, 30]);
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
     }
 

@@ -445,7 +445,7 @@ async fn index_incomplete() {
         format!("/v1/events/{}", id(1)),
         format!("/v1/events/{}", "f".repeat(64)),
     );
-    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
     for waits in [true, false] {
         assert_eq!(answer(addr, &stored).await.status, 200);
         let nowhere = answer(addr, "/v1/marker").await;
@@ -460,7 +460,7 @@ async fn index_incomplete() {
             assert_eq!(doc["type"], "/docs/problems#index-incomplete");
             let wait = doc["retry_after_s"].as_u64().unwrap();
             assert_eq!(missed.header("retry-after"), Some(&*wait.to_string()));
-            testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
+            testkit::is_whole(db.postgres(), Locator::Ids, true).await;
         } else {
             assert_eq!((missed.status, &doc["what"]), (404, &json!("event")));
             assert_eq!(missed.header("retry-after"), None);

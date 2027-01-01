@@ -46,7 +46,7 @@ struct Left {
     blocks: Blocks,
     /// Before the first write.
     since: Since,
-    /// Once every slice is written: the end of the writes, and when all goes again if the call fails.
+    /// Once every slice of a go is written: the end of the writes, and when all goes again if the call fails.
     ended: Option<(Ended, SystemTime)>,
     /// The wait up to then.
     wait: Duration,
@@ -196,11 +196,12 @@ impl Store {
         let writer = BodyWriter::Import(run);
         let mut leaving = self.leaving.left.lock().await;
         let mut wait = AGAIN_FIRST;
-        if let Some(left) = leaving.get(&writer)
+        if let Some(left) = leaving.get_mut(&writer)
             && let Some((ended, next)) = left.ended
         {
             match self.disk.rows(ended) {
                 Rows::Waiting => return Ok(0),
+                Rows::OnDisk if !left.blocks.on_disk() => left.ended = None,
                 Rows::OnDisk => {
                     let freed = self.free(writer, now, Some(&left.blocks.numbers())).await?;
                     leaving.remove(&writer);
@@ -234,18 +235,23 @@ impl Store {
         };
         let mut written = Ok(());
         for _ in 0..SLICES {
-            if written.is_ok() && !left.blocks.is_done() {
-                written = left.blocks.next(&door).await;
+            written = left.blocks.next(&door).await;
+            if written.is_err() {
+                break;
+            }
+            if left.blocks.is_done() {
+                let ended = self.disk.ended(left.since);
+                if self.disk.rows(ended) != Rows::OnDisk {
+                    left.ended = Some((ended, now + left.wait));
+                    break;
+                }
+                if left.blocks.on_disk() {
+                    drop(door);
+                    return self.free(writer, now, Some(&left.blocks.numbers())).await;
+                }
             }
         }
         drop(door);
-        if left.blocks.is_done() {
-            let ended = self.disk.ended(left.since);
-            if self.disk.rows(ended) == Rows::OnDisk {
-                return self.free(writer, now, Some(&left.blocks.numbers())).await;
-            }
-            left.ended = Some((ended, now + left.wait));
-        }
         leaving.insert(writer, left);
         written.map(|()| 0)
     }

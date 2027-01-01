@@ -865,14 +865,14 @@ impl Stopped {
                      running at step {} of 3",
                     run.form.describe(),
                     match lacks.progress {
-                        Some(_) => "id_index is being rebuilt and hides the event",
+                        Some(_) => "ids is being rebuilt and hides the event",
                         None => "the event is being stored now",
                     },
                     run.id,
                     run.step
                 ),
                 fix: format!(
-                    "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune, which goes on where it \
+                    "bigbrotr rebuild ids, if no rebuild of it runs; then the same prune, which goes on where it \
                      stopped: bigbrotr prune {}",
                     action.flags()
                 ),
@@ -931,7 +931,7 @@ pub(super) enum Stop {
     /// start of maintain with room goes on from there.
     NoRoom(String),
     // docs/spec/data.md#prune-restart.
-    /// Step 1 of `--id` found no event while `id_index` can hide it: the row stays `running` at step 0. No error, which
+    /// Step 1 of `--id` found no event while `ids` can hide it: the row stays `running` at step 0. No error, which
     /// would end the start of maintain, the role that rebuilds the index.
     IndexIncomplete(Incomplete),
 }
@@ -1413,7 +1413,7 @@ impl Lock {
             if room::waits(store, &r).await?.is_some() {
                 named.push(format!("{}, waits for room", r.progress()));
             } else if keys::waits(store, &r).await? {
-                named.push(format!("{}, waits for id_index", r.progress()));
+                named.push(format!("{}, waits for ids", r.progress()));
             } else {
                 runs = true;
                 named.push(format!("{}, in another process", r.progress()));
@@ -1513,10 +1513,7 @@ async fn finish_locked(
         // Before the pause of collect, which would be for nothing. Step 1 looks again: a rebuild can begin in the wait
         // for the writer.
         if keys::waits(store, &run).await? {
-            tracing::warn!(
-                id = run.id,
-                "a prune waits for id_index: its row stays running"
-            );
+            tracing::warn!(id = run.id, "a prune waits for ids: its row stays running");
             continue;
         }
         let _import = match run.form.import() {
@@ -1577,7 +1574,7 @@ async fn finish_locked(
                 tracing::warn!(
                     id = run.id,
                     step = run.step,
-                    "a prune waits for id_index: its row stays running"
+                    "a prune waits for ids: its row stays running"
                 );
             }
             Err(Stop::Failed(e)) => return Err(e),
@@ -1916,14 +1913,14 @@ impl Form {
     }
 
     /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
-    /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when every event keeps its tags.
+    /// a removal of events; `lists` and `tags` after `--to meta`, whose rows keep only `d`; none when every event keeps its tags.
     fn locators(&self) -> &'static [Locator] {
         match self {
             Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => &LOCATORS,
             Form::Level(Rewrite {
                 to: Poorer::Meta, ..
             })
-            | Form::Marked(Poorer::Meta) => &[Locator::Tags],
+            | Form::Marked(Poorer::Meta) => &[Locator::Lists, Locator::Tags],
             Form::Provenance(_) | Form::Level(_) | Form::Marked(_) => &[],
         }
     }
