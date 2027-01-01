@@ -886,8 +886,8 @@ async fn what_was_read_of_each_month() {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
     let doc = get(open(&db).await, "/v1/installation").await.ok();
-    let months = doc["read_by_month"]["counts"][0]["values"].as_array();
-    let months: Vec<f64> = months.unwrap().iter().filter_map(Value::as_f64).collect();
+    let months = doc["read_by_month"]["rows"].as_array().unwrap();
+    let months: Vec<f64> = months.iter().filter_map(|m| m["read"].as_f64()).collect();
     assert_eq!(months.len(), 24, "{doc}");
     for (month, share) in [(20, 0.0), (21, 1.0 / 3.0), (22, 2.0 / 3.0)] {
         assert!((months[month] - share).abs() < 0.001, "{month}: {months:?}");
