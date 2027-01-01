@@ -56,6 +56,9 @@ fn the_command_and_its_containers() {
     cases.run("the_reader_cannot_write", || {
         the_reader_cannot_write(&stack)
     });
+    cases.run("a_backup_goes_to_the_object_store", || {
+        a_backup_goes_to_the_object_store(&stack);
+    });
     cases.run("reads_start_no_container", || {
         reads_start_no_container(&stack);
     });
@@ -167,6 +170,16 @@ fn the_reader_cannot_write(stack: &Stack) {
         said.contains("ACCESS_DENIED") || said.contains("READONLY"),
         "{said}"
     );
+}
+
+/// Property: a command in a container of its own has the login of the object store and the way to it: what `backup now` saves
+/// there, `backup check` reads again. Source of truth: the exit codes of docs/spec/cli.md#exit-codes, and the target.
+fn a_backup_goes_to_the_object_store(stack: &Stack) {
+    for (word, wanted) in [("now", "s3://"), ("check", "none")] {
+        let out = stack.command("./bigbrotr", &["backup", word]).output();
+        let said = text(&out.unwrap(), word);
+        assert!(said.contains(wanted), "{word}: {said}");
+    }
 }
 
 /// Property: a command that only reads, and a word that is no command, starts no container, also when more of them come at
