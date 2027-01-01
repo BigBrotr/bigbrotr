@@ -316,7 +316,7 @@ pub async fn find(store: &Store, id: &EventId) -> Result<(), LookupError> {
     let before = store.look(Locator::Ids).await?;
     let id8 = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
     let place = format!(
-        "SELECT count() > 0 FROM bigbrotr.events WHERE id = unhex('{}') \
+        "SELECT uniqExact(id) > 0 FROM bigbrotr.events WHERE id = unhex('{}') \
          AND (kind, created_at) IN (SELECT kind, created_at FROM bigbrotr.ids WHERE {id8})",
         hex::encode(id.0)
     );

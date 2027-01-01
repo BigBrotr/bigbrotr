@@ -11,6 +11,7 @@ use bigbrotr_core::unix_ms;
 use sha2::{Digest, Sha256};
 
 use crate::disk::{self, DiskFreeMin, PartitionSize};
+use crate::ops::PER_PARTITION;
 use crate::partition::{FROM_2040, OF_STANDING, place};
 use crate::pg::Again;
 use crate::pg::rows::keep_rule::{self, InForce, Wish};
@@ -256,7 +257,7 @@ async fn goes(store: &Store, rule: &Rule, sizes: &Sizes) -> Result<Goes, Error> 
     let misfit = Misfit::of(rule);
     let gone = misfit.gone.as_deref().unwrap_or("0");
     let sql = format!(
-        "SELECT _partition_id, count(), countIf({gone}) AS gone FROM events GROUP BY _partition_id HAVING gone > 0"
+        "SELECT _partition_id, count(), countIf({gone}) AS gone FROM events FINAL GROUP BY _partition_id HAVING gone > 0 {PER_PARTITION}"
     );
     let rows = store.clickhouse().query(&sql);
     let rows: Vec<(String, u64, u64)> = rows.fetch_all().await.map_err(at())?;
@@ -278,7 +279,7 @@ async fn goes(store: &Store, rule: &Rule, sizes: &Sizes) -> Result<Goes, Error> 
     goes.months.sort_by_key(|m| m.month.start());
     if let Some(bare) = &misfit.bare {
         let sql = format!(
-            "SELECT count(), sum(toUInt64(content_len)) FROM events WHERE content != '' AND {bare}"
+            "SELECT count(), sum(toUInt64(content_len)) FROM events FINAL WHERE content != '' AND {bare} {PER_PARTITION}"
         );
         let texts = store.clickhouse().query(&sql).fetch_one().await;
         (goes.texts, goes.text_bytes) = texts.map_err(at())?;
