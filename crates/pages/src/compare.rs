@@ -4,9 +4,9 @@ use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::filter::{AS_OF, Asked, Choice, choice, main};
+use crate::filter::{Asked, Choice, choice, main};
 use crate::page::{Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text};
-use crate::relay::{Relay, facts, stated};
+use crate::relay::{Relay, facts, of_document, stated};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
 use crate::things::{self, Names};
@@ -16,9 +16,10 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Compare {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     /// Each as `/v1/relay/URL` has it.
     pub relays: Vec<Relay>,
@@ -29,12 +30,11 @@ pub struct Compare {
     pub over_time: Option<OverTime>,
 }
 
-const CHOICES: [Choice; 5] = [
+pub const CHOICES: [Choice; 4] = [
     main(choice("Relay 1", "relay", &[])),
     main(choice("Relay 2", "with", &[])),
     choice("Relay 3", "and", &[]),
     choice("Relay 4", "and_also", &[]),
-    AS_OF,
 ];
 
 /// What is compared, in this order.
@@ -113,7 +113,7 @@ pub fn page(c: &Compare) -> Page {
         to: c.asked.to(Place::Compare),
         title: text("Compare").into(),
         about: text("Two to four relays, side by side.").into(),
-        as_of: Some(say::day(c.counted_to)),
+        as_of: c.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
@@ -145,12 +145,9 @@ fn side_by_side(relays: &[Relay]) -> Table {
 /// The facts of a relay, and what it states.
 fn all_of(relay: &Relay) -> Vec<Fact> {
     let mut all = facts(relay);
-    for (name, states, _) in relay.stated.iter().flat_map(|s| stated(relay, s)) {
+    for (name, states, _) in stated(relay) {
         if all.iter().all(|fact| fact.name != name) {
-            all.push(Fact::new(
-                name,
-                states.unwrap_or_else(|| "not stated".to_owned()),
-            ));
+            all.push(Fact::new(name, of_document(relay.stated.as_ref(), states)));
         }
     }
     all

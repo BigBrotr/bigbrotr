@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::{Sought, declared};
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{KindClass, STANDING};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_pages::event::{Method, Signed};
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::partition::{any_of, partition};
+use bigbrotr_store::partition::{any_of, only, partition};
+use bigbrotr_store::versions::can_be_newest;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
@@ -53,6 +54,9 @@ pub(super) struct Reader<'q> {
     rest: Rest,
 }
 
+/// The number of the relay whose URL a copy has.
+const RELAY_OF: &str = "toUInt32(dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id))";
+
 fn ids<'i>(ids: impl IntoIterator<Item = &'i str>) -> String {
     let ids = ids.into_iter().map(|id| format!("unhex('{id}')"));
     ids.collect::<Vec<String>>().join(", ")
@@ -76,6 +80,13 @@ fn at_times(events: impl IntoIterator<Item = (u16, u64)>) -> String {
     )
 }
 
+/// The newest version of an address that a relay still has, and how many versions it ever had.
+pub(super) struct Held {
+    /// Its `created_at` and its id; `None` when the relay has none any more.
+    pub(super) newest: Option<(u64, String)>,
+    pub(super) versions: u64,
+}
+
 /// The value of the `d` tag, for the coordinate of `event`.
 fn d(event: &Signed) -> &str {
     let d = event
@@ -83,6 +94,16 @@ fn d(event: &Signed) -> &str {
         .iter()
         .find(|tag| tag.first().is_some_and(|name| name == "d"));
     d.and_then(|tag| tag.get(1)).map_or("", String::as_str)
+}
+
+/// The rows of `events` of each version of `event`, with the parameter `d`.
+fn address(event: &Signed) -> String {
+    format!(
+        "kind = {} AND pk4 = unhex('{}') AND pubkey = unhex('{}') AND (kind < 30000 OR arrayFirst(t -> t[1] = 'd', tags)[2] = {{d:String}})",
+        event.kind,
+        event.pubkey.get(..8).unwrap_or_default(),
+        event.pubkey
+    )
 }
 
 impl<'q> Reader<'q> {
@@ -165,14 +186,53 @@ impl<'q> Reader<'q> {
         Ok((event, found.insert_day))
     }
 
+    /// Of each relay that had a version of the address of `event` until `at_ms`, the newest one that it still has: of all
+    /// versions, however many there are. As in NIP-01 the lower id is the newer one of two with the same time. One that is
+    /// dated ahead is not the newest (`can_be_newest`), but where it is `event`: then the relay has what is asked.
+    pub(super) async fn held(
+        self,
+        event: &Signed,
+        at_ms: i64,
+    ) -> Result<HashMap<u32, Held>, ReadError> {
+        // the versions of an address of another kind are in the partitions of many months
+        let partition = match STANDING.contains(&Kind(event.kind)) {
+            true => only(partition(Kind(event.kind), event.created_at)),
+            false => "1".to_owned(),
+        };
+        let sql = format!(
+            "WITH argMaxIf((created_at, lower(hex(id))), (created_at, bitNot(id)), is_there AND can_be_newest) AS newest \
+             SELECT relay, newest.1, newest.2, count() FROM (\
+               SELECT {RELAY_OF} AS relay, created_at, id, \
+                      (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events \
+                        WHERE {ADDRESS} AND ({CAN} OR id = unhex('{}'))) AS can_be_newest, \
+                      argMax(change_number % 2 = 0, (method != 'import', at, change_number)) AS is_there \
+               FROM (SELECT created_at, id, relay_url_id, change_number, method, min(first).noticed_at AS at \
+                     FROM bigbrotr.copy_changes WHERE {partition} AND (created_at, id) IN (\
+                       SELECT created_at, id FROM bigbrotr.events WHERE {ADDRESS}) \
+                     GROUP BY created_at, id, relay_url_id, change_number, method \
+                     HAVING toUnixTimestamp64Milli(at) <= {at_ms}) \
+               GROUP BY relay, created_at, id) GROUP BY relay",
+            event.id,
+            ADDRESS = address(event),
+            CAN = can_be_newest("created_at", "insert_day")
+        );
+        let of = [("d", d(event))];
+        let rows: Vec<(u32, u64, String, u64)> = self
+            .rows("versions that the relays have", &sql, &of)
+            .await?;
+        let held = |(relay, at, id, versions): (u32, u64, String, u64)| {
+            let newest = (!id.is_empty()).then_some((at, id));
+            (relay, Held { newest, versions })
+        };
+        Ok(rows.into_iter().map(held).collect())
+    }
+
     /// The stored versions of a replaceable or addressable event, itself among them.
     pub(super) async fn versions(self, event: &Signed) -> Result<Versions, ReadError> {
         let sql = format!(
             "SELECT created_at, lower(hex(id)), length(argMax(tags, ver)), count() OVER (), min(created_at) OVER () \
-             FROM bigbrotr.events WHERE kind = {} AND pubkey = unhex('{}') \
-               AND (kind < 30000 OR arrayFirst(t -> t[1] = 'd', tags)[2] = {{d:String}}) \
-             GROUP BY created_at, id ORDER BY created_at DESC, id LIMIT {MOST}",
-            event.kind, event.pubkey
+             FROM bigbrotr.events WHERE {} GROUP BY created_at, id ORDER BY created_at DESC, id LIMIT {MOST}",
+            address(event)
         );
         let of = [("d", d(event))];
         let rows: Vec<(u64, String, u64, u64, u64)> = self.rows("versions", &sql, &of).await?;
@@ -276,8 +336,7 @@ impl<'q> Reader<'q> {
             .iter()
             .map(|(_, at, id)| format!("({at}, unhex('{id}'))"));
         let sql = format!(
-            "SELECT lower(hex(id)), toUInt32(dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', \
-                                                             toUInt64(relay_url_id), relay_url_id)), \
+            "SELECT lower(hex(id)), {RELAY_OF}, \
                     toUnixTimestamp64Milli(min(first).noticed_at) AS at_ms, change_number, \
                     toString(method), with_auth \
              FROM bigbrotr.copy_changes WHERE {} AND (created_at, id) IN ({}) \

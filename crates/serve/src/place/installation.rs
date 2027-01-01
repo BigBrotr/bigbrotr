@@ -8,6 +8,7 @@ use bigbrotr_pages::page::Page;
 use bigbrotr_query::Publication;
 use bigbrotr_query::filter::MAX_LIMIT;
 
+use super::guide::own_relay;
 use super::{By, Served};
 use crate::http::Problem;
 use crate::http::params::Params;
@@ -37,7 +38,7 @@ impl Served for Installation {
             caller.limits(),
             by.budget(),
         );
-        let mut answer = answer.await?;
+        let mut answer = Box::pin(answer).await?;
         let about = &app.installation.about;
         let signers = app.own_signers().await?;
         answer.signs = [
@@ -57,12 +58,9 @@ impl Served for Installation {
             }
         })
         .to_vec();
-        if about.relay {
+        if let Some(url) = own_relay(by) {
             answer.relay = Some(ItsRelay {
-                // `https` becomes `wss`, and `http` becomes `ws`
-                url: by.origin.map_or_else(String::new, |origin| {
-                    origin.replacen("http", "ws", 1) + crate::relay::PATH
-                }),
+                url,
                 reads: (about.access_mode == AccessMode::Private)
                     .then(|| "who has a token".to_owned()),
                 writes: false,

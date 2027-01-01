@@ -7,27 +7,17 @@ use bigbrotr_pages::page::{Message, Page, Part, Section, text};
 use bigbrotr_pages::to::Place;
 
 use crate::http::{Caller, Pages};
-use crate::web::Html;
+use crate::web::{Context, Html};
 
 /// The address, the title, and the place of the bar.
-const WAITING: [(&str, &str, Place); 23] = [
-    ("/", "Overview", Place::Overview),
+const WAITING: [(&str, &str, Place); 13] = [
     ("/events", "Events", Place::Events),
     ("/pubkeys", "Pubkeys", Place::Pubkeys),
     ("/pubkey/{key}", "Pubkey", Place::Pubkeys),
-    ("/compare", "Compare relays", Place::Relays),
-    ("/groups-of-relays", "Groups of relays", Place::Relays),
-    ("/changes", "Changes", Place::Relays),
-    ("/kinds", "Kinds", Place::Kinds),
-    ("/kind/{kind}", "Kind", Place::Kinds),
     ("/tags", "Tags", Place::Tags),
     ("/tag/{name}", "Tag", Place::Tags),
     ("/tag/{name}/{value}", "Tag", Place::Tags),
-    ("/statistics", "Statistics", Place::Statistics),
-    ("/statistic/{name}", "Statistic", Place::Statistics),
     ("/search", "Search", Place::Search),
-    ("/guide", "Guide", Place::Guide),
-    ("/data", "Data", Place::Data),
     ("/go", "Search", Place::Search),
     ("/authors/{key}", "Pubkey", Place::Pubkeys),
     ("/rank", "Ranking", Place::Pubkeys),
@@ -38,7 +28,10 @@ const WAITING: [(&str, &str, Place); 23] = [
 
 pub(super) fn pages(pages: Pages) -> Pages {
     WAITING.iter().fold(pages, |pages, (path, title, place)| {
-        pages.public(path, get(async |_: Caller| Html::of(&page(title, place))))
+        pages.public(
+            path,
+            get(async |_: Caller, context: Context| Html::of(&page(title, place), context.reader)),
+        )
     })
 }
 

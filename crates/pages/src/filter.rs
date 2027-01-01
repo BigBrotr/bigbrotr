@@ -22,11 +22,23 @@ impl Serialize for Asked {
 
 /// One choice of a form: its label, its name in the address, and the values with their words. Without values it is a
 /// field for words.
-pub(crate) struct Choice {
-    pub label: &'static str,
+pub struct Choice {
+    pub(crate) label: &'static str,
     pub name: &'static str,
-    pub less: bool,
-    pub values: &'static [(&'static str, &'static str)],
+    pub(crate) less: bool,
+    pub(crate) values: &'static [(&'static str, &'static str)],
+}
+
+impl Choice {
+    /// What it chooses, for a reader of `/openapi.json`: `Writes, as open, restricted.`
+    pub fn says(&self) -> String {
+        let values = self.values.iter().map(|(value, _)| *value);
+        let values: Vec<&str> = values.filter(|value| !value.is_empty()).collect();
+        match values.is_empty() {
+            true => format!("{}.", self.label),
+            false => format!("{}, as {}.", self.label, values.join(", ")),
+        }
+    }
 }
 
 pub(crate) const fn choice(
@@ -69,7 +81,7 @@ pub(crate) const KIND: Choice = main(choice(
 ));
 
 impl Asked {
-    pub(crate) fn get(&self, name: &str) -> Option<&str> {
+    pub fn get(&self, name: &str) -> Option<&str> {
         let found = self.0.iter().find(|(asked, _)| *asked == name);
         found.map(|(_, value)| value.as_str())
     }

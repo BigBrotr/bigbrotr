@@ -1,0 +1,570 @@
+//! The statistics of `bigbrotr_pages::statistics`: one number of each, and one with all that is known of it. Each comes from what
+//! the nights counted, but for the relays that are online, which the newest checks say. One that no night counts yet says so.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bigbrotr_core::doc::{ProblemField, RelayState as Life, Sought};
+use bigbrotr_core::time::Date;
+use bigbrotr_core::{clock, num};
+use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::shape::{
+    AVERAGE_COPIES, COPIES, Count, Counts, EVENTS, IN_BOTH, Matrix, Measure, Moved, OverTime,
+    RELAYS, SHARE_ONE_RELAY, Thing, Value,
+};
+use bigbrotr_pages::statistics::{All, Block, Each, Form, One, Stand};
+use bigbrotr_pages::things::{Names, RelayState};
+use bigbrotr_pages::to::Place;
+
+use crate::changes::{self, is_online};
+use crate::counted::{Cells, Night, Number, OfRelay, Pair, Sum, copies, largest, over_months};
+use crate::filter::invalid;
+use crate::kind::{families, nips};
+use crate::reader::{Reader, whole};
+use crate::relay::day_of;
+use crate::relay::standing::{seconds, standing, words as reason};
+use crate::{Budget, Query, ReadError};
+
+const ZAP: u16 = 9735;
+const DELETION: u16 = 5;
+const VANISH: u16 = 62;
+/// So many days back a copy that is gone counts.
+const DAYS: u16 = 30;
+/// So many rows stand in a list of a page, and so many relays in the field of each two.
+const FIRST: usize = 20;
+/// The share from which on two relays have nearly the same.
+const SAME: f64 = 0.9;
+
+const EVENTS_OF: (Count, Number) = (EVENTS, |one| Some(num::float(one.events)));
+
+/// What the relays answer now.
+struct Online {
+    states: Vec<(RelayState, u64)>,
+    /// What came at the last check in place of an answer.
+    errors: Vec<(&'static str, u64)>,
+}
+
+impl Online {
+    fn online(&self) -> Option<u64> {
+        changes::online(self.states.iter().copied())
+    }
+}
+
+impl Query {
+    /// One number of each statistic.
+    pub async fn statistics(&self, asked: Asked, budget: Budget) -> Result<All, ReadError> {
+        let now_ms = clock::now_ms();
+        let db = Reader::new(self, Sought::Event, budget);
+        let night = db.night_of(&asked).await?;
+        // what the relays answered on a past day is not kept as a count
+        let online = match asked.get("as_of") {
+            None => db.part(|db| self.online(now_ms, db)).await,
+            Some(_) => None,
+        };
+        let day = night.as_ref().map(|night| night.day());
+        let (mut cells, mut lost, mut same) = (None, None, None);
+        if let Some(night) = &night {
+            cells = Some(night.cells(db).await?);
+            lost = db.part(|db| night.lost(DAYS, db)).await.flatten();
+            same = db.part(|db| night.same(db)).await;
+        }
+        let today = Date::from_days(day_of(now_ms).into());
+        let only_now = |now: Option<u64>| match now {
+            Some(now) => Stand::Counted {
+                now: Some(Moved {
+                    now: num::float(now),
+                    before: None,
+                }),
+                values: Vec::new(),
+            },
+            None => Stand::NoData,
+        };
+        let stand = |word: &str| {
+            let of = |is_of: &dyn Fn(u16) -> bool, count: (Count, Number)| {
+                let (Some(cells), Some(day)) = (cells, day) else {
+                    return Stand::NotYet(None);
+                };
+                let made = over_months(day, &cells.months(is_of), &[count]);
+                made.counts
+                    .into_iter()
+                    .next()
+                    .map_or(Stand::NoData, |one| Stand::Counted {
+                        now: one.now,
+                        values: one.values,
+                    })
+            };
+            match word {
+                "events" => of(&|_| true, EVENTS_OF),
+                "zaps" => of(&|kind| kind == ZAP, EVENTS_OF),
+                "deletion-requests" => of(&|kind| kind == DELETION, EVENTS_OF),
+                "copies-per-event" => of(&|_| true, (AVERAGE_COPIES, Sum::average)),
+                "no-longer-found" => {
+                    only_now(lost.as_ref().map(|all| all.iter().map(|(_, n)| n).sum()))
+                }
+                "events-in-common" => only_now(same),
+                "relays-online" => only_now(online.as_ref().and_then(Online::online)),
+                _ => Stand::NotYet(None),
+            }
+        };
+        let start = over_months(day.unwrap_or(today), &[], &[]).start;
+        Ok(All {
+            as_of: seconds(now_ms),
+            counted_to: day,
+            asked,
+            each: Each::of(start, None, stand),
+            hours: None,
+        })
+    }
+
+    /// The statistic `word`, one of `bigbrotr_pages::statistics::words`.
+    pub async fn statistic(
+        &self,
+        word: &'static str,
+        asked: Asked,
+        budget: Budget,
+    ) -> Result<One, ReadError> {
+        let now_ms = clock::now_ms();
+        let db = Reader::new(self, Sought::Event, budget);
+        let night = db.night_of(&asked).await?;
+        let mut one = One {
+            as_of: seconds(now_ms),
+            counted_to: night.as_ref().map(|night| night.day()),
+            asked,
+            statistic: word,
+            names: Names::new(),
+            facts: Vec::new(),
+            over_time: None,
+            blocks: Vec::new(),
+        };
+        if word == "relays-online" {
+            if one.asked.get("as_of").is_none() {
+                relays_online(&mut one, &self.online(now_ms, db).await?);
+            }
+        } else if let Some(night) = &night {
+            match word {
+                "events" => events(&mut one, night.day(), night.cells(db).await?),
+                "copies-per-event" => copies_per_event(&mut one, night, db).await?,
+                "zaps" => of_kind(
+                    &mut one,
+                    night.day(),
+                    night.cells(db).await?,
+                    &[(ZAP, EVENTS)],
+                ),
+                "deletion-requests" => {
+                    let vanish = Count::new("requests_to_vanish", "Requests to vanish");
+                    let of = [(DELETION, EVENTS), (VANISH, vanish)];
+                    of_kind(&mut one, night.day(), night.cells(db).await?, &of);
+                }
+                "no-longer-found" => {
+                    let lost = night.lost(DAYS, db).await?;
+                    let urls = self.addresses(now_ms, db).await?;
+                    no_longer_found(&mut one, lost.as_deref(), &urls);
+                }
+                "events-in-common" => {
+                    let urls = self.addresses(now_ms, db).await?;
+                    let relay = one.asked.get("relay").map(|relay| numbered(relay, &urls));
+                    let relay = relay.transpose()?;
+                    let (pairs, all) = (night.pairs(db).await?, night.relays(db).await?);
+                    in_common(&mut one, pairs, all, &urls, relay);
+                }
+                _ => {}
+            }
+        }
+        if one.facts.is_empty() {
+            let of = Count::new("now", "Now");
+            one.facts.push(fact(of, None));
+        }
+        Ok(one)
+    }
+
+    async fn online(&self, now_ms: i64, db: Reader<'_>) -> Result<Online, ReadError> {
+        let all = self.registry(db, now_ms).await?;
+        let latest = db.latest(None, day_of(now_ms)).await?;
+        let mut states: BTreeMap<RelayState, u64> = BTreeMap::new();
+        let mut errors: HashMap<&'static str, u64> = HashMap::new();
+        for relay in all.iter().filter(|relay| relay.state != Life::Alias) {
+            let last = latest.get(&relay.id);
+            let state = standing(relay, last).state;
+            *states.entry(state).or_default() += 1;
+            let failed = last.filter(|last| !is_online(state) && last.status == "fail");
+            if let Some(last) = failed {
+                *errors
+                    .entry(reason(&last.reason, last.http_status))
+                    .or_default() += 1;
+            }
+        }
+        let mut errors: Vec<(&'static str, u64)> = errors.into_iter().collect();
+        errors.sort_by_key(|(words, n)| (std::cmp::Reverse(*n), *words));
+        Ok(Online {
+            states: states.into_iter().collect(),
+            errors,
+        })
+    }
+}
+
+/// The number of the relay that a reader wrote as `relay`.
+fn numbered(relay: &str, urls: &[(u32, String)]) -> Result<u32, ReadError> {
+    let host = |url: &str| {
+        url.split_once("://")
+            .map_or(url, |(_, host)| host)
+            .to_lowercase()
+    };
+    let found = urls.iter().find(|(_, url)| host(url) == host(relay));
+    found.map(|(id, _)| *id).ok_or_else(|| {
+        let reason = "no relay that is known here".to_owned();
+        invalid(vec![ProblemField::new("relay", reason)])
+    })
+}
+
+fn fact(count: Count, now: Option<f64>) -> Measure {
+    Measure {
+        count,
+        now: now.map(|now| Moved { now, before: None }),
+        of: None,
+    }
+}
+
+fn block(id: &'static str, name: &'static str, note: &'static str, form: Form) -> Block {
+    Block {
+        id,
+        name,
+        note,
+        form: Some(form),
+        all: None,
+    }
+}
+
+/// The last month that is over, of the first count of `over_time`, and the one before it.
+fn last_month(over_time: &OverTime) -> Measure {
+    Measure {
+        count: Count::new("last_month", "Last full month"),
+        now: over_time.counts.first().and_then(|one| one.now),
+        of: None,
+    }
+}
+
+fn events(one: &mut One, day: Date, cells: &Cells) {
+    let kinds = cells.kinds();
+    let over_time = over_months(day, &cells.months(|_| true), &[EVENTS_OF]);
+    one.facts = vec![
+        fact(
+            Count::new("in_all", "In all"),
+            Some(num::float(Sum::of(&kinds).events)),
+        ),
+        last_month(&over_time),
+        fact(
+            Count::new("kinds", "Kinds"),
+            Some(num::float(whole(kinds.len()))),
+        ),
+    ];
+    one.over_time = Some(over_time);
+    one.blocks = vec![
+        block(
+            "families",
+            "Families",
+            "All time.",
+            Form::Counts("Family", families(&kinds)),
+        ),
+        Block {
+            all: Some(Place::Kinds.into()),
+            ..block(
+                "nips",
+                "By NIP",
+                "All time.",
+                Form::Counts("NIP", nips(day, cells, &kinds)),
+            )
+        },
+    ];
+}
+
+/// The events of some kinds, each a line of the chart.
+fn of_kind(one: &mut One, day: Date, cells: &Cells, kinds: &[(u16, Count)]) {
+    let mut all: Option<OverTime> = None;
+    for (kind, count) in kinds {
+        let months = cells.months(|of| of == *kind);
+        let made = over_months(day, &months, &[(*count, EVENTS_OF.1)]);
+        let in_all = Sum::of(&months).events;
+        one.facts.push(fact(*count, Some(num::float(in_all))));
+        match &mut all {
+            Some(all) => all.counts.extend(made.counts),
+            None => {
+                one.facts.push(last_month(&made));
+                all = Some(made);
+            }
+        }
+    }
+    one.over_time = all;
+}
+
+async fn copies_per_event(one: &mut One, night: &Night, db: Reader<'_>) -> Result<(), ReadError> {
+    let kind = one.asked.get("kind").map(|kind| {
+        let reason = "the number of a kind, 0 to 65535".to_owned();
+        let wrong = |_| invalid(vec![ProblemField::new("kind", reason)]);
+        kind.parse::<u16>().map_err(wrong)
+    });
+    let kind = kind.transpose()?;
+    let cells = night.cells(db).await?;
+    let months = cells.months(|of| kind.is_none_or(|kind| kind == of));
+    let all = Sum::of(&months);
+    let counts: [(Count, Number); 2] = [
+        (AVERAGE_COPIES, Sum::average),
+        (SHARE_ONE_RELAY, Sum::share_on_one),
+    ];
+    one.facts = vec![
+        fact(AVERAGE_COPIES, all.average()),
+        fact(SHARE_ONE_RELAY, all.share_on_one()),
+        fact(COPIES, Some(num::float(all.copies))),
+    ];
+    one.over_time = Some(over_months(night.day(), &months, &counts));
+    let by_relays = night.by_relays(kind, db).await?;
+    one.blocks.push(block(
+        "relays",
+        "Relays with the event",
+        "",
+        Form::Counts("Relays", copies(&by_relays)),
+    ));
+    if kind.is_none() {
+        one.blocks.push(Block {
+            all: Some(Place::Kinds.into()),
+            ..block(
+                "by-kind",
+                "By kind",
+                "The kinds with the most events.",
+                Form::Counts("Kind", by_kind(&cells.kinds())),
+            )
+        });
+    }
+    Ok(())
+}
+
+fn by_kind(kinds: &[Sum]) -> Counts {
+    let row = |one: &Sum| {
+        let average = one.average().map_or(Value::NoData, Value::from);
+        let on_one = one.share_on_one().map_or(Value::NoData, Value::from);
+        let kind = Thing::Kind(u16::try_from(one.of).ok()?);
+        Some((kind, vec![one.events.into(), average, on_one]))
+    };
+    Counts::first(
+        vec![EVENTS, AVERAGE_COPIES, SHARE_ONE_RELAY],
+        kinds.iter().take(FIRST).filter_map(row).collect(),
+        whole(kinds.len()),
+    )
+}
+
+fn relays_online(one: &mut One, now: &Online) {
+    let all = now.states.iter().map(|(_, n)| n).sum();
+    one.facts = vec![
+        fact(Count::new("online", "Online"), now.online().map(num::float)),
+        fact(Count::new("known", "Known"), Some(num::float(all))),
+    ];
+    let states = now.states.iter();
+    let states = states.map(|(state, n)| (Thing::Word(state.words()), *n));
+    one.blocks.push(block(
+        "now",
+        "Now",
+        "",
+        Form::Counts("State", Counts::parts(RELAYS, states.collect(), all)),
+    ));
+    let failed = now.errors.iter().map(|(_, n)| n).sum();
+    let errors = now.errors.iter().map(|(words, n)| (Thing::Word(words), *n));
+    one.blocks.push(block(
+        "errors",
+        "Errors",
+        "At the last check.",
+        Form::Counts("Error", Counts::parts(RELAYS, errors.collect(), failed)),
+    ));
+}
+
+fn no_longer_found(one: &mut One, lost: Option<&[(u32, u64)]>, urls: &[(u32, String)]) {
+    let all = lost.map(|lost| lost.iter().map(|(_, n)| n).sum::<u64>());
+    one.facts = vec![fact(
+        Count::new("in_30_days", "In 30 days"),
+        all.map(num::float),
+    )];
+    let urls: HashMap<u32, &String> = urls.iter().map(|(id, url)| (*id, url)).collect();
+    let form = lost.zip(all).map(|(lost, all)| {
+        let row = |(id, n): &(u32, u64)| {
+            let url = (*urls.get(id)?).clone();
+            Some((Thing::Relay(url), vec![Value::from(*n)]))
+        };
+        let rows = lost.iter().filter_map(row).take(FIRST).collect();
+        Form::Counts(
+            "Relay",
+            Counts::first(vec![COPIES], rows, whole(lost.len())).of(all),
+        )
+    });
+    one.blocks.push(Block {
+        id: "relays",
+        name: "By relay",
+        note: "30 days.",
+        form,
+        all: None,
+    });
+}
+
+/// Of two relays, the share of the events of each that the other one has.
+fn of_each(pair: &Pair, all: &HashMap<u32, OfRelay>) -> Option<(f64, f64)> {
+    let share = |relay: u32| {
+        let events = all.get(&relay)?.events;
+        (events > 0).then(|| num::float(pair.events) / num::float(events))
+    };
+    Some((share(pair.one)?, share(pair.other)?))
+}
+
+/// Each of the two has nearly all that the other one has.
+fn is_same(pair: &Pair, all: &HashMap<u32, OfRelay>) -> bool {
+    of_each(pair, all).is_some_and(|(one, other)| one >= SAME && other >= SAME)
+}
+
+fn in_common(
+    one: &mut One,
+    pairs: &[Pair],
+    all: &HashMap<u32, OfRelay>,
+    urls: &[(u32, String)],
+    relay: Option<u32>,
+) {
+    let urls: HashMap<u32, &String> = urls.iter().map(|(id, url)| (*id, url)).collect();
+    let is_asked = |pair: &&Pair| relay.is_none_or(|id| pair.one == id || pair.other == id);
+    let asked: Vec<&Pair> = pairs.iter().filter(is_asked).collect();
+    let same = asked.iter().filter(|pair| is_same(pair, all)).count();
+    one.facts = vec![fact(
+        Count::new("pairs", "Pairs of relays that each have 90 % of the other"),
+        Some(num::float(whole(same))),
+    )];
+    let row = |pair: &&Pair| {
+        // the one that was asked for stands first
+        let pair = match relay {
+            Some(id) if pair.other == id => Pair {
+                one: pair.other,
+                other: pair.one,
+                ..**pair
+            },
+            _ => **pair,
+        };
+        let names = [pair.one, pair.other].map(|id| urls.get(&id).copied().cloned());
+        let (first, second) = of_each(&pair, all)?;
+        let names = names.into_iter().collect::<Option<Vec<String>>>()?;
+        let values = vec![pair.events.into(), first.into(), second.into()];
+        Some((Thing::Relays(names), values))
+    };
+    let columns = vec![
+        IN_BOTH,
+        Count::share("of_first", "Of the first"),
+        Count::share("of_second", "Of the second"),
+    ];
+    let rows = asked.iter().filter_map(row).take(FIRST).collect();
+    one.blocks.push(block(
+        "pairs",
+        "Pairs",
+        "",
+        Form::Counts("Relays", Counts::first(columns, rows, whole(asked.len()))),
+    ));
+    if relay.is_some() {
+        return;
+    }
+    let known = largest(all);
+    let known: Vec<(&OfRelay, &String)> = known
+        .iter()
+        .filter_map(|one| Some((one, *urls.get(&one.relay)?)))
+        .take(FIRST)
+        .collect();
+    let of: HashMap<(u32, u32), u64> = pairs
+        .iter()
+        .flat_map(|pair| {
+            [
+                ((pair.one, pair.other), pair.events),
+                ((pair.other, pair.one), pair.events),
+            ]
+        })
+        .collect();
+    let row = |(one, url): &(&OfRelay, &String)| {
+        let share = |(other, _): &(&OfRelay, &String)| {
+            let both = of.get(&(one.relay, other.relay)).copied().unwrap_or(0);
+            (one.relay != other.relay).then(|| num::float(both) / num::float(one.events))
+        };
+        (
+            Thing::Relay((*url).clone()),
+            known.iter().map(share).collect(),
+        )
+    };
+    let rows: Vec<_> = known.iter().map(row).collect();
+    if rows.len() > 1 {
+        one.blocks.push(block(
+            "largest",
+            "The largest relays",
+            "Stronger is more.",
+            Form::Matrix(Matrix { rows }),
+        ));
+    }
+}
+
+impl Night {
+    /// The pairs of relays that each have nearly all events of the other one.
+    async fn same(&self, db: Reader<'_>) -> Result<u64, ReadError> {
+        let (pairs, all) = (self.pairs(db).await?, self.relays(db).await?);
+        Ok(whole(
+            pairs.iter().filter(|pair| is_same(pair, all)).count(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relays(all: &[(u32, u64)]) -> HashMap<u32, OfRelay> {
+        let of = |(relay, events): &(u32, u64)| {
+            let of = OfRelay {
+                relay: *relay,
+                events: *events,
+                on_no_other: 0,
+            };
+            (*relay, of)
+        };
+        all.iter().map(of).collect()
+    }
+
+    #[test]
+    fn two_relays_are_the_same_only_when_each_has_the_other() {
+        let all = relays(&[(1, 1_000), (2, 1_100), (3, 9_000)]);
+        for (one, other, events, is) in [
+            (1, 2, 990, true),
+            (1, 2, 980, false),
+            // a small one that is whole in a large one
+            (1, 3, 1_000, false),
+            // one that has no event
+            (1, 7, 1_000, false),
+        ] {
+            let pair = Pair { one, other, events };
+            assert_eq!(is_same(&pair, &all), is, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_relay_that_is_asked_for_stands_first() {
+        let all = relays(&[(1, 1_000), (2, 2_000), (3, 4_000)]);
+        let urls: Vec<(u32, String)> = (1..4)
+            .map(|id| (id, format!("wss://r{id}.example")))
+            .collect();
+        let pair = |one, other, events| Pair { one, other, events };
+        let pairs = [pair(2, 3, 1_500), pair(1, 2, 500)];
+        let mut made = One {
+            as_of: 0,
+            counted_to: None,
+            asked: Asked::default(),
+            statistic: "events-in-common",
+            names: Names::new(),
+            facts: Vec::new(),
+            over_time: None,
+            blocks: Vec::new(),
+        };
+        let relay = numbered("R2.example", &urls).unwrap();
+        in_common(&mut made, &pairs, &all, &urls, Some(relay));
+        let json = serde_json::to_value(&made.blocks[0].form).unwrap();
+        assert_eq!(json["total"], 2);
+        assert_eq!(
+            json["rows"][1],
+            serde_json::json!({"relays": ["wss://r2.example", "wss://r1.example"], "in_both": 500, "of_first": 0.25, "of_second": 0.5})
+        );
+        assert!(numbered("r9.example", &urls).is_err());
+    }
+}

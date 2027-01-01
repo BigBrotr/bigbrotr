@@ -41,14 +41,11 @@ pub struct Changes {
     pub on_no_relay: Option<Counts>,
 }
 
-const CHOICES: [Choice; 2] = [
-    main(choice(
-        "In",
-        "period",
-        &[("", "A week"), ("month", "A month")],
-    )),
-    choice("Up to a day, as 2026-11-30", "as_of", &[]),
-];
+pub const CHOICES: [Choice; 1] = [main(choice(
+    "In",
+    "period",
+    &[("", "A week"), ("month", "A month")],
+))];
 
 pub fn page(c: &Changes) -> Page {
     let at = At {

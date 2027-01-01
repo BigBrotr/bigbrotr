@@ -24,6 +24,8 @@ const NOTE: u8 = 1;
 const OLD: u8 = 2;
 const NEW: u8 = 3;
 const DRAFT: u8 = 4;
+/// Ten days.
+const AHEAD: u64 = 864_000;
 
 fn id(n: u8) -> String {
     format!("{n:02x}").repeat(32)
@@ -37,13 +39,14 @@ fn input(n: u8) -> Input {
     Input::Event(EventId(bytes(&id(n))))
 }
 
-/// Of the event `of`: on the URL `url`, the change `number`, so many seconds after `AT`.
-fn change(of: (u8, u64), url: u32, number: u16, method: &str, after: i64) -> String {
+/// Of the event `of`, its number, kind and time: on the URL `url`, the change `number`, so many seconds after `AT`.
+fn change(of: (u8, u16, u64), url: u32, number: u16, method: &str, after: i64) -> String {
     format!(
-        "({}, unhex('{}'), {url}, {number}, '{method}', 0, ({INS}, fromUnixTimestamp64Milli({}), ''), 1)",
-        of.1,
+        "({}, unhex('{}'), {url}, {number}, '{method}', 0, ({INS}, fromUnixTimestamp64Milli({}), ''), {})",
+        of.2,
         id(of.0),
-        AT_MS + after * 1_000
+        AT_MS + after * 1_000,
+        of.1
     )
 }
 
@@ -132,8 +135,16 @@ async fn record() -> TempDb {
         event(33, 3, A2, 0, &format!("[['p', '{A1}']]"), ""),
         event(34, 3, A2, 5, "[]", ""),
         event(35, 3, A3, 5, &format!("[['p', '{A1}']]"), ""),
+        // a text, and a version of it that is dated ten days ahead
+        event(40, 30023, A2, 0, "[['d', 'text']]", "now"),
+        event(41, 30023, A2, AHEAD, "[['d', 'text']]", "ahead"),
     ];
-    let (n, o, w, r) = ((NOTE, AT), (OLD, AT), (NEW, AT + 100), (20, AT + 40));
+    let (n, o, w, r) = (
+        (NOTE, 1, AT),
+        (OLD, 3, AT),
+        (NEW, 3, AT + 100),
+        (20, 5, AT + 40),
+    );
     let changes = [
         change(n, 1, 0, "live", 1),
         change(n, 6, 0, "req", 50),
@@ -144,6 +155,9 @@ async fn record() -> TempDb {
         change(o, 1, 0, "live", 1),
         change(w, 1, 0, "live", 101),
         change(o, 2, 0, "live", 1),
+        change((40, 30023, AT), 1, 0, "live", 1),
+        change((41, 30023, AT + AHEAD), 1, 0, "live", 2),
+        change((40, 30023, AT), 2, 0, "live", 1),
     ];
     let all = "[(0, 65535)]";
     let readings = [
@@ -201,9 +215,8 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
         event(TEXT, 1, old, "[]"),
         event(REQUEST, 5, old + 60, &names),
     ];
-    let copies = [PROFILE, TEXT].map(|n| change((n, old), 1, 0, "req", 400));
-    let requested = change((REQUEST, old + 60), 1, 0, "req", 400);
-    let kinds = |row: String, kind: u16| row.replace(", 1)", &format!(", {kind})"));
+    let changes = [(PROFILE, 0, old), (TEXT, 1, old), (REQUEST, 5, old + 60)];
+    let changes = changes.map(|of| change(of, 1, 0, "req", 400));
     let month = bigbrotr_core::time::Partition::of(old).value();
     for sql in [
         format!(
@@ -211,10 +224,8 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
             events.join(", ")
         ),
         format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, first, kind) VALUES {}, {}, {}",
-            kinds(copies[0].clone(), 0),
-            copies[1],
-            kinds(requested, 5)
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, first, kind) VALUES {}",
+            changes.join(", ")
         ),
         // after every reading of `record`
         format!(
@@ -237,7 +248,8 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
         assert!(states.contains(&("two", on_two)), "{n}: {states:?}");
         let requests = e.deletion_requests.unwrap();
         let requests: Vec<&str> = requests.iter().map(|one| one.id.as_str()).collect();
-        assert_eq!(requests, [id(REQUEST)], "{n}");
+        // and the one of `record` by the same author, to vanish from every relay
+        assert_eq!(requests, [id(REQUEST), id(23)], "{n}");
     }
 }
 
@@ -364,15 +376,32 @@ async fn an_event_has_what_the_record_says_of_it() {
     let rows = &e.relays.as_ref().unwrap().rows;
     let of: Vec<_> = rows
         .iter()
-        .map(|on| (on.state, on.versions, on.versions_behind))
+        .map(|on| (on.state, on.versions, on.has_version_of))
         .collect();
     assert_eq!(
         of,
         [
             (State::Found, Some(2), None),
-            (State::OlderVersion, Some(1), Some(1))
+            (State::OlderVersion, Some(1), Some(AT))
         ]
     );
+    let found_on: Vec<_> = versions.rows.iter().map(|v| v.found_on).collect();
+    assert_eq!(found_on, [Some(1), Some(1)]);
+    let old = get(&q, OLD, &all).await;
+    let of = old.relays.as_ref().unwrap().rows.iter();
+    let of: Vec<_> = of.map(|on| (on.state, on.has_version_of)).collect();
+    assert_eq!(
+        of,
+        [(State::NewerVersion, Some(AT + 100)), (State::Found, None)]
+    );
+    // a version that is dated ahead makes no other one old, and its own page says where it is
+    for (n, one, two) in [
+        (40, State::Found, State::Found),
+        (41, State::Found, State::OlderVersion),
+    ] {
+        let e = get(&q, n, &all).await;
+        assert_eq!(states(&e), [("one", one), ("two", two)], "{n}");
+    }
     let follows = e.follows.as_ref().unwrap();
     let back: Vec<_> = follows
         .rows

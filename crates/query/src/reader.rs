@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{ProblemField, Sought};
 use bigbrotr_pages::list::List;
+use bigbrotr_pages::shape::{Count, Counts, Thing, Value};
 use bigbrotr_store::lookup::LookupError;
 use clickhouse::{RowOwned, RowRead};
 
@@ -105,6 +106,26 @@ impl Pages {
         let total = all.len();
         let rows = all.into_iter().skip(before).take(limit).collect();
         self.list(list, rows, whole(total))
+    }
+
+    /// The rows of `all` that this reader gets, each with the numbers of `columns`.
+    pub(crate) fn counts(
+        &self,
+        list: &str,
+        columns: Vec<Count>,
+        all: Vec<(Thing, Vec<Value>)>,
+    ) -> Counts {
+        let List {
+            total,
+            first,
+            rows,
+            next,
+        } = self.cut(list, all);
+        Counts {
+            first,
+            next,
+            ..Counts::first(columns, rows, total)
+        }
     }
 
     /// The list whose `part` is `rows`.

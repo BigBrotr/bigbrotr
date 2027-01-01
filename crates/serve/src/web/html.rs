@@ -6,14 +6,16 @@ use bigbrotr_pages::html;
 use bigbrotr_pages::page::Page;
 
 use super::assets;
+use super::visit::Reader;
 
 /// A page that the printer of `bigbrotr-pages` wrote, which makes each text safe.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Html(String);
 
 impl Html {
-    pub(crate) fn of(page: &Page) -> Html {
-        Html(html::page(page, &assets::BASE))
+    pub(crate) fn of(page: &Page, reader: Reader) -> Html {
+        let has_token = matches!(reader, Reader::Token { .. });
+        Html(html::page(page, &assets::BASE, has_token))
     }
 
     pub fn as_str(&self) -> &str {

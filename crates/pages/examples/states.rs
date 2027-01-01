@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         for id in asked {
             screens.push_str(&format!("\n$ --{id}\n{}", print(Some(id))?));
         }
-        fs::write(file("html"), html::page(&place.page, "style"))?;
+        fs::write(file("html"), html::page(&place.page, "style", false))?;
         fs::write(file("txt"), screens)?;
         fs::write(file("json"), serde_json::to_string_pretty(&place.json)?)?;
     }

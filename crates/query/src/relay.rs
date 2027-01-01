@@ -1,6 +1,7 @@
 //! One relay: the answer of `bigbrotr-pages` from the registry and the rows of `relay/rows.rs`. The registry is read first; each
 //! other part is an extra, and one that is not read is `None`. What is counted by night is `None` until that night has run.
 
+mod counts;
 mod reach;
 pub(crate) mod rows;
 pub(crate) mod standing;
@@ -13,8 +14,11 @@ use std::collections::HashMap;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{RelayState as Life, Sought};
+use bigbrotr_core::pace::RELAY_CONNS;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_pages::relay::{Check, Found, OtherAddress, ReadBack, Relay, Stated, Steps};
+use bigbrotr_pages::relay::{
+    Check, Found, HowWeRead, OtherAddress, ReadBack, Relay, Stated, Steps,
+};
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
 use bigbrotr_store::lookup::{self, Candidate, Log, Registered, Socket};
@@ -30,6 +34,9 @@ pub(crate) const DAYS: u16 = 90;
 /// The addresses that are nearly the same, and by how many letters they differ at most.
 const NEAR: usize = 5;
 const LETTERS: usize = 2;
+/// A relay that sends its new events is checked so often, and another one so (docs/spec/census.md, "Cadence").
+pub const CHECK_LIVE_MS: u64 = 7_200_000;
+const CHECK_MS: u64 = 1_800_000;
 /// A shorter address is near to many.
 const LONG_ENOUGH: usize = 10;
 
@@ -117,6 +124,20 @@ impl Query {
             .and_then(|last| stated::object(&last.document));
         let stated = document.as_ref().map(stated::stated);
         let names = self.names_beside(stated.as_ref(), db).await;
+        let night = db.part(Reader::night).await.flatten();
+        let counted = match &night {
+            Some(night) => db.part(|db| night.relay(id, db)).await.flatten(),
+            None => None,
+        };
+        let (events, over_time, kinds, copies) = match counted {
+            Some(of) => (
+                Some(of.events),
+                Some(of.over_time),
+                Some(of.kinds),
+                Some(of.copies),
+            ),
+            None => (None, None, None, None),
+        };
         let text = |text: &String| (!text.is_empty()).then(|| text.clone());
         let has_answered = matches!(now.state, RelayState::Online | RelayState::AuthRequired);
         Ok(Relay {
@@ -162,17 +183,16 @@ impl Query {
                 });
                 pages.cut("versions", stated::changes(&rows.collect::<Vec<_>>()))
             }),
-            // counted by night
+            events,
+            over_time,
+            kinds,
+            copies,
+            // not counted yet
             in_relay_lists: None,
-            events: None,
-            over_time: None,
-            kinds: None,
-            copies: None,
             no_longer_found: None,
             pubkeys: None,
             in_common: None,
-            // what the settings say, and not the record
-            how_we_read: None,
+            how_we_read: how_we_read(relay, readings.as_ref(), now_ms),
             signed: None,
         })
     }
@@ -185,6 +205,21 @@ impl Query {
     ) -> Result<Vec<Registered>, ReadError> {
         let all = lookup::registered(&self.store, &self.collect, now_ms, Log::Read);
         db.registry(all).await
+    }
+
+    /// Each relay by its number, in order, with its main address as this reader may see it.
+    pub(crate) async fn addresses(
+        &self,
+        now_ms: i64,
+        db: Reader<'_>,
+    ) -> Result<Vec<(u32, String)>, ReadError> {
+        let all = self.registry(db, now_ms).await?;
+        let all = all.iter().filter(|relay| relay.state != Life::Alias);
+        let mut all: Vec<(u32, String)> = all
+            .map(|relay| (relay.id, self.shown(&relay.url)))
+            .collect();
+        all.sort_by_key(|(id, _)| *id);
+        Ok(all)
     }
 
     /// `url` as this reader may see it.
@@ -277,6 +312,29 @@ impl Query {
             seconds(now_ms),
         ))
     }
+}
+
+/// How this installation reads `relay` now; its name and its contact are of the file, and serve adds them. `None` for one that it
+/// does not read.
+fn how_we_read(relay: &Registered, readings: Option<&Readings>, now_ms: i64) -> Option<HowWeRead> {
+    if relay.state == Life::Excluded {
+        return None;
+    }
+    let is_live = relay.socket == Some(Socket::Connected) && relay.no_live.is_none();
+    let waits = relay.refused_until_ms.filter(|until| *until > now_ms);
+    Some(HowWeRead {
+        user_agent: String::new(),
+        contact: None,
+        connections_open: u64::from(relay.socket == Some(Socket::Connected)),
+        new_connections_an_hour: u64::try_from(3_600_000 / RELAY_CONNS.every_ms).unwrap_or(0),
+        live: is_live,
+        negentropy: readings.is_some_and(|all| all.compared > 0),
+        check_every_ms: if is_live { CHECK_LIVE_MS } else { CHECK_MS },
+        waits_until: waits.map(seconds),
+        waits_for: waits
+            .and(relay.last_error.as_deref())
+            .map(|reason| words(reason, 0).to_owned()),
+    })
 }
 
 /// An address that was named, and that has not answered as a relay yet.

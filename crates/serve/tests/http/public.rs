@@ -71,14 +71,12 @@ async fn every_read_without_a_token() {
         {
             let named = path
                 .replace("{relay}", "wss/r1.example")
-                .replace("{*url}", "wss/r1.example");
-            targets.push(
-                named
-                    .split('/')
-                    .map(|part| if part.starts_with('{') { "1" } else { part })
-                    .collect::<Vec<_>>()
-                    .join("/"),
-            );
+                .replace("{*url}", "wss/r1.example")
+                .replace("/statistic/{name}", "/statistic/events")
+                .replace("{key}", AUTHOR);
+            let parts = named.split('/');
+            let parts = parts.map(|part| if part.starts_with('{') { "1" } else { part });
+            targets.push(parts.collect::<Vec<_>>().join("/"));
         }
     }
     let mut wrong = Vec::new();

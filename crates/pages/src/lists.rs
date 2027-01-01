@@ -15,8 +15,8 @@ pub fn schema<T: JsonSchema>() -> Schema {
 }
 
 /// The lists of an answer, each with the columns of its rows: `cited_by.kinds` with `kind` and `events`. A tag has no
-/// columns: it is a list itself. Nor has a row of counts, which has the names of what was counted. A list of numbers has
-/// one column, its own name.
+/// columns: it is a list itself. Nor has a row of counts, which has the names of what was counted. A list of numbers or
+/// of names has one column, its own name.
 pub fn of<T: JsonSchema>() -> Vec<(String, Vec<String>)> {
     let root = schema::<T>().to_value();
     let mut out = Vec::new();
@@ -38,13 +38,14 @@ fn walk(root: &Value, schema: &Value, path: &str, out: &mut Vec<(String, Vec<Str
         let name = join(path, name);
         // a `List` has its things in `rows`
         let rows = resolved(root, &field["properties"]["rows"]);
-        let of = if rows["items"].is_null() { field } else { rows };
+        let is_list = !rows["items"].is_null();
+        let of = if is_list { rows } else { field };
         let item = resolved(root, &of["items"]);
         if item["properties"].is_object() || item["type"] == "array" {
             let mut names = Vec::new();
             columns(root, item, "", &mut names);
             out.push((name, names));
-        } else if item["type"] == "integer" {
+        } else if item["type"] == "integer" || (is_list && item["type"] == "string") {
             out.push((name.clone(), vec![last(&name).to_owned()]));
         } else {
             let each = resolved(root, &field["additionalProperties"]);

@@ -247,7 +247,7 @@ impl RelayState {
         }
     }
 
-    pub(crate) fn words(self) -> &'static str {
+    pub fn words(self) -> &'static str {
         match self {
             RelayState::Online => "online",
             RelayState::AuthRequired => "online, auth required",

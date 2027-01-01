@@ -8,6 +8,7 @@ mod thread;
 #[cfg(test)]
 mod tests;
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bigbrotr_core::doc::ProblemField;
@@ -21,7 +22,7 @@ use bigbrotr_pages::event::{
 use bigbrotr_pages::list::List;
 
 use self::copies::{Change, Copy};
-use self::rows::{Reader, Requested, Versions};
+use self::rows::{Held, Reader, Requested, Versions};
 use self::thread::{Post, is_id};
 use crate::filter::invalid;
 use crate::presence::DELETION;
@@ -165,20 +166,24 @@ impl Query {
         };
         let requests = db.part(|db| db.requests(&signed)).await;
         let list = db.part(|db| db.write_relays(&signed.pubkey)).await;
+        let held = match bigbrotr_core::Kind(signed.kind).has_versions() {
+            true => db.part(|db| db.held(&signed, at_ms)).await,
+            false => Some(HashMap::new()),
+        };
         let copies = {
-            let versions = versions.iter().flat_map(|versions| &versions.rows);
-            let versions = versions.map(|(at, id, _)| (signed.kind, *at, id.as_str()));
             let requests = requests.iter().flatten();
             // those to delete and those to vanish stand together
             let requests = requests.map(|(id, at, _)| (DELETION, *at, id.as_str()));
             let here = [(signed.kind, signed.created_at, signed.id.as_str())];
-            let all: BTreeSet<_> = versions.chain(requests).chain(here).collect();
+            let all: BTreeSet<_> = requests.chain(here).collect();
             db.part(|db| db.copies(&all, at_ms)).await
         };
-        let relays = match &copies {
-            Some(copies) => {
-                let with_copy = copies.values().flat_map(BTreeMap::keys).copied();
-                let with_copy: BTreeSet<u32> = with_copy.collect();
+        // without the versions that the relays have, "not found" would be a guess
+        let found = copies.as_ref().zip(held.as_ref());
+        let relays = match found {
+            Some((copies, held)) => {
+                let with_copy = copies.values().flat_map(BTreeMap::keys).chain(held.keys());
+                let with_copy: BTreeSet<u32> = with_copy.copied().collect();
                 let list = list
                     .iter()
                     .flatten()
@@ -225,9 +230,9 @@ impl Query {
             relays_with_lower_limit: None,
             event: signed,
         };
-        if let (Some(relays), Some(copies)) = (&relays, &copies) {
+        if let (Some(relays), Some((copies, held))) = (&relays, found) {
             let requests = requests.as_deref().unwrap_or_default();
-            let mut all = on_relays(&e.event, relays, copies, versions.as_ref(), requests);
+            let mut all = on_relays(&e.event, relays, copies, held, requests);
             e.first_seen = seen(
                 all.iter()
                     .filter_map(|on| Some((on, on.first_seen_ms?)))
@@ -270,7 +275,10 @@ impl Query {
             let characters = db.part(|db| db.characters(&e.event, &shown.rows));
             let characters = characters.await.unwrap_or_default();
             let version = |(created_at, id, tags): (u64, String, u64)| Version {
-                found_on: found_on(copies.as_ref(), &id),
+                found_on: held.as_ref().map(|held| {
+                    let have = |on: &&Held| on.newest.as_ref().is_some_and(|(_, one)| *one == id);
+                    whole(held.values().filter(have).count())
+                }),
                 characters: characters.get(&id).copied(),
                 id,
                 created_at,
@@ -338,46 +346,44 @@ pub(crate) struct Relay {
     listed: u64,
 }
 
+/// What a relay has of an address instead of `event`; `None`: this one, or none.
+fn other_version(event: &Signed, newest: Option<&(u64, String)>) -> Option<(State, u64)> {
+    let (at, id) = newest?;
+    // of two with the same time the lower id is the newer one
+    let of = |at: u64, id: &str| (at, std::cmp::Reverse(id.to_owned()));
+    match of(*at, id).cmp(&of(event.created_at, &event.id)) {
+        Ordering::Less => Some((State::OlderVersion, *at)),
+        Ordering::Equal => None,
+        Ordering::Greater => Some((State::NewerVersion, *at)),
+    }
+}
+
 fn on_relays(
     event: &Signed,
     relays: &[Relay],
     copies: &Copies,
-    versions: Option<&Versions>,
+    held: &HashMap<u32, Held>,
     requests: &[Requested],
 ) -> Vec<OnRelay> {
-    let changes = |id: &str, relay: &Relay| -> &[Change] {
-        let of = copies.get(id).and_then(|on| on.get(&relay.number));
-        of.map_or(&[], Vec::as_slice)
-    };
+    let has_versions = bigbrotr_core::Kind(event.kind).has_versions();
     let on_relay = |relay: &Relay| {
-        let mut copy = Copy::of(changes(&event.id, relay), relay.asked_ms);
-        let mut behind = None;
-        let sent = versions.map(|versions| {
-            let of = |(_, id, _): &(u64, String, u64)| changes(id, relay);
-            // the newest first
-            let held = versions
-                .rows
-                .iter()
-                .position(|v| Copy::of(of(v), 0).is_there());
-            let here = versions.rows.iter().position(|(_, id, _)| *id == event.id);
-            // an event that is not among the versions read is older than each of them
-            let is_older = held.zip(here).is_some_and(|(held, here)| held > here);
-            if matches!(copy.state, State::NotFound | State::NotChecked) && is_older {
-                copy.state = State::OlderVersion;
-                behind = held.map(whole);
-            }
-            whole(versions.rows.iter().filter(|v| !of(v).is_empty()).count())
-        });
-        let request = |(id, ..): &Requested| Copy::of(changes(id, relay), 0).first_seen_ms;
+        let changes = |id: &str| -> &[Change] {
+            let of = copies.get(id).and_then(|on| on.get(&relay.number));
+            of.map_or(&[], Vec::as_slice)
+        };
+        let copy = Copy::of(changes(&event.id), relay.asked_ms);
+        let held = held.get(&relay.number);
+        let other = other_version(event, held.and_then(|held| held.newest.as_ref()));
+        let request = |(id, ..): &Requested| Copy::of(changes(id), 0).first_seen_ms;
         OnRelay {
             relay: relay.url.clone(),
-            state: copy.state,
+            state: other.map_or(copy.state, |(state, _)| state),
             first_seen_ms: copy.first_seen_ms,
             last_seen_ms: copy.last_seen_ms,
             days: None,
             in_relay_list: Some(relay.listed > 0),
-            versions: sent,
-            versions_behind: behind,
+            versions: has_versions.then(|| held.map_or(0, |held| held.versions)),
+            has_version_of: other.map(|(_, at)| at),
             deletion_request_ms: requests.iter().filter_map(request).min(),
             older_than_all: None,
             checks: copy.checks,

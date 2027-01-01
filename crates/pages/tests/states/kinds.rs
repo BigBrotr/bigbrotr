@@ -89,11 +89,11 @@ fn short_text_note() -> Kind {
     let all = 134_011_743;
     Kind {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         info: KindInfo::of(1),
         names: names(),
-        events: all,
+        events: Some(all),
         share_of_all: Some(0.229),
         in_30_days: Some(Moved::new(2_466_140.0, 2_320_000.0)),
         pubkeys: Some(2_904_118),
@@ -172,7 +172,7 @@ fn unnamed() -> Kind {
     let all = 1_311_840;
     Kind {
         info: KindInfo::of(37_001),
-        events: all,
+        events: Some(all),
         share_of_all: Some(0.0022),
         in_30_days: Some(Moved::new(261_906.0, 261_644.0)),
         pubkeys: Some(31),
@@ -263,11 +263,11 @@ fn all_kinds() -> Kinds {
     let part = |key, name, now| course(Count::new(key, name), now, now, 0);
     Kinds {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
-        known: 1_212,
-        with_name: 304,
-        kinds: Counts {
+        known: Some(1_212),
+        with_name: Some(304),
+        kinds: Some(Counts {
             next: Some("c5".into()),
             ..Counts::first(
                 columns,
@@ -280,7 +280,7 @@ fn all_kinds() -> Kinds {
                 ],
                 1_212,
             )
-        },
+        }),
         families: Some(
             Counts::first(
                 vec![EVENTS, KINDS],
@@ -319,7 +319,7 @@ fn all_kinds() -> Kinds {
 fn no_kinds() -> Kinds {
     Kinds {
         asked: Asked(vec![("name", "harbour".into()), ("nip", "57".into())]),
-        kinds: Counts::first(vec![], vec![], 0),
+        kinds: Some(Counts::first(vec![], vec![], 0)),
         families: None,
         families_by_month: None,
         nips: None,
@@ -346,7 +346,7 @@ fn hashtag() -> Tag {
     };
     Tag {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         tag: "t".into(),
         names: names(),
@@ -413,7 +413,7 @@ fn unknown_tag() -> Tag {
 fn photography() -> tag::Value {
     tag::Value {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         tag: "t".into(),
         value: "photography".into(),
@@ -467,10 +467,10 @@ fn all_tags() -> Tags {
     ];
     Tags {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         known: 8_431,
-        tags: Counts {
+        tags: Some(Counts {
             next: Some("c4".into()),
             ..Counts::first(
                 columns,
@@ -483,7 +483,7 @@ fn all_tags() -> Tags {
                 8_431,
             )
             .of(585_204_118)
-        },
+        }),
         hashtags: Some(values(
             "t",
             &[("photography", 8_118, 101_204), ("coffee", 7_402, 31_118)],
@@ -559,7 +559,7 @@ fn reports() -> Kind {
     let reasons = reasons.map(|(name, n)| (Thing::Name(name.into()), n));
     Kind {
         info: KindInfo::of(1984),
-        events: 41_204,
+        events: Some(41_204),
         reasons: Some(Counts::parts(EVENTS, reasons.into(), 41_204)),
         replies: none(),
         ..short_text_note()

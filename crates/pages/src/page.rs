@@ -119,8 +119,20 @@ impl Section {
         self
     }
 
+    /// A list with nothing in it: one sentence in place of a number and a table without rows.
+    pub fn none(self, sentence: &str) -> Section {
+        Section {
+            list: String::new(),
+            parts: vec![Part::Line(text(sentence).into())],
+            ..self
+        }
+    }
+
     /// The first `shown` rows of a list of `total` stand here; the way to the rest when there is one.
     pub fn all(self, shown: usize, total: u64, to: impl Into<To>) -> Section {
+        if total == 0 {
+            return self.none("None.");
+        }
         let section = self.count(total);
         if whole(shown) >= total {
             return section;
@@ -223,7 +235,7 @@ pub enum Look {
 pub enum Sign {
     /// Found; online.
     Yes,
-    /// Id only, an older version; online, auth required.
+    /// Id only, another version; online, auth required.
     Part,
     /// No longer found.
     Was,

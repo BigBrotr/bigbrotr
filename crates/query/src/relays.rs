@@ -6,12 +6,14 @@ use std::collections::HashMap;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{ProblemField, RelayState as Life, Sought};
+use bigbrotr_core::num;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::relays::{Relays, Row};
+use bigbrotr_pages::relays::{Relays, Row, Terms};
 use bigbrotr_pages::shape::{Count, Counts, Thing, Value};
 use bigbrotr_pages::things::{RelayState, Standing};
 use bigbrotr_store::lookup::{self, Registered};
 
+use crate::changes::online;
 use crate::filter::invalid;
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::standing::{found_in, seconds, standing, words};
@@ -53,13 +55,10 @@ impl Query {
         let db = Reader::new(self, Sought::Relay, budget);
         let read = Box::pin(self.relays_in(db));
         let (now, mut all) = RowCount::measured(budget.max_rows_to_read, read).await.0?;
-        let online = |one: &&One| {
-            matches!(
-                one.row.now.state,
-                RelayState::Online | RelayState::AuthRequired
-            )
-        };
-        let (known, online) = (whole(all.len()), whole(all.iter().filter(online).count()));
+        let (known, online) = (
+            whole(all.len()),
+            online(all.iter().map(|one| (one.row.now.state, 1))),
+        );
         let new = new(&all, now);
         let tries = db.part(|db| db.registry(lookup::last_tries(&self.store)));
         let not_checked = tries.await.map(|tries| not_checked(&tries));
@@ -86,28 +85,38 @@ impl Query {
         let days = db.part(|db| db.days(None, first, today)).await;
         // an empty list of days is "no data"
         let days = days.unwrap_or_default();
+        let night = db.part(Reader::night).await.flatten();
+        let counted = match &night {
+            Some(night) => db.part(|db| night.relays(db)).await,
+            None => None,
+        };
         let one = |relay: &Registered| {
             let latest = latest.get(&relay.id);
+            let counted = counted.and_then(|all| all.get(&relay.id));
             let document = latest.and_then(|last| stated::object(&last.document));
-            let stated = document.as_ref().map(stated::stated).unwrap_or_default();
+            let stated = document.as_ref().map(stated::stated);
+            let nips = stated.as_ref().map(|stated| stated.nips.clone());
             let country = latest.map(|last| last.country.clone());
             One {
                 row: Row {
                     relay: self.shown(&relay.url),
                     now: standing(relay, latest),
                     days: last_days(days.get(&relay.id), first),
-                    writes: stated.writes,
-                    max_message_length: stated.max_message_length,
-                    max_limit: stated.max_limit,
-                    software: stated.software,
+                    stated: stated.map(|stated| Terms {
+                        writes: stated.writes,
+                        max_message_length: stated.max_message_length,
+                        max_limit: stated.max_limit,
+                        software: stated.software,
+                    }),
                     country: country.filter(|country| !country.is_empty()),
-                    // counted by night
-                    events: None,
-                    on_no_other_relay: None,
+                    events: counted.map(|of| of.events),
+                    on_no_other_relay: counted
+                        .map(|of| num::float(of.on_no_other) / num::float(of.events)),
+                    // not counted yet
                     delay_s: None,
                     not_valid: None,
                 },
-                nips: stated.nips,
+                nips: nips.unwrap_or_default(),
                 company: latest.map_or(String::new(), |last| last.company.clone()),
                 network: relay.network.as_str(),
                 known_since: seconds(relay.discovered_ms),
@@ -183,11 +192,19 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
                 return Err("open, payment_required, auth_required, restricted or not_stated");
             }
             let writes = value.replace('_', " ");
-            Box::new(move |one, _| one.row.writes.as_deref().unwrap_or("not stated") == writes)
+            Box::new(move |one, _| {
+                // one whose document was never read is neither
+                let stated = one.row.stated.as_ref();
+                stated.is_some_and(|all| all.writes.as_deref().unwrap_or("not stated") == writes)
+            })
         }
         "max_message_length" => {
             let least: u64 = value.parse().map_err(|_| "a number of bytes")?;
-            Box::new(move |one, _| one.row.max_message_length.is_some_and(|most| most >= least))
+            Box::new(move |one, _| {
+                let stated = one.row.stated.as_ref();
+                let most = stated.and_then(|all| all.max_message_length);
+                most.is_some_and(|most| most >= least)
+            })
         }
         "nip" => {
             let nip: u16 = value.parse().map_err(|_| "the number of a NIP")?;
@@ -196,12 +213,9 @@ fn filter(name: &str, value: &str) -> Result<Filter, &'static str> {
         "country" => Box::new(move |one, _| is(one.row.country.as_deref(), &words)),
         "company" => Box::new(move |one, _| is(Some(&one.company), &words)),
         "software" => Box::new(move |one, _| {
-            let software = one
-                .row
-                .software
-                .as_deref()
-                .unwrap_or_default()
-                .to_lowercase();
+            let stated = one.row.stated.as_ref();
+            let software = stated.and_then(|all| all.software.as_deref());
+            let software = software.unwrap_or_default().to_lowercase();
             // with its version or without
             software == words || software.split(' ').next() == Some(&words)
         }),
@@ -232,10 +246,16 @@ fn order(name: &str) -> Result<Order, ReadError> {
         "name" => |a, b| a.row.relay.cmp(&b.row.relay),
         "online" => |a, b| more(answered(&a.row.days), answered(&b.row.days)),
         "new" => |a, b| b.known_since.cmp(&a.known_since),
-        "on_no_other_relay" | "delay" | "not_valid" => {
+        "on_no_other_relay" => |a, b| more(a.row.on_no_other_relay, b.row.on_no_other_relay),
+        "delay" | "not_valid" => {
             return Err(refused("order", "not counted yet on this installation"));
         }
-        _ => return Err(refused("order", "events, name, online or new")),
+        _ => {
+            return Err(refused(
+                "order",
+                "events, name, online, on_no_other_relay or new",
+            ));
+        }
     })
 }
 

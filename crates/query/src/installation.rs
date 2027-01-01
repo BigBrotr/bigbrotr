@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{ConfigDoc, Loaded};
 use crate::meta::About;
+use crate::reader::whole;
 use crate::status::Limits;
 use crate::{Query, ReadError};
 
@@ -55,6 +56,18 @@ impl Installation {
 
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// The pubkeys from which the ranking starts, by the file: `[rank] seeds`.
+    pub fn start_pubkeys(&self) -> u64 {
+        let shown = self.shown();
+        let seeds = shown
+            .loaded
+            .values
+            .iter()
+            .find(|one| one.key == "rank.seeds");
+        let seeds = seeds.and_then(|one| one.value.as_array());
+        seeds.map_or(0, |seeds| whole(seeds.len()))
     }
 
     /// `bigbrotr.status/1` of now.

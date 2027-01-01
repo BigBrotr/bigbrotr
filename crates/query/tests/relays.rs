@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relays::Relays;
+use bigbrotr_pages::shape::Counts;
 use bigbrotr_pages::things::RelayState;
 use bigbrotr_query::{Query, ReadError, RelayAsked};
 use bigbrotr_store::testkit::TempDb;
@@ -374,7 +375,7 @@ async fn all_relays_are_lines_in_an_order() {
     let list = all(&q, &[], 50).await;
     assert_eq!(
         (list.known, list.online),
-        (5, 2),
+        (5, Some(2)),
         "an other address is no relay"
     );
     let row = list
@@ -382,10 +383,14 @@ async fn all_relays_are_lines_in_an_order() {
         .rows
         .iter()
         .find(|row| row.relay == "wss://tidewater.example");
+    // no document of this one was ever read, which is not the same as one that states nothing
+    let down = |row: &&bigbrotr_pages::relays::Row| row.relay == "wss://tidewatr.example";
+    assert!(list.relays.rows.iter().find(down).unwrap().stated.is_none());
     let row = row.unwrap();
-    assert_eq!(row.software.as_deref(), Some("strfry 2"));
+    let stated = row.stated.as_ref().unwrap();
+    assert_eq!(stated.software.as_deref(), Some("strfry 2"));
     assert_eq!(
-        (row.writes.as_deref(), row.max_limit),
+        (stated.writes.as_deref(), stated.max_limit),
         (Some("open"), Some(500))
     );
     assert_eq!(row.country.as_deref(), Some("FI"));
@@ -428,62 +433,98 @@ async fn a_secret_path_is_not_shown_to_all() {
     assert!(matches!(found, Err(ReadError::NoRelay { .. })));
 }
 
-#[tokio::test]
-#[ignore = "a measure"]
-async fn measure_near() {
-    let db = record().await;
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
-               SELECT n, 'relay.' || left(md5(n::text), 8) || '.example', 'clearnet' FROM generate_series(101, 20100) n; \
-             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, discovered_source) OVERRIDING SYSTEM VALUE \
-               SELECT n, 'wss://relay.' || left(md5(n::text), 8) || '.example', 1, n, 'clearnet', 'active', 'down', now(), now(), 'event' \
-               FROM generate_series(101, 20100) n; ANALYZE relay_url; ANALYZE host;",
-        )
-        .await
-        .unwrap();
+/// Two nights, and a count that did not get to its end: of 1 and 5, in two months.
+async fn counts(db: &TempDb) {
+    let today = now() / DAY;
     for sql in [
-        "SELECT url FROM relay_url WHERE starts_with(url, 'wss://relay.ab') AND length(url) BETWEEN 26 AND 30 AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000",
-        "SELECT url FROM relay_url WHERE starts_with(url, 'wss://relay.') AND length(url) BETWEEN 26 AND 30 AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000",
-        "SELECT id, url, coalesce(alias_at, discovered_at) FROM relay_url WHERE alias_of = 101 AND state = 'alias' ORDER BY id",
+        format!(
+            "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) VALUES \
+             (7, {0}, 1, 0, NULL, 0, [(4, {1}), (7, {0})], now64(3)), (4, {1}, 1, 0, NULL, 0, [(4, {1})], now64(3))",
+            today - 1,
+            today - 9
+        ),
+        "INSERT INTO relay_others_month (relay_id, month, others, number, events) VALUES \
+         (1, 202102, 0, 4, 4), (1, 202102, 3, 4, 6), (1, 202102, 3, 7, -1), (1, 202101, 200, 7, 2), \
+         (5, 202102, 3, 4, 5), (5, 202102, 0, 7, 15), (1, 202102, 0, 8, 1000), (3, 202102, 1, 4, 1), (3, 202102, 1, 7, -1)"
+            .to_owned(),
+        "INSERT INTO relay_kind_month (relay_id, month, kind, number, events, held, open) VALUES \
+         (1, 202102, 1, 4, 6, 6, 6), (1, 202101, 1, 7, 2, 2, 2), (1, 202102, 7, 4, 3, 3, 3), (5, 202102, 1, 4, 20, 20, 20), \
+         (1, 202102, 9, 8, 50, 50, 50)"
+            .to_owned(),
+        // before the week two copies were lost, and in it three, one of which was found again
+        "INSERT INTO relay_day (relay_id, versioned, month, day, number, events, held) VALUES \
+         (1, false, 202102, 18660, 4, 10, 8), (1, false, 202102, 18660, 7, 0, -3), (1, false, 202102, 18661, 7, 1, 2), \
+         (5, false, 202102, 18660, 7, 15, 15), (5, false, 202102, 18660, 8, 0, -9)"
+            .to_owned(),
     ] {
-        for _ in 0..2 {
-            let plan = db
-                .postgres()
-                .query(&format!("EXPLAIN (ANALYZE, BUFFERS) {sql}"), &[])
-                .await
-                .unwrap();
-            for row in plan {
-                println!("{}", row.get::<_, String>(0));
-            }
-        }
+        run(db, &sql).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_nights_counted_stands_at_its_relay() {
+    let db = record().await;
+    counts(&db).await;
     let q = query(&db).await;
-    let first: String = db
-        .postgres()
-        .query_one("SELECT url FROM relay_url WHERE id = 101", &[])
-        .await
-        .unwrap()
-        .get(0);
-    for _ in 0..4 {
-        let at = std::time::Instant::now();
-        let r = q
-            .one_relay(&url(&first), &RelayAsked::default(), ANSWER)
-            .await
-            .unwrap();
-        println!(
-            "{first} {:?} near {}",
-            at.elapsed(),
-            r.nearly_the_same.len()
-        );
-        let at = std::time::Instant::now();
-        q.one_relay(
-            &url("wss://tidewater.example"),
-            &RelayAsked::default(),
-            ANSWER,
-        )
-        .await
-        .unwrap();
-        println!("one that answers {:?}", at.elapsed());
-    }
+    let one = async |address: &str| {
+        let asked = RelayAsked::default();
+        q.one_relay(&url(address), &asked, ANSWER).await.unwrap()
+    };
+    let r = one("wss://tidewater.example").await;
+    let events = r.events.as_ref().unwrap();
+    assert_eq!(
+        (events.total, events.place, events.on_no_other_relay),
+        (11, Some((2, 2)), Some(4)),
+        "a count that did not end is no count, and a relay with no event has no place"
+    );
+    let json = |counts: &Option<Counts>| serde_json::to_value(counts).unwrap()["rows"].clone();
+    assert_eq!(
+        json(&r.kinds),
+        serde_json::json!([{"kind": 1, "events": 8}, {"kind": 7, "events": 3}])
+    );
+    let copies = json(&r.copies);
+    let copies = copies.as_array().unwrap().iter().map(|row| &row["events"]);
+    assert_eq!(Vec::from_iter(copies), [4, 0, 5, 0, 0, 2]);
+    let over_time = r.over_time.unwrap();
+    assert_eq!(
+        over_time.counts[0].values[..3],
+        [Some(2.0), Some(9.0), None]
+    );
+    assert!(one("wss://tidewatr.example").await.events.is_none());
+
+    let list = all(&q, &[], 50).await;
+    assert_eq!(
+        names(&list)[..2],
+        [
+            "wss://five.example/0123456789abcdef0123456789abcdef",
+            "wss://tidewater.example"
+        ],
+        "the most events first"
+    );
+    assert_eq!(list.relays.rows[0].events, Some(20));
+    assert_eq!(list.relays.rows[0].on_no_other_relay, Some(0.75));
+
+    let week = q.changes(Asked::default(), 50, ANSWER).await.unwrap();
+    assert_eq!(
+        json(&week.no_longer_found),
+        serde_json::json!([{"relay": "wss://tidewater.example", "copies": 2}])
+    );
+    let relays = |counts: &Option<Counts>| counts.as_ref().map(|all| all.total);
+    assert_eq!(
+        (
+            relays(&week.new),
+            relays(&week.no_answer),
+            relays(&week.refuse_us)
+        ),
+        (Some(1), Some(1), Some(0))
+    );
+    let month = Asked(vec![("period", "month".to_owned())]);
+    let month = q.changes(month, 50, ANSWER).await.unwrap();
+    assert!(
+        month.no_longer_found.is_none(),
+        "no state is as old as a month"
+    );
+    let wrong = Asked(vec![("after", "new-50".to_owned())]);
+    let wrong = q.changes(wrong, 50, ANSWER).await;
+    assert!(matches!(wrong, Err(ReadError::InvalidFilter { .. })));
 }

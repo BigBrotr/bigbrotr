@@ -30,8 +30,8 @@ pub struct Installation {
     pub events: u64,
     pub copies: Option<u64>,
     pub newest_ms: Option<i64>,
-    #[serde(serialize_with = "day")]
-    #[schemars(with = "String")]
+    #[serde(serialize_with = "crate::shape::some_day")]
+    #[schemars(with = "Option<String>")]
     pub counted_to: Option<Date>,
     pub looks_at: LooksAt,
     /// Of an installation with few relays: each, and how far back it is read.
@@ -56,10 +56,6 @@ pub struct Installation {
     pub errors: Option<Counts>,
     /// Only for the operator.
     pub operator: Option<Operator>,
-}
-
-fn day<S: serde::Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Error> {
-    day.map(|day| day.to_string()).serialize(out)
 }
 
 /// What it was told to look at.
@@ -137,8 +133,8 @@ pub struct Running {
 pub struct Backup {
     /// `null` before the first one.
     pub last_at: Option<u64>,
-    #[serde(serialize_with = "day")]
-    #[schemars(with = "String")]
+    #[serde(serialize_with = "crate::shape::some_day")]
+    #[schemars(with = "Option<String>")]
     pub goes_to: Option<Date>,
     pub was_checked: bool,
     pub failed_at: Option<u64>,
@@ -244,7 +240,10 @@ pub fn page(i: &Installation) -> Page {
         months,
         OverTime::chart,
     );
-    trust.push(months.note("Share of the relays read to their first event, by month."));
+    trust
+        .push(months.note(
+            "Share of the relays read to their first event, by month; this month up to now.",
+        ));
     trust.push(no_data(i));
     trust.push(
         at.counts(
@@ -537,7 +536,10 @@ fn to_do(operator: &Operator, now: u64) -> Vec<Part> {
 fn well(i: &Installation, at: At) -> Vec<Vec<Section>> {
     let w = &i.work;
     let mut facts = vec![Fact::of("New events", w.behind_ms, |ms| {
-        Fact::new("New events", format!("{} behind", say::quick(ms)))
+        Fact::new(
+            "New events",
+            format!("saved {} after they came", say::quick(ms)),
+        )
     })];
     facts.extend(w.reading_back.map(ReadingBack::fact));
     facts.push(Fact::of("Checks of relays", w.checks_in_24_hours, |n| {

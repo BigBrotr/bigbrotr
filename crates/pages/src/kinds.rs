@@ -1,5 +1,6 @@
 //! All kinds of events, and their sums by family and by NIP.
 
+use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -7,23 +8,24 @@ use serde::Serialize;
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
 use crate::page::{Page, Section, text};
 use crate::say;
-use crate::shape::{self, At, Counts, Listed, OverTime};
-use crate::things::Names;
+use crate::shape::{self, At, Count, Counts, Listed, OverTime};
+use crate::things::{self, Names};
 use crate::to::Place;
 
 /// The answer of `/v1/kinds`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kinds {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
-    pub known: u64,
+    pub known: Option<u64>,
     /// Those that a NIP defines.
-    pub with_name: u64,
+    pub with_name: Option<u64>,
     /// Events, by month, pubkeys (`null` for a kind with one-time pubkeys), relays, copies, on one relay only, class, NIP.
-    pub kinds: Counts,
+    pub kinds: Option<Counts>,
     pub families: Option<Counts>,
     /// The share of each family, by month.
     pub families_by_month: Option<OverTime>,
@@ -31,28 +33,26 @@ pub struct Kinds {
     pub nips: Option<Counts>,
 }
 
-const CHOICES: [Choice; 7] = [
+const FAMILIES: &[(&str, &str)] = &[
+    ("", "All"),
+    ("reactions", "Reactions"),
+    ("texts", "Texts"),
+    ("chats", "Chats"),
+    ("payments", "Payments"),
+    ("lists", "Lists"),
+    ("machines", "Machines"),
+    ("metadata", "Metadata"),
+    ("moderation", "Moderation"),
+    ("relays", "Relays"),
+    ("media", "Media"),
+    ("groups", "Groups"),
+    ("market", "Market"),
+    ("other", "Other"),
+];
+
+pub const CHOICES: [Choice; 7] = [
     main(choice("Number or name", "name", &[])),
-    main(choice(
-        "Family",
-        "family",
-        &[
-            ("", "All"),
-            ("reactions", "Reactions"),
-            ("texts", "Texts"),
-            ("chats", "Chats"),
-            ("payments", "Payments"),
-            ("lists", "Lists"),
-            ("machines", "Machines"),
-            ("metadata", "Metadata"),
-            ("moderation", "Moderation"),
-            ("relays", "Relays"),
-            ("media", "Media"),
-            ("groups", "Groups"),
-            ("market", "Market"),
-            ("other", "Other"),
-        ],
-    )),
+    main(choice("Family", "family", FAMILIES)),
     choice("NIP, as 57, or none", "nip", &[]),
     choice(
         "Class",
@@ -83,6 +83,13 @@ const CHOICES: [Choice; 7] = [
     ),
 ];
 
+/// The share of `family` among others.
+pub fn share_of(family: Family) -> Count {
+    let key = things::family(family);
+    let name = FAMILIES.iter().find(|(word, _)| *word == key);
+    Count::share(key, name.map_or(key, |(_, name)| name))
+}
+
 pub fn page(k: &Kinds) -> Page {
     let names = Names::new();
     let at = At {
@@ -105,16 +112,19 @@ pub fn page(k: &Kinds) -> Page {
         by_month,
         |counts| vec![counts.layers()],
     );
-    let words = format!(
-        "{} of events, {} of them with a name.",
-        say::many(k.known, "kind", "kinds"),
-        say::count(k.with_name)
-    );
+    let words = match (k.known, k.with_name) {
+        (Some(known), Some(named)) => format!(
+            "{} of events, {} of them with a name.",
+            say::many(known, "kind", "kinds"),
+            say::count(named)
+        ),
+        _ => "The kinds of events.".to_owned(),
+    };
     Page {
         to: k.asked.to(Place::Kinds),
         title: text("Kinds").into(),
         about: text(words).into(),
-        as_of: Some(say::day(k.counted_to)),
+        as_of: k.counted_to.map(say::day),
         rows: vec![
             vec![list.section(at, &k.kinds)],
             vec![

@@ -5,10 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
-use crate::page::{
-    Cell, Column, Fact, Field, Input, Page, Part, Role, Section, Table, Text, code, pairs, quiet,
-    text,
-};
+use crate::page::{Cell, Column, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text};
 use crate::say;
 use crate::shape;
 use crate::to::{Place, To};
@@ -18,21 +15,19 @@ use crate::to::{Place, To};
 pub struct Data {
     /// Where it stands, for the commands: `https://lowmarsh.example`.
     pub address: String,
-    pub name: String,
+    pub name: Option<String>,
     pub version: String,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub relay: Option<String>,
-    /// Questions a second of one reader.
-    pub questions_a_second: u64,
-    pub sql_limit_s: u64,
-    pub sql_limit_rows: u64,
+    /// Rows that the questions of one reader may read in a minute, and the questions at once; `null`: no limit.
+    pub rows_a_minute: Option<u64>,
+    pub questions_at_once: Option<u64>,
     pub files: Option<List<File>>,
+    /// The tables of SQL.
     pub tables: Option<List<DataTable>>,
-    /// The question of the reader, and what came.
-    pub sql: String,
-    pub result: Option<SqlResult>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -45,29 +40,29 @@ pub struct File {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct DataTable {
     pub name: String,
-    /// `one event on one relay`
-    pub one_row: String,
-    pub rows: Option<u64>,
-    pub columns: u64,
+    /// `Which relays have this event?`
+    pub answers: String,
+    /// What a question costs, in words.
+    pub cost: String,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct SqlResult {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-    /// More rows than the limit came.
-    pub is_cut: bool,
-    pub error: Option<String>,
-}
+const SQL: &str = r#"bigbrotr sql "SELECT * FROM bb.help"
+bigbrotr sql "SELECT kind, count() FROM bb.events GROUP BY kind" --dry-run"#;
 
 pub fn page(d: &Data) -> Page {
-    let day = d.counted_to;
+    let limits = [
+        d.rows_a_minute
+            .map(|n| format!("{} rows read a minute", say::count(n))),
+        d.questions_at_once
+            .map(|n| format!("{} at once", say::many(n, "question", "questions"))),
+    ];
+    let limits: Vec<String> = limits.into_iter().flatten().collect();
     let mut facts = vec![Fact::new(
         "Limit",
-        format!(
-            "{} a second",
-            say::many(d.questions_a_second, "question", "questions")
-        ),
+        match limits.is_empty() {
+            true => "none for you".to_owned(),
+            false => limits.join(", "),
+        },
     )];
     facts.extend(
         d.relay
@@ -97,10 +92,15 @@ pub fn page(d: &Data) -> Page {
         vec![Part::Text(Text::Code(api)), Part::Facts(facts)],
     );
     let cite = format!(
-        "{}, an installation of BigBrotr {}. As of {}.\n{a}/v1/statistic/copies-per-event?as_of={day}",
-        d.name,
+        "{}n installation of BigBrotr {}.{}",
+        d.name
+            .as_ref()
+            .map_or("A".to_owned(), |name| format!("{name}, a")),
         d.version,
-        say::day(day)
+        d.counted_to.map_or(String::new(), |day| format!(
+            " As of {}.\n{a}/v1/statistic/copies-per-event?as_of={day}",
+            say::day(day)
+        ))
     );
     let cite = Section::new(
         "cite",
@@ -114,15 +114,15 @@ pub fn page(d: &Data) -> Page {
         section: "agent",
         ..To::from(Place::Guide)
     };
-    let mut rows = vec![
+    let rows = vec![
+        vec![
+            api.note("The same words as in the address of the page.")
+                .open(),
+        ],
         vec![files(d)],
-        vec![api.note("The same words as in the address of the page.")],
+        vec![tables(d)],
+        vec![cite.note("An address with as_of gives the same numbers each time.")],
     ];
-    rows.push(vec![sql(d)]);
-    rows.extend(pairs([
-        tables(d),
-        cite.note("An address with as_of gives the same numbers each time."),
-    ]));
     Page {
         to: Place::Data.into(),
         title: text("Data").into(),
@@ -130,7 +130,7 @@ pub fn page(d: &Data) -> Page {
             text("Everything on these pages, as files, from the API, or with SQL. "),
             text("Ask with an AI agent").to(guide),
         ],
-        as_of: Some(say::day(day)),
+        as_of: d.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
@@ -155,69 +155,27 @@ fn files(d: &Data) -> Section {
             files.rows.iter().map(row).collect(),
         ))]
     });
-    section.note("New each night.").open()
-}
-
-fn sql(d: &Data) -> Section {
-    let field = Field {
-        label: "Question",
-        name: "sql",
-        less: false,
-        input: Input::Long(d.sql.clone()),
-    };
-    let limit = format!(
-        "{} and {} rows a question",
-        say::span(d.sql_limit_s * 1000),
-        say::count(d.sql_limit_rows)
-    );
-    let mut parts = vec![
-        Part::Filter(vec![field]),
-        Part::Facts(vec![Fact::new("Limit", limit)]),
-    ];
-    if let Some(result) = &d.result {
-        match &result.error {
-            Some(error) => parts.push(Part::Text(Text::Code(error.clone()))),
-            None => {
-                let columns = result.columns.iter().enumerate().map(|(i, name)| {
-                    Column::new(name.clone(), if i == 0 { Role::Name } else { Role::Side })
-                });
-                let row = |row: &Vec<String>| row.iter().map(|cell| cell.clone().into()).collect();
-                parts.push(Part::Table(Table::new(
-                    columns.collect(),
-                    result.rows.iter().map(row).collect(),
-                )));
-                if result.is_cut {
-                    parts.push(Part::Line(
-                        quiet("More rows came than the limit: these are the first.").into(),
-                    ));
-                }
-            }
-        }
-    }
-    Section::new("sql", "SQL", parts).note("Read only.")
+    section.note("New each night.")
 }
 
 fn tables(d: &Data) -> Section {
     let row = |table: &DataTable| -> Vec<Cell> {
         vec![
             code(table.name.clone()).into(),
-            table.one_row.clone().into(),
-            table.rows.map_or(String::new(), say::count).into(),
-            say::count(table.columns).into(),
+            table.answers.clone().into(),
+            table.cost.clone().into(),
         ]
     };
-    let section = Section::of("tables", "Tables", "tables", d.tables.as_ref(), |tables| {
+    let section = Section::of("tables", "SQL", "tables", d.tables.as_ref(), |tables| {
         let columns = vec![
             Column::new("Table", Role::Name),
-            Column::new("One row is", Role::Text),
-            Column::number("Rows", Role::Main),
-            Column::number("Columns", Role::Less),
+            Column::new("It answers", Role::Text),
+            Column::new("Cost", Role::Less),
         ];
-        vec![Part::Table(Table::new(
-            columns,
-            tables.rows.iter().map(row).collect(),
-        ))]
+        let table = Table::new(columns, tables.rows.iter().map(row).collect());
+        vec![Part::Text(Text::Code(SQL.to_owned())), Part::Table(table)]
     });
+    let section = section.note("Read only, on the machine of this installation.");
     match &d.tables {
         Some(tables) => section.count(tables.total),
         None => section,

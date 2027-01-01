@@ -1,38 +1,38 @@
 //! Groups of relays: what is found only with one hosting company, country, software or operator.
 
+use std::iter;
+
 use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::filter::{AS_OF, Asked};
+use crate::filter::{AS_OF, Asked, Choice};
 use crate::page::{Fact, Page, Part, Section, quiet, text};
 use crate::say;
-use crate::shape::{self, At, Counts};
+use crate::shape::{self, At, Counts, Listed};
 use crate::statistics::how;
 use crate::things::Names;
-use crate::to::{Place, To};
+use crate::to::Place;
 
-/// The answer of `/v1/groups-of-relays`. The events are those of the last full month.
+/// The answer of `/v1/groups-of-relays`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Groups {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
-    #[serde(serialize_with = "shape::month")]
-    #[schemars(with = "String")]
-    pub month: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     pub names: Names,
     /// Relays with events, and of how many each property is known.
-    pub relays: u64,
+    pub relays: Option<u64>,
     pub with_company: Option<u64>,
     pub with_country: Option<u64>,
     pub with_software: Option<u64>,
     pub with_operator: Option<u64>,
     /// The largest group of each sort: the events that only it has.
     pub only_in_one: Option<Counts>,
-    /// Of each group: relays, online, the share of the events found there, and only there, by month.
+    /// Of each group: relays, and those of them that are online.
     pub companies: Option<Counts>,
     pub as_numbers: Option<Counts>,
     pub countries: Option<Counts>,
@@ -41,6 +41,18 @@ pub struct Groups {
     /// Each NIP with the relays that state it, and those on which it was found.
     pub nips: Option<Counts>,
 }
+
+pub const CHOICES: [Choice; 1] = [AS_OF];
+
+/// Its lists, by their names in an address.
+pub const LISTS: [&str; 6] = [
+    "companies",
+    "as_numbers",
+    "countries",
+    "software",
+    "operators",
+    "nips",
+];
 
 pub fn page(g: &Groups) -> Page {
     let at = At {
@@ -53,7 +65,8 @@ pub fn page(g: &Groups) -> Page {
         })
     };
     let facts = vec![
-        Fact::number("Relays", g.relays, "", "").more(quiet("with events")),
+        Fact::of("Relays", g.relays, |n| Fact::number("Relays", n, "", ""))
+            .more(quiet("with events")),
         known("Company known", g.with_company, "from the IP address"),
         known("Country known", g.with_country, "from the IP address"),
         known("Software stated", g.with_software, "by the relay"),
@@ -71,16 +84,22 @@ pub fn page(g: &Groups) -> Page {
         Section::first(vec![Part::Facts(facts), g.asked.form(&[AS_OF])]),
     ];
     let of = |id, name, head, counts, list| {
-        vec![at.first_of(
+        let all = g.asked.to(Place::Groups).with("list", list);
+        let alone = Listed {
+            place: Place::Groups,
+            asked: &g.asked,
+            choices: &[AS_OF],
             id,
             name,
-            head,
-            counts,
-            To::from(Place::Groups).with("list", list),
-        )]
+            first: head,
+        };
+        let section = match g.asked.get("list") == Some(list) {
+            true => alone.section(at, counts),
+            false => at.first_of(id, name, head, counts, all),
+        };
+        (list, vec![section])
     };
-    let rows = vec![
-        first,
+    let lists = [
         of(
             "companies",
             "Hosting companies",
@@ -112,14 +131,21 @@ pub fn page(g: &Groups) -> Page {
         ),
         of("nips", "NIPs", "NIP", &g.nips, "nips"),
     ];
+    let rows = match g.asked.get("list") {
+        Some(asked) => lists
+            .into_iter()
+            .filter(|(list, _)| *list == asked)
+            .map(|(_, row)| row)
+            .collect(),
+        None => iter::once(first)
+            .chain(lists.into_iter().map(|(_, row)| row))
+            .collect(),
+    };
     Page {
         to: g.asked.to(Place::Groups),
         title: text("Groups of relays").into(),
-        about: [text(format!("Events of {}. ", say::month(g.month)))]
-            .into_iter()
-            .chain(how("groups-of-relays"))
-            .collect(),
-        as_of: Some(say::day(g.counted_to)),
+        about: how("groups-of-relays"),
+        as_of: g.counted_to.map(say::day),
         rows,
         groups: vec![],
     }

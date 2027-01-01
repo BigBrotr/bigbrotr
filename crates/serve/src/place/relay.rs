@@ -1,11 +1,12 @@
 //! One relay, and all relays.
 
 use bigbrotr_core::url::{RelayUrl, canonical, reference};
-use bigbrotr_pages::filter::Asked;
+use bigbrotr_pages::filter::{Asked, Choice};
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{relay, relays};
 use bigbrotr_query::RelayAsked;
 
+use super::guide::user_agent;
 use super::{By, Served, after, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
@@ -15,7 +16,7 @@ pub(crate) struct Relays;
 
 /// A relay in an address: `tidewater.example`, its whole URL, or as the pages write it, `wss/tidewater.example/inbox`.
 /// The router has undone the percent-encoding of `url::relay_path` already, so nothing is undone here.
-fn named(text: &str) -> Result<RelayUrl, String> {
+pub(super) fn named(text: &str) -> Result<RelayUrl, String> {
     let url = match text.split_once('/') {
         Some((scheme @ ("ws" | "wss"), rest)) => canonical(&format!("{scheme}://{rest}")),
         _ => reference(text),
@@ -25,7 +26,7 @@ fn named(text: &str) -> Result<RelayUrl, String> {
 
 impl Served for Relay {
     const PATH: &'static str = "/relay/{*url}";
-    const NAME: &'static str = "relay";
+    const NAME: &'static str = "relay.place";
     const SAYS: &'static str = "One relay: how it answers, what it says of itself, what it sent and how far back it was read";
     const EXAMPLE: &'static str = include_str!("../../tests/data/relay.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[(
@@ -45,7 +46,12 @@ impl Served for Relay {
     }
 
     async fn answer(by: By<'_>, (url, asked): &Self::Asked) -> Result<relay::Relay, Problem> {
-        Ok(by.query().one_relay(url, asked, by.budget()).await?)
+        let mut answer = by.query().one_relay(url, asked, by.budget()).await?;
+        if let Some(how) = &mut answer.how_we_read {
+            how.user_agent = user_agent(by);
+            how.contact.clone_from(&by.app.installation.about.contact);
+        }
+        Ok(answer)
     }
 
     fn page(answer: &relay::Relay, _: &Self::Asked) -> Page {
@@ -60,11 +66,12 @@ impl Served for Relays {
         "The relays, by what they answer, what they state and where they are";
     const EXAMPLE: &'static str = include_str!("../../tests/data/relays.json");
     const NAMES: &'static [(&'static str, &'static str)] = &[];
+    const CHOICES: &'static [Choice] = &relays::CHOICES;
     type Asked = (Asked, u16);
     type Answer = relays::Relays;
 
     fn asked(_: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
-        Ok((chosen(relays::choices(), p), limit(p)))
+        Ok((chosen(Self::CHOICES, &["after"], p), limit(p)))
     }
 
     async fn answer(by: By<'_>, (asked, limit): &Self::Asked) -> Result<relays::Relays, Problem> {
@@ -79,14 +86,15 @@ impl Served for Relays {
     }
 }
 
-/// What a reader chose of the form of a list. A form sends each of its fields, so an empty one is no choice.
-fn chosen(names: impl Iterator<Item = &'static str>, p: &mut Params) -> Asked {
+/// What a reader chose of `choices`, and of `others` of the address. A form sends each of its fields, so an empty one is no choice.
+pub(super) fn chosen(choices: &'static [Choice], others: &[&'static str], p: &mut Params) -> Asked {
+    let names = choices.iter().map(|choice| choice.name);
+    let names = names.chain(others.iter().copied());
     let value = |name: &'static str, p: &mut Params| {
         let value = p.one(name, |value| Ok(value.to_owned()));
         Some((name, value.filter(|value| !value.is_empty())?))
     };
-    let chosen = names.chain(["after"]);
-    Asked(chosen.filter_map(|name| value(name, p)).collect())
+    Asked(names.filter_map(|name| value(name, p)).collect())
 }
 
 #[cfg(test)]

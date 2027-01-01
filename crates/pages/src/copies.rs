@@ -55,10 +55,11 @@ pub struct Question {
     pub came: u64,
 }
 
-const STATES: [(State, &str, &str); 6] = [
+const STATES: [(State, &str, &str); 7] = [
     (State::Found, "found", "Found"),
     (State::IdOnly, "id_only", "Id only"),
     (State::OlderVersion, "older_version", "An older version"),
+    (State::NewerVersion, "newer_version", "A newer version"),
     (State::NoLongerFound, "no_longer_found", "No longer found"),
     (State::NotFound, "not_found", "Not found"),
     (State::NotChecked, "not_checked", "Not checked"),

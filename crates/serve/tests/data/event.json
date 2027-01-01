@@ -9,7 +9,8 @@
     "no_longer_found": 0,
     "not_checked": 3,
     "not_found": 2,
-    "older_version": 0
+    "older_version": 0,
+    "newer_version": 0
   },
   "deletion_requests": [],
   "event": {
@@ -64,7 +65,7 @@
         "relay": "wss://r1.example",
         "state": "found",
         "versions": null,
-        "versions_behind": null
+        "has_version_of": null
       },
       {
         "checks": [
@@ -83,7 +84,7 @@
         "relay": "wss://r2.example",
         "state": "found",
         "versions": null,
-        "versions_behind": null
+        "has_version_of": null
       }
     ],
     "total": 4

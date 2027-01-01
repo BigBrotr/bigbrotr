@@ -1,0 +1,212 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "class": "regular",
+  "copies": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 36585205,
+        "from": 1,
+        "to": 1
+      },
+      {
+        "events": 54676791,
+        "from": 2,
+        "to": 2
+      }
+    ],
+    "total": 5,
+    "whole": 134011743
+  },
+  "copies_per_event": 4.3,
+  "counted_to": "2026-12-30",
+  "delay": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 9076,
+        "name": "before_its_own_time"
+      },
+      {
+        "events": 943904,
+        "from": null,
+        "to": 1
+      }
+    ],
+    "total": 7,
+    "whole": 2269000
+  },
+  "events": 134011743,
+  "example": null,
+  "family": "texts",
+  "fields": {
+    "first": 1,
+    "next": null,
+    "rows": [],
+    "total": 0
+  },
+  "first_event": null,
+  "in_30_days": {
+    "before": 2320000.0,
+    "now": 2466140.0
+  },
+  "kind": 1,
+  "length": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 804070,
+        "from": 0,
+        "to": 0
+      },
+      {
+        "events": 41811664,
+        "from": 1,
+        "to": 63
+      }
+    ],
+    "total": 5,
+    "whole": 134011743
+  },
+  "name": "Short text note",
+  "names": {
+    "070d86d6b6d7cfa49c2bb9e11e9dbacbd87c665c47229c80f609e202f2b3823e": "Teodor Lisk",
+    "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+    "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+    "595756737605b7b2299a520759aef3ec42b2deb7c36ca11ccfb24ce365047bec": "Lamplight Pay",
+    "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8": "Matthis Orrin",
+    "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+    "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8": "Amina Croft",
+    "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+    "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+  },
+  "nip": "10",
+  "on_one_relay_only": 0.273,
+  "on_relays": {
+    "found": 1267,
+    "not_checked": 773,
+    "not_found": 545
+  },
+  "over_time": {
+    "now": {
+      "copies_per_event": {
+        "before": 4.2,
+        "now": 4.3
+      },
+      "delay_s": {
+        "before": 1.2,
+        "now": 1.1
+      },
+      "events": {
+        "before": 2320000.0,
+        "now": 2466140.0
+      },
+      "pubkeys": {
+        "before": 186700.0,
+        "now": 188402.0
+      },
+      "relays": {
+        "before": 1262.0,
+        "now": 1267.0
+      }
+    },
+    "open": true,
+    "read_from": {
+      "of": 1531,
+      "relays": 1307,
+      "share_of_events": 0.66
+    },
+    "rows": [
+      {
+        "copies_per_event": 3.0616,
+        "delay_s": null,
+        "events": 98646,
+        "month": "2021-01",
+        "pubkeys": 7536,
+        "relays": 51
+      },
+      {
+        "copies_per_event": 3.0696585313343348,
+        "delay_s": null,
+        "events": 114051,
+        "month": "2021-02",
+        "pubkeys": 8713,
+        "relays": 59
+      }
+    ]
+  },
+  "pubkeys": 2904118,
+  "pubkeys_by_events": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 221953,
+        "name": "the_first_10"
+      },
+      {
+        "events": 313200,
+        "name": "the_next_90"
+      }
+    ],
+    "total": 4,
+    "whole": 2466140
+  },
+  "pubkeys_in_30_days": 188402,
+  "reasons": null,
+  "relays": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 41141605,
+        "on_no_other_relay": 1645664,
+        "relay": "wss://longharbor.example"
+      },
+      {
+        "events": 38863405,
+        "on_no_other_relay": 1554536,
+        "relay": "wss://ninefold.example"
+      }
+    ],
+    "total": 1267,
+    "whole": 134011743
+  },
+  "replies": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 78128846,
+        "name": "reply"
+      },
+      {
+        "events": 50522427,
+        "name": "no_reply"
+      }
+    ],
+    "total": 3,
+    "whole": 134011743
+  },
+  "share_of_all": 0.229,
+  "tags": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 95148338,
+        "tag": "p"
+      },
+      {
+        "events": 78128846,
+        "tag": "e"
+      }
+    ],
+    "total": 2204,
+    "whole": 134011743
+  }
+}

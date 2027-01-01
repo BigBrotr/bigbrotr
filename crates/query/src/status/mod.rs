@@ -186,41 +186,35 @@ pub const HEARTBEAT: &str = "heartbeat";
 /// The parts of the installation that are not set up, from those that are (docs/spec/deploy.md#setup-gaps): the one
 /// list of `config check`, of the status row of maintain and of `status`. A gap never sets the verdict.
 pub fn setup_gaps(backup: bool, notify: bool, heartbeat: bool, ranking: bool) -> Vec<SetupGap> {
-    let secret = |file: &str| {
-        vec![
-            format!("write the URL into the secret file secrets/{file}"),
-            "bigbrotr config env".to_owned(),
-            "docker compose up -d".to_owned(),
-        ]
+    // what to set, and then the way to apply it
+    let gap = |id, state, set: &[&str]| SetupGap {
+        id,
+        state,
+        fix: set
+            .iter()
+            .map(|step| (*step).to_owned())
+            .chain(apply_steps())
+            .collect(),
     };
-    let gap = |id, state, fix| SetupGap { id, state, fix };
     [
         (!backup).then(|| {
-            let fix = [
-                "set BIGBROTR_BACKUP_URL in .env",
-                "bigbrotr config env",
-                "docker compose up -d",
-            ];
-            gap(
-                SetupId::Backup,
-                SetupState::None,
-                fix.map(str::to_owned).to_vec(),
-            )
+            let set = ["set BIGBROTR_BACKUP_URL in .env"];
+            gap(SetupId::Backup, SetupState::None, &set)
         }),
-        (!notify).then(|| gap(SetupId::Notify, SetupState::Off, secret("notify_url"))),
-        (!heartbeat).then(|| gap(SetupId::Heartbeat, SetupState::Off, secret("heartbeat_url"))),
+        (!notify).then(|| {
+            let set = ["write the URL into the secret file secrets/notify_url"];
+            gap(SetupId::Notify, SetupState::Off, &set)
+        }),
+        (!heartbeat).then(|| {
+            let set = ["write the URL into the secret file secrets/heartbeat_url"];
+            gap(SetupId::Heartbeat, SetupState::Off, &set)
+        }),
         (!ranking).then(|| {
-            let fix = [
+            let set = [
                 "set [rank] seeds in bigbrotr.toml, for example your own key: the ranking takes 1/8 of memory",
                 "bigbrotr config check",
-                "bigbrotr config env",
-                "docker compose up -d",
             ];
-            gap(
-                SetupId::Ranking,
-                SetupState::Off,
-                fix.map(str::to_owned).to_vec(),
-            )
+            gap(SetupId::Ranking, SetupState::Off, &set)
         }),
     ]
     .into_iter()

@@ -88,8 +88,6 @@ fn of(
 ) -> place::Installation {
     let now = seconds(status.as_of_ms);
     let first = meta.collect.as_ref().and_then(|periods| periods.first());
-    let first = first.map(|period| period.from_ms);
-    let first = first.or(status.seen.as_ref().map(|seen| seen.since_ms));
     let complete = meta
         .statistics
         .as_ref()
@@ -98,7 +96,9 @@ fn of(
         as_of: now,
         name: meta.identity.name.clone(),
         contact: meta.identity.contact.clone(),
-        since: first.map(seconds),
+        since: first
+            .map(|period| seconds(period.from_ms))
+            .or(since(status)),
         version: match &meta.software.commit {
             Some(commit) => format!("{} ({commit})", meta.software.version),
             None => meta.software.version.clone(),
@@ -207,9 +207,26 @@ fn kept(
     keep.into_iter().chain(rules).collect()
 }
 
+/// The first epoch of this record.
+pub(crate) fn since(status: &StatusDoc) -> Option<u64> {
+    status.seen.as_ref().map(|seen| seconds(seen.since_ms))
+}
+
+/// `None` when each relay is read to its first event.
+pub(crate) fn reading_back(status: &StatusDoc) -> Option<ReadingBack> {
+    let collect = status.roles.collect.as_ref()?;
+    let (done, all) = (collect.relays.history_done, collect.relays.history);
+    (done < all).then(|| ReadingBack {
+        done: num::float(done.into()) / num::float(all.into()),
+        left_ms: collect
+            .history
+            .days_left
+            .map(|days| u64::from(days) * DAY_MS),
+    })
+}
+
 fn work(status: &StatusDoc, now: u64) -> place::Work {
     let collect = status.roles.collect.as_ref();
-    let history = collect.filter(|collect| collect.relays.history > collect.relays.history_done);
     let roles = &status.roles;
     let parts = [
         collect.map(|role| ("collect", role.state, role.heartbeat_age_s)),
@@ -229,14 +246,7 @@ fn work(status: &StatusDoc, now: u64) -> place::Work {
     let parts = parts.into_iter().flatten();
     place::Work {
         behind_ms: status.lag.live_p95_s.map(|s| num::whole(s * 1000.0)),
-        reading_back: history.map(|collect| ReadingBack {
-            done: num::float(collect.relays.history_done.into())
-                / num::float(collect.relays.history.into()),
-            left_ms: collect
-                .history
-                .days_left
-                .map(|days| u64::from(days) * DAY_MS),
-        }),
+        reading_back: reading_back(status),
         checks_in_24_hours: None,
         counted_at: None,
         counted_in_ms: None,

@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::list::List;
 use crate::page::groups;
 use crate::page::{
-    Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care, code,
+    Bit, Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care, code,
     no_data, pairs, quiet, text,
 };
 use crate::say;
@@ -273,17 +273,22 @@ pub fn page(r: &Relay) -> Page {
             Section::new("nearly-the-same", "Nearly the same name", near).open(),
         ]);
     }
-    rows.extend(
-        r.stated
-            .as_ref()
-            .map(|stated| vec![stated_and_found(r, stated)]),
-    );
+    rows.extend(stated_and_found(r).map(|section| vec![section]));
     let mut answers = Vec::new();
     answers.extend(r.checks.as_ref().map(|list| {
-        checks(r, list).all(list.rows.len(), list.total, here().with("list", "checks"))
+        let section = checks(r, list);
+        match list.total {
+            0 => section.none("No check yet."),
+            all => section.all(list.rows.len(), all, here().with("list", "checks")),
+        }
     }));
     answers.extend(r.versions.as_ref().map(|list| {
-        versions(r, list).all(list.rows.len(), list.total, here().with("list", "versions"))
+        let section = versions(r, list);
+        match (list.total, &r.stated) {
+            (0, None) => section.none("Its document was not read yet."),
+            (0, Some(_)) => section.none("It did not change since the first time that we read it."),
+            (all, _) => section.all(list.rows.len(), all, here().with("list", "versions")),
+        }
     }));
     let mut holds = Vec::new();
     if r.events.is_some() {
@@ -493,11 +498,23 @@ pub(crate) fn days(days: &[Option<bool>]) -> Cell {
     Cell::Signs(days.iter().map(sign).collect())
 }
 
-/// What it says of itself beside what its answers showed. A line that says nothing on both sides is left out.
+/// The three answers to a field of the document of a relay: its value, "not stated" where a document was read, and "No data"
+/// where none was ever read. Every page and every terminal takes it from here; the JSON has `null` for `stated` as a whole
+/// when none was read.
+pub(crate) fn of_document<S>(stated: Option<&S>, value: Option<String>) -> Bit {
+    match (stated, value) {
+        (None, _) => no_data(),
+        (Some(_), Some(value)) => text(value),
+        (Some(_), None) => quiet("not stated"),
+    }
+}
+
 /// What, what the relay states, and what was found.
 pub(crate) type Statement = (&'static str, Option<String>, Option<String>);
 
-pub(crate) fn stated(r: &Relay, s: &Stated) -> Vec<Statement> {
+pub(crate) fn stated(r: &Relay) -> Vec<Statement> {
+    let none = Stated::default();
+    let s = r.stated.as_ref().unwrap_or(&none);
     let f = &r.found;
     let n = say::count;
     let yes = |is: bool| if is { "yes" } else { "no" }.to_owned();
@@ -606,15 +623,17 @@ pub(crate) fn stated(r: &Relay, s: &Stated) -> Vec<Statement> {
     ]
 }
 
-fn stated_and_found(r: &Relay, s: &Stated) -> Section {
-    let rows = stated(r, s);
-    let rows = rows
-        .into_iter()
-        .filter(|(_, stated, found)| stated.is_some() || found.is_some());
-    let row = |(what, stated, found): (&str, Option<String>, Option<String>)| -> Vec<Cell> {
+/// What it says of itself beside what its answers showed. A line that says nothing on both sides is left out; `None`: no line.
+fn stated_and_found(r: &Relay) -> Option<Section> {
+    let mut rows = stated(r);
+    rows.retain(|(_, stated, found)| stated.is_some() || found.is_some());
+    if rows.is_empty() {
+        return None;
+    }
+    let row = |(what, stated, found): Statement| -> Vec<Cell> {
         vec![
             what.into(),
-            stated.unwrap_or_default().into(),
+            of_document(r.stated.as_ref(), stated).into(),
             found.unwrap_or_default().into(),
         ]
     };
@@ -623,12 +642,9 @@ fn stated_and_found(r: &Relay, s: &Stated) -> Section {
         Column::new("States", Role::Side),
         Column::new("Found", Role::Side),
     ];
-    let table = Table::new(columns, rows.map(row).collect());
-    Section::new(
-        "stated-and-found",
-        "Stated and found",
-        vec![Part::Table(table)],
-    )
+    let table = Table::new(columns, rows.into_iter().map(row).collect());
+    let parts = vec![Part::Table(table)];
+    Some(Section::new("stated-and-found", "Stated and found", parts))
 }
 
 fn steps(steps: Steps) -> Vec<Line> {
@@ -708,7 +724,7 @@ fn read_back(r: &Relay, back: &ReadBack) -> Section {
         back.by_month.as_ref(),
         chart,
     );
-    let mut section = months.note("Share of each month.");
+    let mut section = months.note("Share of each month, and of this month up to now.");
     section.parts.push(Part::Facts(facts));
     section
 }
@@ -785,4 +801,20 @@ fn how_we_read(r: &Relay, asked: &HowWeRead) -> Section {
     };
     Section::new("what-we-ask", "What we ask", vec![Part::Facts(facts)])
         .ways(text("All about how relays are read").to(guide).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a field of the document has three answers, and "not stated" is said only of a document that was read.
+    // Source of truth: the words of the product, "no data is said, never guessed".
+    #[test]
+    fn nothing_is_said_of_a_document_that_was_never_read() {
+        let (read, value) = (Stated::default(), || Some("open".to_owned()));
+        let words = |stated: Option<&Stated>, value| of_document(stated, value).text;
+        assert_eq!(words(Some(&read), value()), "open");
+        assert_eq!(words(Some(&read), None), "not stated");
+        assert_eq!(words(None, None), "No data");
+    }
 }

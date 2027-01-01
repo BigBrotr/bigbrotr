@@ -67,6 +67,7 @@ const AS_OF_WHICH: &str =
     "As of a day: each of the last 90 days, and each month end, with the numbers of that day.";
 const DAY: &[Choice] = &[AS_OF];
 const OF_KIND: &[Choice] = &[AS_OF, KIND];
+const RELAY: Choice = choice("Relay", "relay", &[]);
 const WEEKS: Choice = choice(
     "Weeks",
     "weeks",
@@ -154,7 +155,7 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::of(Unit::Average, "copies-per-event", "Copies per event").note("relays, on average"),
         Group::Copies,
         "On how many relays one event is.",
-        "Relays on which the event is found, or was found at the last check before the relay gave no answer. “Id only” counts as a copy. Older versions of a list or of user metadata are left out. Mirrors as one: relays with 99 % of their events in common count as one relay.",
+        "Relays on which the event is found, or was found at the last check before the relay gave no answer. “Id only” counts as a copy. Each version of a list or of user metadata is one event.",
         OF_KIND,
     ),
     of(
@@ -168,8 +169,8 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
         Count::new("events-in-common", "Events in common").note("pairs with 90 % or more"),
         Group::Copies,
         "Pairs of relays that have the same events.",
-        "For two relays, the events found on both, and their share of the events of each. Relays with 1,000 events or more; of these the 1,000 largest at most.",
-        &[AS_OF, choice("Relay", "relay", &[])],
+        "For two relays, the events found on both, and their share of the events of each. A pair has 90 % in common when each of the two has 90 % or more of the other. Relays with 1,000 events or more; of these the 1,000 largest at most.",
+        &[AS_OF, RELAY],
     ),
     of(
         Count::new("no-longer-found", "No longer found").note("copies, 30 days"),
@@ -223,6 +224,19 @@ pub fn words() -> impl Iterator<Item = &'static str> {
     STATISTICS.iter().map(|one| one.count.key)
 }
 
+/// The choices of the list of all statistics.
+pub const CHOICES_OF_ALL: [Choice; 1] = [AS_OF];
+
+/// The choices of one: each statistic has some of them.
+pub const CHOICES: [Choice; 5] = [AS_OF, KIND, WEEKS, CITED, RELAY];
+
+/// The names of the choices of the statistic `word` in an address.
+pub fn choices(word: &str) -> impl Iterator<Item = &'static str> {
+    let of = STATISTICS.iter().find(|one| one.count.key == word);
+    let of = of.map_or(DAY, |one| one.choices);
+    of.iter().map(|one| one.name)
+}
+
 /// How the statistic `slug` is counted, in the Guide.
 pub(crate) fn how(slug: &'static str) -> Line {
     let guide = To {
@@ -236,9 +250,10 @@ pub(crate) fn how(slug: &'static str) -> Line {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct All {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     #[serde(flatten)]
     pub each: Each,
@@ -274,7 +289,7 @@ pub enum Stand {
 enum Stands {
     Counted,
     NotYet {
-        #[serde(serialize_with = "some_day")]
+        #[serde(serialize_with = "shape::some_day")]
         #[schemars(with = "Option<String>")]
         from: Option<Date>,
     },
@@ -344,10 +359,6 @@ fn by_word<S: Serializer>(all: &[(&'static str, Stands)], out: S) -> Result<S::O
     out.collect_map(all.iter().copied())
 }
 
-fn some_day<S: Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Error> {
-    day.map(|day| day.to_string()).serialize(out)
-}
-
 pub fn all(s: &All) -> Page {
     let mut rows = vec![vec![Section::first(vec![s.asked.form(&[AS_OF])])]];
     for (group, id, name) in GROUPS {
@@ -395,7 +406,7 @@ pub fn all(s: &All) -> Page {
             STATISTICS.len()
         ))
         .into(),
-        as_of: Some(say::day(s.counted_to)),
+        as_of: s.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
@@ -405,9 +416,10 @@ pub fn all(s: &All) -> Page {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct One {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     /// Its word, one of the list.
     pub statistic: &'static str,
@@ -416,7 +428,7 @@ pub struct One {
     pub over_time: Option<OverTime>,
     /// The first one answers the question.
     #[serde(serialize_with = "by_id")]
-    #[schemars(with = "BTreeMap<String, Form>")]
+    #[schemars(with = "BTreeMap<String, Option<Form>>")]
     pub blocks: Vec<Block>,
 }
 
@@ -541,8 +553,23 @@ pub fn one(s: &One) -> Page {
             .into_iter()
             .chain(how(s.statistic))
             .collect(),
-        as_of: Some(say::day(s.counted_to)),
+        as_of: s.counted_to.map(say::day),
         rows,
         groups: vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: an address can name each choice that the form of a statistic has. Source of truth: the list of the statistics.
+    #[test]
+    fn each_choice_of_a_statistic_has_a_name_in_the_address() {
+        for word in words() {
+            for name in choices(word) {
+                assert!(CHOICES.iter().any(|one| one.name == name), "{word}: {name}");
+            }
+        }
     }
 }

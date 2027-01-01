@@ -5,11 +5,12 @@ use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_pages::problem::{self, Problem};
 
 use super::html::Html;
+use super::visit::Reader;
 
-/// The page of `doc`, the problem of the request `id`. Not each serve `has_login`.
-pub(crate) fn page(doc: &ProblemDoc, id: &str, has_login: bool) -> Html {
+/// The page of `doc`, the problem of the request `id` of `reader`. Not each serve `has_login`.
+pub(crate) fn page(doc: &ProblemDoc, id: &str, has_login: bool, reader: Reader) -> Html {
     let kind = doc.kind.rsplit_once('#').map_or("", |(_, name)| name);
-    Html::of(&problem::page(&match (kind, doc.status) {
+    let page = problem::page(&match (kind, doc.status) {
         ("token-required", _) if has_login => Problem::LogIn,
         ("store-unavailable", _) => {
             let now = u64::try_from(clock::now_ms() / 1000).unwrap_or_default();
@@ -28,7 +29,8 @@ pub(crate) fn page(doc: &ProblemDoc, id: &str, has_login: bool) -> Html {
         _ => Problem::Failed {
             number: id.to_owned(),
         },
-    }))
+    });
+    Html::of(&page, reader)
 }
 
 /// What is wrong, and where: `limit: not a number from 1 to 500`.

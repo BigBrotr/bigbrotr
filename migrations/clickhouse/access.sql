@@ -172,6 +172,9 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigb
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.events,
     SELECT ON bigbrotr.stored_facts, SELECT ON bigbrotr.off_days,
     SELECT ON bigbrotr.relay_names, SELECT ON bigbrotr.check_day, SELECT ON bigbrotr.hosts,
-    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.relay_latest
+    SELECT ON bigbrotr.nip11_facts, SELECT ON bigbrotr.relay_latest,
+    SELECT ON bigbrotr.counted, SELECT ON bigbrotr.copies_per_event, SELECT ON bigbrotr.relay_day,
+    SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_others_month, SELECT ON bigbrotr.events_in_common,
+    SELECT ON bb.help
   TO reader_public;
 GRANT dictGet ON bigbrotr.relay_of_url_now TO reader_public;

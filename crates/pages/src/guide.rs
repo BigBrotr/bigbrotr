@@ -21,7 +21,8 @@ pub struct Guide {
     pub signs_relays: Option<String>,
     pub signs_pubkeys: Option<String>,
     /// How many pubkeys have a signed fact.
-    pub pubkeys_signed: u64,
+    pub pubkeys_signed: Option<u64>,
+    /// Those that the operator chose for the rank; 0: this installation makes no rank.
     pub start_pubkeys: u64,
     /// How it reads a relay, for the operators of relays.
     pub how_we_read: HowWeRead,
@@ -169,10 +170,10 @@ pub fn page(g: &Guide) -> Page {
     made.extend(pairs(statistics));
     let mut rank: Vec<Part> = RANK.map(line).into();
     rank.push(Part::Line(
-        text(format!(
-            "Here it starts from {}.",
-            say::many(g.start_pubkeys, "pubkey", "pubkeys")
-        ))
+        text(match g.start_pubkeys {
+            0 => "This installation makes no rank: its operator chose no start pubkeys.".to_owned(),
+            n => format!("Here it starts from {}.", say::many(n, "pubkey", "pubkeys")),
+        })
         .into(),
     ));
     made.push(vec![
@@ -273,8 +274,12 @@ fn in_a_client(g: &Guide) -> Vec<Section> {
             list.join(",\n")
         );
         let signed = format!(
-            "{} have an event, signed by {}. The rank starts from the start pubkeys of this installation, not from yours.",
-            say::many(g.pubkeys_signed, "pubkey", "pubkeys"),
+            "{} signed by {}. The rank starts from the start pubkeys of this installation, not from yours.",
+            g.pubkeys_signed
+                .map_or("The events are".to_owned(), |n| format!(
+                    "{} have an event,",
+                    say::many(n, "pubkey", "pubkeys")
+                )),
             npub(key)
         );
         let ranking = vec![

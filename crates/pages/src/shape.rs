@@ -507,10 +507,19 @@ impl OverTime {
         (name, now.into(), change, self.series(course))
     }
 
-    /// Of one count alone, with a scale.
+    /// Of one count alone, with a scale. One step alone draws nothing: it is a fact.
     pub(crate) fn chart(&self) -> Vec<Part> {
-        let charts = self.counts.iter().map(|one| Part::Chart(self.series(one)));
-        charts.collect()
+        let parts = self.counts.iter().map(|one| {
+            let series = self.series(one);
+            let [value] = series.values.as_slice() else {
+                return Part::Chart(series);
+            };
+            let value = value.map_or_else(no_data, |value| text(say::exact(value, series.unit)));
+            let mut line = vec![quiet(format!("{} ", series.at(0))), value];
+            line.extend(self.open.then(|| quiet(" up to now")));
+            Part::Line(line)
+        });
+        parts.collect()
     }
 
     /// The counts as parts of one whole.
@@ -791,7 +800,13 @@ pub(crate) struct Listed<'a> {
 }
 
 impl Listed<'_> {
-    pub(crate) fn section(&self, at: At, counts: &Counts) -> Section {
+    /// `None`: nothing is counted.
+    pub(crate) fn section(&self, at: At, counts: &Option<Counts>) -> Section {
+        let form = self.asked.form(self.choices);
+        let Some(counts) = counts else {
+            let none = Part::Line(vec![no_data()]);
+            return Section::new(self.id, self.name, vec![form, none]).open();
+        };
         let list = if counts.rows.is_empty() {
             let all = text("All").to(self.place.clone());
             Message::nothing(text("Nothing here is like this."), vec![all.into()])
@@ -800,7 +815,7 @@ impl Listed<'_> {
             let table = counts.table(self.first, at.names, at.now);
             Part::Table(table.pages(counts.first, counts.total, next))
         };
-        let parts = vec![self.asked.form(self.choices), list];
+        let parts = vec![form, list];
         Section {
             list: list_of(self.id),
             ..Section::new(self.id, self.name, parts)
@@ -855,6 +870,11 @@ pub(crate) fn over_time(counts: &Option<OverTime>) -> Section {
 /// A day in the JSON: `2026-12-30`.
 pub(crate) fn day<S: Serializer>(day: &Date, out: S) -> Result<S::Ok, S::Error> {
     out.collect_str(day)
+}
+
+/// The same, or `null`.
+pub(crate) fn some_day<S: Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Error> {
+    day.map(|day| day.to_string()).serialize(out)
 }
 
 /// A month in the JSON: `2026-12`.

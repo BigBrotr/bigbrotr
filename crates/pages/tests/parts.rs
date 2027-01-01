@@ -43,7 +43,7 @@ fn page(parts: Vec<Part>) -> Page {
 /// The part alone: the page between its title and its foot, the screen between its title and its last line.
 fn both(part: Part, on: &Screen) -> (String, String) {
     let page = page(vec![part]);
-    let markup = html::page(&page, "style");
+    let markup = html::page(&page, "style", false);
     markup::check(&markup);
     let (_, body) = markup.split_once("</h1></div><div>").unwrap();
     let (body, _) = body.split_once("</div></main>").unwrap();
@@ -528,4 +528,39 @@ fn a_screen_without_colour_and_without_these_signs_is_ascii() {
     )
     .unwrap();
     assert!(colored.contains("\u{1b}[33m") && colored.contains("\u{1b}[0m"));
+}
+
+// Property: a scale of shares ends at 100 %, whatever its line is. Source of truth: what a share is.
+#[test]
+fn a_share_is_never_above_all() {
+    for values in [[1.0, 1.0], [0.5, 1.0], [0.98, 0.99], [0.0, 0.0]] {
+        let series = Series {
+            start: Date::new(2026, 12, 1).unwrap(),
+            step: Step::Month,
+            values: values.map(Some).to_vec(),
+            unit: Unit::Share,
+            line: true,
+            open: true,
+        };
+        let (page, _) = both(Part::Chart(series), &SCREEN);
+        let shares = page
+            .split(" %</text>")
+            .filter_map(|before| before.rsplit('>').next());
+        let shares: Vec<f64> = shares.filter_map(|share| share.parse().ok()).collect();
+        assert!(!shares.is_empty(), "{page}");
+        assert!(shares.iter().all(|share| *share <= 100.0), "{shares:?}");
+    }
+}
+
+// Property: a reader with a token can log out from every page and is not asked to log in, and the other way round.
+// Source of truth: docs/spec/web.md#access.
+#[test]
+fn the_foot_knows_who_reads() {
+    let page = page(vec![]);
+    for has_token in [false, true] {
+        let markup = html::page(&page, "style", has_token);
+        markup::check(&markup);
+        assert_eq!(markup.contains("Log out"), has_token);
+        assert_eq!(markup.contains("Log in"), !has_token);
+    }
 }

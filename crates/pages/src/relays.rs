@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::filter::{Asked, Choice, KIND, choice, main};
 use crate::list::List;
 use crate::page::{Cell, Column, Message, Page, Part, Role, Section, Table, no_data, pairs, text};
-use crate::relay::days;
+use crate::relay::{days, of_document};
 use crate::say::{self, Unit};
 use crate::shape::{At, Counts};
 use crate::things::{self, Names, Standing, standing};
@@ -19,7 +19,8 @@ pub struct Relays {
     pub asked: Asked,
     /// Of all relays, whatever was asked.
     pub known: u64,
-    pub online: u64,
+    /// `null` while none of them was checked.
+    pub online: Option<u64>,
     pub relays: List<Row>,
     /// Those that were online for the first time in the last 7 days.
     pub new: Option<Counts>,
@@ -39,17 +40,23 @@ pub struct Row {
     pub on_no_other_relay: Option<f64>,
     /// Half of its events came within so many seconds.
     pub delay_s: Option<f64>,
-    /// `null` where its document (NIP-11) does not say it.
-    pub writes: Option<String>,
-    pub max_message_length: Option<u64>,
-    pub max_limit: Option<u64>,
-    pub software: Option<String>,
+    /// What its document (NIP-11) states; `null` when none was ever read.
+    pub stated: Option<Terms>,
     pub country: Option<String>,
     /// The events that it gave and that are not valid.
     pub not_valid: Option<u64>,
 }
 
-const CHOICES: [Choice; 15] = [
+/// `null` in it: the document was read and does not state it.
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
+pub struct Terms {
+    pub writes: Option<String>,
+    pub max_message_length: Option<u64>,
+    pub max_limit: Option<u64>,
+    pub software: Option<String>,
+}
+
+pub const CHOICES: [Choice; 15] = [
     main(choice("Name or URL", "name", &[])),
     main(choice(
         "Now",
@@ -149,11 +156,6 @@ const CHOICES: [Choice; 15] = [
     ),
 ];
 
-/// The names of the choices, as the address has them.
-pub fn choices() -> impl Iterator<Item = &'static str> {
-    CHOICES.iter().map(|one| one.name)
-}
-
 pub fn page(r: &Relays) -> Page {
     let names = Names::new();
     let at = At {
@@ -222,9 +224,12 @@ pub fn page(r: &Relays) -> Page {
         to: r.asked.to(Place::Relays),
         title: text("Relays").into(),
         about: text(format!(
-            "{}, {} online.",
+            "{}, {}.",
             say::many(r.known, "relay", "relays"),
-            say::count(r.online)
+            r.online.map_or_else(
+                || "none checked yet".to_owned(),
+                |online| format!("{} online", say::count(online))
+            )
         ))
         .into(),
         as_of: None,
@@ -236,8 +241,10 @@ pub fn page(r: &Relays) -> Page {
 fn table(r: &Relays) -> Table {
     let row = |one: &Row| -> Vec<Cell> {
         let number = |n: Option<u64>| n.map_or(String::new(), say::count);
-        let stated =
-            |words: &Option<String>| words.clone().unwrap_or_else(|| "not stated".to_owned());
+        let stated = |field: fn(&Terms) -> Option<String>| {
+            let terms = one.stated.as_ref();
+            Cell::from(of_document(terms, terms.and_then(field)))
+        };
         vec![
             things::relay(&one.relay).into(),
             standing(&one.now, r.as_of).into(),
@@ -251,12 +258,10 @@ fn table(r: &Relays) -> Table {
             one.delay_s
                 .map_or(String::new(), |s| say::amount(s, Unit::Seconds))
                 .into(),
-            stated(&one.writes).into(),
-            one.max_message_length
-                .map_or("not stated".to_owned(), say::size)
-                .into(),
-            number(one.max_limit).into(),
-            stated(&one.software).into(),
+            stated(|terms| terms.writes.clone()),
+            stated(|terms| terms.max_message_length.map(say::size)),
+            stated(|terms| terms.max_limit.map(say::count)),
+            stated(|terms| terms.software.clone()),
             one.country.clone().unwrap_or_default().into(),
             number(one.not_valid).into(),
         ]

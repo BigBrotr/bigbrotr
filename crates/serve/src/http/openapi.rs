@@ -69,7 +69,7 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
         };
     }
     golden! {
-        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "kinds" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
+        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
         "relay_counts" "relays" "resolve" "status" "status.hours"
     }
 }
@@ -99,7 +99,8 @@ pub(super) fn place<P: Served>() -> Operation {
     let of_path = of_path.map(|(name, says)| parameter(name, says, ParameterIn::Path));
     let names = place::parameters::<P>();
     let of_query = names.iter();
-    let of_query = of_query.map(|name| parameter(name, place::says(name), ParameterIn::Query));
+    let of_query =
+        of_query.map(|name| parameter(name, &place::says::<P>(name), ParameterIn::Query));
     let parameters = of_path.chain(of_query);
     let example = serde_json::from_str::<Value>(P::EXAMPLE).ok();
     let whole = ContentBuilder::new().schema(Some(Ref::from_schema_name(P::NAME)));
@@ -114,7 +115,8 @@ pub(super) fn place<P: Served>() -> Operation {
                 let rows = Some(Schema::from(text()));
                 answer.content(media, ContentBuilder::new().schema(rows).build())
             });
-    let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
+    let words = P::DATA.split('/').filter(|word| !word.starts_with('{'));
+    let words = words.flat_map(|word| word.split('-'));
     let id = words.fold("read".to_owned(), |id, word| {
         let (first, rest) = word.split_at(word.len().min(1));
         id + &first.to_uppercase() + rest

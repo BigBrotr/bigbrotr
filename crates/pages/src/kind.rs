@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::events::{Row, start};
-use crate::filter::{AS_OF, Asked};
+use crate::filter::{AS_OF, Asked, Choice};
 use crate::page::{Fact, Page, Part, Section, Text, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, Has, Moved, OverTime, over_time};
@@ -16,14 +16,15 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Kind {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     #[serde(flatten)]
     pub info: KindInfo,
     pub names: Names,
-    pub events: u64,
+    pub events: Option<u64>,
     pub share_of_all: Option<f64>,
     pub in_30_days: Option<Moved>,
     pub pubkeys: Option<u64>,
@@ -53,6 +54,8 @@ pub struct Kind {
     /// Of a kind without a name: one of its events.
     pub example: Option<Row>,
 }
+
+pub const CHOICES: [Choice; 1] = [AS_OF];
 
 pub fn page(k: &Kind) -> Page {
     let at = At {
@@ -131,7 +134,7 @@ pub fn page(k: &Kind) -> Page {
             text(about),
             text("Latest events").to(of_this(Place::Events)),
         ],
-        as_of: Some(say::day(k.counted_to)),
+        as_of: k.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
@@ -139,7 +142,7 @@ pub fn page(k: &Kind) -> Page {
 
 fn facts(k: &Kind) -> Vec<Fact> {
     let mut facts = vec![
-        shape::all_time(k.events, k.share_of_all),
+        Fact::of("Events", k.events, |n| shape::all_time(n, k.share_of_all)),
         shape::in_30_days(k.in_30_days),
         shape::of_which("Pubkeys", k.pubkeys, k.pubkeys_in_30_days),
         shape::copies(k.copies_per_event, k.on_one_relay_only),

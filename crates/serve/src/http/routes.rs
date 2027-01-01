@@ -122,7 +122,7 @@ impl Routes {
     /// The data of the place `P`, at its address behind `/v1`.
     #[must_use]
     pub(crate) fn place<P: Served>(mut self) -> Routes {
-        let path = format!("/v1{}", P::PATH);
+        let path = format!("/v1{}", P::DATA);
         let access = RouteAccess::Public;
         self.mounted = self.mounted.public(&path, get(place::data::<P>));
         // `{*url}`, the rest of an address, is one name for a reader

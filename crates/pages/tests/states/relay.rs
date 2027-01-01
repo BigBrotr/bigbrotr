@@ -2,7 +2,7 @@
 
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relay::*;
-use bigbrotr_pages::relays::{Relays, Row};
+use bigbrotr_pages::relays::{Relays, Row, Terms};
 use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::things::{Names, RelayState};
@@ -370,10 +370,12 @@ fn row(name: &str, state: RelayState, events: u64, days: Vec<Option<bool>>) -> R
         events: (events > 0).then_some(events),
         on_no_other_relay: (events > 0).then_some(0.068),
         delay_s: is_online.then_some(2.5),
-        writes: Some("open".into()),
-        max_message_length: events.is_multiple_of(2).then_some(65_536),
-        max_limit: Some(500),
-        software: Some("moorhen".into()),
+        stated: is_online.then(|| Terms {
+            writes: Some("open".into()),
+            max_message_length: events.is_multiple_of(2).then_some(65_536),
+            max_limit: Some(500),
+            software: Some("moorhen".into()),
+        }),
         country: Some("Finland".into()),
         not_valid: Some(events % 7),
     }
@@ -426,7 +428,7 @@ fn all_relays() -> Relays {
         as_of: NOW,
         asked: Asked::default(),
         known: 2_585,
-        online: 1_297,
+        online: Some(1_297),
         relays: list(2_585, rows),
         new: Some(Counts::first(
             vec![

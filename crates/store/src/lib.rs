@@ -41,6 +41,7 @@ pub mod sql;
 pub mod testkit;
 pub mod transfer;
 mod url;
+pub mod versions;
 pub mod writer;
 
 use std::fmt;

@@ -89,8 +89,10 @@ pub struct Removed {
 pub enum State {
     Found,
     IdOnly,
-    /// The relay has an older version of this replaceable event.
+    /// The newest version of this replaceable event that the relay has is an older one.
     OlderVersion,
+    /// It is a newer one, as the protocol asks.
+    NewerVersion,
     NoLongerFound,
     NotFound,
     NotChecked,
@@ -109,8 +111,8 @@ pub struct OnRelay {
     pub in_relay_list: Option<bool>,
     /// How many versions it has sent.
     pub versions: Option<u64>,
-    /// How many versions newer than that of the relay there are.
-    pub versions_behind: Option<u64>,
+    /// When the version that the relay has was written, where it is not this one.
+    pub has_version_of: Option<u64>,
     /// When the relay had the request to delete the event.
     pub deletion_request_ms: Option<i64>,
     /// Every event that the relay has now is newer.
@@ -211,7 +213,8 @@ pub struct Follow {
 pub struct Version {
     pub id: String,
     pub created_at: u64,
-    pub found_on: u64,
+    /// The relays whose newest version it is.
+    pub found_on: Option<u64>,
     pub characters: Option<u64>,
     pub tags: u64,
 }
@@ -233,14 +236,18 @@ impl crate::shape::State for State {
     const ALL: &'static [State] = &ALL;
 }
 
-pub const ALL: [State; 6] = [
+pub const ALL: [State; 7] = [
     State::Found,
     State::IdOnly,
     State::OlderVersion,
+    State::NewerVersion,
     State::NoLongerFound,
     State::NotFound,
     State::NotChecked,
 ];
+
+/// The relay has this event, or another version of it.
+const HAVE_ONE: [State; 3] = [State::Found, State::OlderVersion, State::NewerVersion];
 
 impl State {
     /// As in the JSON and in `?state=`.
@@ -249,6 +256,7 @@ impl State {
             State::Found => "found",
             State::IdOnly => "id_only",
             State::OlderVersion => "older_version",
+            State::NewerVersion => "newer_version",
             State::NoLongerFound => "no_longer_found",
             State::NotFound => "not_found",
             State::NotChecked => "not_checked",
@@ -258,7 +266,7 @@ impl State {
     pub(crate) fn sign(self) -> Sign {
         match self {
             State::Found => Sign::Yes,
-            State::IdOnly | State::OlderVersion => Sign::Part,
+            State::IdOnly | State::OlderVersion | State::NewerVersion => Sign::Part,
             State::NoLongerFound => Sign::Was,
             State::NotFound => Sign::No,
             State::NotChecked => Sign::Unknown,
@@ -275,6 +283,7 @@ pub fn page(e: &Event) -> Page {
         State::Found,
         State::IdOnly,
         State::OlderVersion,
+        State::NewerVersion,
         State::NoLongerFound,
     ];
     let is_few = e.copies.is_some() && many(&has_it) <= FEW;
@@ -295,7 +304,7 @@ pub fn page(e: &Event) -> Page {
         };
         if is_long { &mut beside } else { &mut main }.push(part);
     }
-    let found = whole(many(&[State::Found, State::OlderVersion]));
+    let found = whole(many(&HAVE_ONE));
     let relays = Section::of("relays", "Relays", "relays", e.relays.as_ref(), |copies| {
         relays(e, &copies.rows)
     });
@@ -457,20 +466,32 @@ fn field(e: &Event, copies: &[State], small: bool) -> Where {
     } else {
         "found"
     };
-    let part = if has_versions {
-        ("an older version", State::OlderVersion)
+    let parts = [
+        ("a newer version", State::NewerVersion),
+        ("an older version", State::OlderVersion),
+        ("id only", State::IdOnly),
+    ];
+    // the two that a kind can have, or the one; a sign that no relay has is not explained twice
+    let usual = if has_versions {
+        State::OlderVersion
     } else {
-        ("id only", State::IdOnly)
+        State::IdOnly
     };
+    let parts = parts
+        .into_iter()
+        .filter(|(_, state)| *state == usual || copies.contains(state))
+        .map(|(name, state)| (Sign::Part, name, list(state)));
     Where {
         relays: copies.iter().map(|state| state.sign()).collect(),
-        key: vec![
-            (Sign::Yes, found, list(State::Found)),
-            (Sign::Part, part.0, list(part.1)),
-            (Sign::Was, "no longer found", list(State::NoLongerFound)),
-            (Sign::No, "not found", list(State::NotFound)),
-            (Sign::Unknown, "not checked", list(State::NotChecked)),
-        ],
+        key: [(Sign::Yes, found, list(State::Found))]
+            .into_iter()
+            .chain(parts)
+            .chain([
+                (Sign::Was, "no longer found", list(State::NoLongerFound)),
+                (Sign::No, "not found", list(State::NotFound)),
+                (Sign::Unknown, "not checked", list(State::NotChecked)),
+            ])
+            .collect(),
         small,
     }
 }
@@ -489,15 +510,16 @@ fn facts(e: &Event) -> Vec<Fact> {
     if let Some(follows) = &e.follows {
         facts.push(Fact::number("Follows", follows.total, "pubkey", "pubkeys"));
     }
-    let (this, older) = (number(State::Found), number(State::OlderVersion));
-    let more = match (number(State::NoLongerFound), older) {
+    let this = number(State::Found);
+    let others = number(State::OlderVersion) + number(State::NewerVersion);
+    let more = match (number(State::NoLongerFound), others) {
         (_, 1..) => quiet(format!("{} have this version", say::count(this))).into(),
         (gone @ 1.., 0) => quiet(format!("no longer on {}", say::count(gone))).into(),
         (0, 0) => vec![],
     };
     facts.push(match &e.copies {
         Some(_) => {
-            let found = this + older;
+            let found = this + others;
             if e.follows.is_some() {
                 Fact::new("Found on", relays(found))
             } else {
@@ -618,11 +640,7 @@ fn relays(e: &Event, copies: &[OnRelay]) -> Vec<Part> {
         |words: &str, n, to: To| (n > 0).then(|| text(format!("{words} {}", say::count(n))).to(to));
     let all = Place::Copies(e.event.id.clone()).into();
     let ways = [
-        way(
-            "All",
-            number(State::Found) + number(State::OlderVersion),
-            all,
-        ),
+        way("All", HAVE_ONE.map(number).iter().sum(), all),
         way(
             "Not found on",
             number(State::NotFound),
@@ -698,14 +716,16 @@ fn on_relays(e: &Event, copies: &[OnRelay]) -> Table {
         .is_some_and(|requests| !requests.is_empty());
     let has_versions = Kind(e.event.kind).has_versions();
     let row = |copy: &OnRelay| -> Vec<Cell> {
-        let word = match (copy.state, copy.versions_behind) {
+        let word = match (copy.state, copy.has_version_of) {
             (State::Found, _) if has_versions => "this version".to_owned(),
             (State::Found, _) => "found".to_owned(),
             (State::IdOnly, _) => "id only".to_owned(),
-            (State::OlderVersion, Some(n)) => {
-                format!("{} older", say::many(n, "version", "versions"))
-            }
             (State::OlderVersion, None) => "an older version".to_owned(),
+            (State::OlderVersion, Some(at)) => {
+                format!("an older version, {}", say::near(at, now))
+            }
+            (State::NewerVersion, None) => "a newer version".to_owned(),
+            (State::NewerVersion, Some(at)) => format!("a newer version, {}", say::near(at, now)),
             (State::NoLongerFound, _) => "no longer found".to_owned(),
             (State::NotFound, _) => "not found".to_owned(),
             (State::NotChecked, _) => "not checked".to_owned(),
@@ -959,8 +979,9 @@ fn versions(e: &Event) -> Option<Section> {
                     }
                     .into(),
                     match version.found_on {
-                        0 => "no relay now".to_owned(),
-                        n => say::many(n, "relay", "relays"),
+                        None => no_data(),
+                        Some(0) => text("no relay now"),
+                        Some(n) => text(say::many(n, "relay", "relays")),
                     }
                     .into(),
                     version

@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::relays::Row;
+use bigbrotr_pages::relays::{Row, Terms};
 use bigbrotr_pages::things::{RelayState, Standing};
 
 use super::{DAY, One, filters, more, not_checked, order, usual};
@@ -22,10 +22,7 @@ fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
             events: None,
             on_no_other_relay: None,
             delay_s: None,
-            writes: None,
-            max_message_length: None,
-            max_limit: None,
-            software: None,
+            stated: None,
             country: None,
             not_valid: None,
         },
@@ -39,15 +36,20 @@ fn one(name: &str, state: RelayState, silent_days: Option<u64>) -> One {
 
 fn all() -> Vec<One> {
     let mut rich = one("rich", RelayState::Online, None);
-    rich.row.writes = Some("payment required".into());
-    rich.row.max_message_length = Some(65_536);
-    rich.row.software = Some("Strfry 1.0".into());
+    rich.row.stated = Some(Terms {
+        writes: Some("payment required".into()),
+        max_message_length: Some(65_536),
+        max_limit: None,
+        software: Some("Strfry 1.0".into()),
+    });
     rich.row.country = Some("FI".into());
     rich.company = "Larkfield Hosting".into();
     rich.nips = vec![1, 77];
     rich.known_since = NOW - DAY;
     let mut onion = one("onion", RelayState::AuthRequired, None);
     onion.network = "tor";
+    // its document was read and states nothing; those of the others were never read
+    onion.row.stated = Some(Terms::default());
     vec![
         one("week", RelayState::NoAnswer, Some(6)),
         one("month", RelayState::NoAnswer, Some(7)),
@@ -80,11 +82,7 @@ fn each_choice_takes_its_relays() {
         ("no_answer_for", "more", "years"),
         ("no_answer_for", "never", "never"),
         ("writes", "payment_required", "rich"),
-        (
-            "writes",
-            "not_stated",
-            "week month years never closed onion",
-        ),
+        ("writes", "not_stated", "onion"),
         ("max_message_length", "65536", "rich"),
         ("max_message_length", "65537", ""),
         ("nip", "77", "rich"),

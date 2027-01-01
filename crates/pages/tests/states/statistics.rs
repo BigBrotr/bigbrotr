@@ -45,7 +45,7 @@ pub(crate) fn full() -> All {
     let start = Date::new(2021, 1, 1).unwrap();
     All {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         each: Each::of(start, months(vec![]).read_from, stand),
         hours: Some(hours(900_000)),
@@ -94,7 +94,7 @@ fn one(
 ) -> One {
     One {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         statistic,
         names: names(),

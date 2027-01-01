@@ -1,5 +1,6 @@
 //! What the callers of one class share in a process that answers many of them: the count of the relays while it is read, which
-//! reads the whole registry, and for a minute the windows of the history. Nothing else is given a second time.
+//! reads the whole registry, for a minute the windows of the history, and until the next night what
+//! is read of the counts. Nothing else is given a second time.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -10,6 +11,8 @@ use bigbrotr_store::coverage::CoverageAt;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
+use crate::counted::Night;
+
 /// The most bytes of the windows (start value): about 9,000 relays.
 const WINDOWS: usize = 4 << 20;
 /// How long the windows are given again (start value).
@@ -19,6 +22,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 pub(crate) struct Shared {
     pub(crate) relay_counts: Running<RelayCountsDoc>,
     windows: tokio::sync::Mutex<Option<Windows>>,
+    /// The newest state of the counts, and what was read of it.
+    pub(crate) night: Mutex<Option<Arc<Night>>>,
 }
 
 /// The answers that are being read, by question. A place is there while somebody waits for it.

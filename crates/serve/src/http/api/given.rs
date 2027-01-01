@@ -6,7 +6,6 @@ use bigbrotr_core::doc::{
     Asks, CheckType, GroupBy, Health, Last, Network, PresenceWord, ReadingOutcome, RelayScope,
     RelayState, RelaysBy, Written, words,
 };
-use bigbrotr_core::kinds::Family;
 use bigbrotr_core::reading::LooksAt;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket};
@@ -71,8 +70,6 @@ sets! {
     AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
         numbers. Without it: the last complete day.",
         ObjectBuilder::new().schema_type(Type::String).pattern(Some(r"^\d{4}-\d{2}-\d{2}$")).into())];
-    /// The lines of the kind registry.
-    Registry = [kinds(), families("The families of kinds; not beside `kinds`.")];
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
     /// Which relays, for a list and for a count.
@@ -177,24 +174,6 @@ impl PartialSchema for FilterBody {
 }
 
 impl ToSchema for FilterBody {}
-
-fn kinds() -> Parameter {
-    query(
-        "kinds",
-        "Kinds",
-        "The event kinds, 0 to 65535. Without it: every kind.",
-        list(whole(0, 65_535)),
-    )
-}
-
-fn families(meaning: &str) -> Parameter {
-    query(
-        "family",
-        "Families",
-        meaning,
-        list(one_of(words::<Family>())),
-    )
-}
 
 /// The name of the parameters of the tags, which have names of their own.
 const TAGS: &str = "tags";

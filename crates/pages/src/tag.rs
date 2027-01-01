@@ -17,9 +17,10 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tag {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     pub tag: String,
     pub names: Names,
@@ -87,7 +88,7 @@ pub fn page(t: &Tag) -> Page {
         to: t.asked.to(Place::Tag(t.tag.clone())),
         title: text(format!("Tag {}", t.tag)).into(),
         about: vec![text(what), text("Latest events").to(of_this(Place::Events))],
-        as_of: Some(say::day(t.counted_to)),
+        as_of: t.counted_to.map(say::day),
         rows: vec![
             vec![
                 Section::first(vec![Part::Facts(facts), t.asked.form(&[AS_OF])]),
@@ -104,9 +105,10 @@ pub fn page(t: &Tag) -> Page {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Value {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     pub tag: String,
     pub value: String,
@@ -207,7 +209,7 @@ pub fn value_page(v: &Value) -> Page {
         })
         .into(),
         about: what.into_iter().chain([tag]).collect(),
-        as_of: Some(say::day(v.counted_to)),
+        as_of: v.counted_to.map(say::day),
         rows,
         groups: vec![],
     }

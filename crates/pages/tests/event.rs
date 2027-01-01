@@ -33,7 +33,7 @@ fn screen(page: &Page, only: Option<&str>) -> String {
 fn page_screen_and_json_have_the_same_numbers() {
     for (name, event) in states::all() {
         let page = event::page(&event);
-        let markup = html::page(&page, "style");
+        let markup = html::page(&page, "style", false);
         let all = sections(&page).map(|section| screen(&page, Some(section.id)));
         let screens = screen(&page, None) + &all.collect::<String>();
         let json: Value = serde_json::to_value(&event).unwrap();
@@ -105,7 +105,7 @@ fn the_relays_of_an_event_are_shown_by_state() {
     for (name, event) in states::all() {
         for state in [None].into_iter().chain(event::ALL.map(Some)) {
             let page = event::all_relays(&event, state);
-            let html = html::page(&page, "style");
+            let html = html::page(&page, "style", false);
             let shown = event.relays.as_ref().map_or(0, |list| list.rows.len());
             assert_eq!(
                 html.matches("<tr").count(),
@@ -133,14 +133,14 @@ fn a_block_without_data_says_so_and_the_others_stand() {
         first.contains("Took the early ferry") && !first.contains(" 0 "),
         "{first}"
     );
-    assert!(html::page(&page, "style").contains(r#"<span class="unk">No data</span>"#));
+    assert!(html::page(&page, "style", false).contains(r#"<span class="unk">No data</span>"#));
 }
 
 #[test]
 fn what_strangers_wrote_is_text_and_nothing_else() {
     let event = states::hostile();
     let page = event::page(&event);
-    let markup = html::page(&page, "style");
+    let markup = html::page(&page, "style", false);
     markup::check(&markup);
     assert!(!markup.contains("<script") && !markup.contains(['\u{1b}', '\u{202e}', '\u{2066}']));
     for only in [None]
@@ -161,7 +161,7 @@ fn a_text_of_500_kb_opens_whole_on_the_page_and_shows_its_start_on_the_screen() 
         let event = states::plain("Marta Quill", 1, 1_794_647_560, &content);
         let page = event::page(&event);
         assert!(
-            markup::text(&html::page(&page, "style"))
+            markup::text(&html::page(&page, "style", false))
                 .matches(['x', 'w'])
                 .count()
                 >= 56_000

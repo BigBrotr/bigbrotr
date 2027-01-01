@@ -208,6 +208,37 @@ async fn a_relay_has_a_page_and_its_data() {
     }
 }
 
+/// What one night counted, of the last day before 2021-03-03: `relays`, each with so many events of kind 1 of February, and
+/// 1,000 of them on each two.
+fn counted(relays: &[(u32, u64)]) -> Vec<String> {
+    let all: u64 = relays.iter().map(|(_, n)| n).sum();
+    let mut sql = vec![
+        // 2021-03-02
+        "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) VALUES \
+         (2, 18688, 1, 0, NULL, 0, [(2, 18688)], now64(3))"
+            .to_owned(),
+        format!(
+            "INSERT INTO copies_per_event (month, kind, by, relays, number, events) VALUES \
+             (202102, 1, 'ever', 1, 2, {all}), (202102, 1, 'now', 1, 2, {all})"
+        ),
+    ];
+    for (id, n) in relays {
+        sql.push(format!(
+            "INSERT INTO relay_others_month (relay_id, month, others, number, events) VALUES ({id}, 202102, 1, 2, {n})"
+        ));
+        sql.push(format!(
+            "INSERT INTO relay_kind_month (relay_id, month, kind, number, events, held, open) VALUES \
+             ({id}, 202102, 1, 2, {n}, {n}, {n})"
+        ));
+        for (other, _) in relays.iter().filter(|(other, _)| other > id) {
+            sql.push(format!(
+                "INSERT INTO events_in_common (month, relay_id, other, number, events) VALUES (202102, {id}, {other}, 2, 1000)"
+            ));
+        }
+    }
+    sql
+}
+
 // Property: a stranger never gets the secret path of a relay from a place, as a page, as data or as a file: not of a relay
 // that has the event, not of another address of a relay, and no address leads to it by its path. The operator sees both, so
 // they are there to be hidden. An event is as its author signed it, so the list that names one is not among these. Source
@@ -241,7 +272,10 @@ async fn a_stranger_sees_no_secret_path() {
              FROM events WHERE id = unhex('{note}')"
         ),
         format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
-    ] {
+    ]
+    .into_iter()
+    .chain(counted(&[(40, 3_000), (1, 2_000)]))
+    {
         crate::record::run(&db, &sql).await;
     }
     let addr = open(&db).await;
@@ -251,15 +285,23 @@ async fn a_stranger_sees_no_secret_path() {
         (format!("/event/{note}"), true),
         (format!("/event/{note}/relays"), true),
         ("/relays".to_owned(), true),
-        ("/relays?now=no_answer".to_owned(), true),
+        ("/relays?now=not_checked".to_owned(), true),
         ("/relays?name=nwc".to_owned(), true),
         ("/relay/r1.example".to_owned(), true),
         ("/installation".to_owned(), false),
+        ("/changes".to_owned(), true),
+        ("/kind/1".to_owned(), true),
+        ("/statistic/events-in-common".to_owned(), true),
+        ("/groups-of-relays".to_owned(), false),
     ] {
         let (path, question) = address.split_once('?').unwrap_or((&address, ""));
         let list = match path {
             path if path.starts_with("/event") || path == "/relays" => "relays",
             path if path.starts_with("/relay/") => "other_addresses",
+            "/changes" => "new",
+            path if path.starts_with("/kind/") => "relays",
+            path if path.starts_with("/statistic/") => "blocks.pairs",
+            "/groups-of-relays" => "companies",
             _ => "looks_at.excluded",
         };
         for target in [
@@ -299,4 +341,167 @@ async fn a_stranger_sees_no_secret_path() {
     // a filter by the path finds nothing that tells it
     let found = get(addr, &format!("/v1/relays?name={SECRET}")).await.ok();
     assert_eq!(found["relays"]["total"], 0, "{found}");
+}
+
+// Property: the first page and its data say what the last night counted, of each month and of each kind, and no count of a
+// night that did not end; what nobody counted is "No data" there, and never 0. Source of truth: the rows written here.
+#[tokio::test]
+async fn the_first_page_says_what_is_counted() {
+    let db: TempDb = story("mara", "text").await;
+    let addr = open(&db).await;
+    let before = get(addr, "/v1/overview").await.ok();
+    assert_eq!(
+        (&before["counted_to"], &before["copies"], &before["kinds"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+    assert_eq!(get(addr, "/").await.status, 200);
+
+    for sql in [
+        // 2021-03-02
+        "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) VALUES \
+         (2, 18688, 1, 0, NULL, 0, [(2, 18688)], now64(3))",
+        "INSERT INTO copies_per_event (month, kind, by, relays, number, events) VALUES \
+         (202102, 1, 'ever', 4, 2, 10), (202102, 1, 'now', 4, 2, 6), (202102, 1, 'now', 1, 2, 2), (202102, 1, 'now', 0, 2, 2), \
+         (202101, 7, 'ever', 1, 2, 30), (202101, 7, 'now', 1, 2, 30), (202102, 1, 'ever', 1, 3, 500)",
+    ] {
+        crate::record::run(&db, sql).await;
+    }
+    let doc = get(addr, "/v1/overview").await.ok();
+    assert_eq!(doc["counted_to"], "2021-03-02");
+    assert_eq!(
+        (&doc["copies"], &doc["copies_per_event"]),
+        (&json!(56), &json!(56.0 / 38.0))
+    );
+    let months = &doc["events_by_month"];
+    assert_eq!(
+        months["now"]["events"],
+        json!({"now": 10.0, "before": 30.0})
+    );
+    assert_eq!(months["rows"][0], json!({"month": "2021-01", "events": 30}));
+    assert_eq!(
+        doc["kinds"]["rows"],
+        json!([{"kind": 7, "events": 30}, {"kind": 1, "events": 10}])
+    );
+    assert_eq!(doc["pubkeys"], Value::Null);
+    let page = get(addr, "/").await;
+    assert!(
+        page.text().contains("counted to 2 Mar 2021"),
+        "{}",
+        page.text()
+    );
+    for address in addresses(page.text()) {
+        let answer = get(addr, address.split('#').next().unwrap()).await;
+        assert_eq!(answer.status, 200, "{address}");
+    }
+}
+
+// Property: each page of what is counted opens before the first night and after it, its data has the numbers of that night,
+// each link of it answers, and what a reader asks wrong is refused. What nobody counts yet is no data, and never 0. Source of
+// truth: the rows of `counted`.
+#[tokio::test]
+async fn the_pages_of_the_counts_say_what_is_counted() {
+    const PAGES: [&str; 10] = [
+        "/kinds",
+        "/kind/1",
+        "/statistics",
+        "/statistic/events",
+        "/statistic/copies-per-event",
+        "/statistic/events-in-common",
+        "/statistic/no-longer-found",
+        "/statistic/relays-online",
+        "/statistic/followers",
+        "/groups-of-relays",
+    ];
+    let db: TempDb = story("mara", "text").await;
+    let addr = open(&db).await;
+    for path in PAGES.into_iter().chain(["/compare", "/guide", "/data"]) {
+        let page = get(addr, path).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.text());
+    }
+    let kinds = get(addr, "/v1/kinds").await.ok();
+    assert_eq!(
+        (&kinds["counted_to"], &kinds["kinds"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    for sql in counted(&[(1, 1_000), (2, 1_100), (3, 4_000)]) {
+        crate::record::run(&db, &sql).await;
+    }
+    let data = async |path: &str| get(addr, &format!("/v1{path}")).await.ok();
+    let kind = data("/kind/1").await;
+    assert_eq!(
+        (
+            &kind["events"],
+            &kind["on_relays"]["found"],
+            &kind["pubkeys"]
+        ),
+        (&json!(6_100), &json!(3), &Value::Null),
+        "{kind}"
+    );
+    assert_eq!(
+        kind["relays"]["rows"][0],
+        json!({"relay": "wss://r3.example", "events": 4_000})
+    );
+    assert_eq!(data("/kind/7").await["events"], 0);
+    let kinds = data("/kinds?name=short").await;
+    assert_eq!(
+        (&kinds["known"], &kinds["kinds"]["rows"][0]["relays"]),
+        (&json!(1), &json!(3)),
+        "{kinds}"
+    );
+    assert_eq!(data("/kinds?nip=25").await["kinds"]["total"], 0);
+    let common = data("/statistic/events-in-common").await;
+    // only the first two have nearly the same: 1,000 of 1,000 and of 1,100
+    let pairs = &common["facts"][0];
+    assert_eq!(
+        (&pairs["name"], &pairs["now"]),
+        (&json!("pairs"), &json!(1)),
+        "{common}"
+    );
+    assert_eq!(common["blocks"]["pairs"]["total"], 3, "{common}");
+    let all = data("/statistics").await;
+    let state = |word: &str| all["statistics"][word]["state"].clone();
+    assert_eq!(
+        (
+            state("events"),
+            state("followers"),
+            state("no-longer-found")
+        ),
+        (json!("counted"), json!("not_yet"), json!("no_data")),
+        "{all}"
+    );
+    let two = "relay=r3.example&with=wss/r1.example";
+    let compare = data(&format!("/compare?{two}")).await;
+    assert_eq!(
+        compare["in_common"],
+        json!([[null, 0.25], [1.0, null]]),
+        "{compare}"
+    );
+    let neither = &compare["of_the_first"]["rows"][1]["events"];
+    assert_eq!(neither, 3_000, "{compare}");
+    assert_eq!(data("/groups-of-relays").await["relays"], 3);
+
+    let compare = format!("/compare?{two}");
+    let of_a_day = "/statistic/events?as_of=2021-03-02";
+    for path in PAGES.into_iter().chain([compare.as_str(), of_a_day]) {
+        let page = get(addr, path).await;
+        assert_eq!(page.status, 200, "{path}: {}", page.text());
+        for address in addresses(page.text()) {
+            let answer = get(addr, address.split('#').next().unwrap()).await;
+            assert_eq!(answer.status, 200, "{path}: {address}");
+        }
+    }
+    for path in [
+        "/kind/70000",
+        "/statistic/zap",
+        "/statistic/events?kind=1",
+        "/kinds?period=7d",
+        "/kinds?as_of=2021-03-01",
+        "/kinds?as_of=yesterday",
+        "/compare?relay=nobody",
+        "/statistic/events-in-common?relay=nobody.example",
+    ] {
+        let refused = get(addr, path).await;
+        assert_eq!(refused.status, 400, "{path}: {}", refused.text());
+    }
 }

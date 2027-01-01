@@ -62,7 +62,7 @@ fn a_page_is_a_whole_document_and_a_screen_has_80_columns() {
         ..SCREEN
     };
     for state in states::every_place() {
-        markup::check(&html::page(&state.page, "style"));
+        markup::check(&html::page(&state.page, "style", false));
         // a stranger's address of 200 characters stands on a line of its own
         for printed in [&SCREEN, &whole]
             .into_iter()
@@ -85,7 +85,7 @@ fn each_statistic_is_a_line_with_its_link_whatever_is_known_of_it() {
         if !["statistics", "statistics-small"].contains(&state.name) {
             continue;
         }
-        let page = html::page(&state.page, "style");
+        let page = html::page(&state.page, "style", false);
         assert_eq!(statistics::words().count(), 17);
         for word in statistics::words() {
             let address = match word {
@@ -130,8 +130,8 @@ fn a_page_says_the_words_of_nostr() {
         .iter()
         .filter(|state| state.name != "event-hostile")
     {
-        let printed =
-            screens(state, &SCREEN).concat() + &markup::text(&html::page(&state.page, "style"));
+        let printed = screens(state, &SCREEN).concat()
+            + &markup::text(&html::page(&state.page, "style", false));
         let printed = printed
             .to_lowercase()
             .split_whitespace()

@@ -97,5 +97,6 @@ fn home() -> Response {
 }
 
 fn page(problem: &problem::Problem) -> Html {
-    Html::of(&problem::page(problem))
+    // who sees the form of the login has no session yet
+    Html::of(&problem::page(problem), Reader::Stranger)
 }

@@ -116,7 +116,7 @@ fn copy(relay: &str, state: State, first: u64, last: u64, in_relay_list: bool) -
         days: Some(days.collect()),
         in_relay_list: Some(in_relay_list),
         versions: None,
-        versions_behind: None,
+        has_version_of: None,
         deletion_request_ms: None,
         older_than_all: Some(false),
         checks: checks.into_iter().flatten().collect(),
@@ -430,7 +430,7 @@ pub(crate) fn list() -> Event {
         NOW - 55_000,
         false,
     );
-    old.versions_behind = Some(511);
+    old.has_version_of = Some(1_710_201_600);
     e.relays = whole(vec![
         copy("longharbor", State::Found, at + 1, NOW - 720, true),
         copy("ninefold", State::Found, at + 1, NOW - 2_400, true),
@@ -447,7 +447,7 @@ pub(crate) fn list() -> Event {
             hex(&format!("v{i}"))
         },
         created_at: at - i * 2 * DAY,
-        found_on: 220 / (1 + i * i),
+        found_on: Some(220 / (1 + i * i)),
         characters: Some(0),
         tags,
     };
@@ -508,6 +508,7 @@ pub(crate) fn long() -> Event {
     e.copies = Some(places(&[
         (State::Found, 61),
         (State::OlderVersion, 12),
+        (State::NewerVersion, 4),
         (State::NotFound, 1_020),
     ]));
     e.relays = whole(vec![
@@ -528,7 +529,7 @@ pub(crate) fn long() -> Event {
     let version = |id: String, created_at, found_on, characters| Version {
         id,
         created_at,
-        found_on,
+        found_on: Some(found_on),
         characters,
         tags: 6,
     };
@@ -691,7 +692,7 @@ pub(crate) fn unnamed() -> Event {
     let version = Version {
         id: e.event.id.clone(),
         created_at: e.event.created_at,
-        found_on: 2,
+        found_on: Some(2),
         characters: e.characters,
         tags: 3,
     };
@@ -763,7 +764,7 @@ pub(crate) fn all() -> Vec<(&'static str, Event)> {
         .filter_map(|(_, event)| Some((event.relays.as_ref()?.rows.clone(), event)))
     {
         let (mut rows, event) = list;
-        rows.retain(|copy| copy.state != State::OlderVersion);
+        rows.retain(|copy| !matches!(copy.state, State::OlderVersion | State::NewerVersion));
         let seen = |copy: &OnRelay, at_ms| Seen {
             relay: copy.relay.clone(),
             at_ms,

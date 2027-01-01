@@ -283,6 +283,7 @@ summary { cursor: pointer; color: var(--accent); }
 /* foot */
 .foot { margin-top: var(--s8); border-top: 1px solid var(--line); padding: var(--s5) 0 var(--s6); font: var(--t-sm); color: var(--ink-2); }
 .foot p { padding-bottom: var(--s2); }
+.foot button { height: auto; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
 .theme { display: flex; gap: var(--s4); }
 .theme legend { float: left; margin-right: var(--s4); padding: 0; color: var(--muted); }
 .theme input { width: 14px; height: 14px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); }

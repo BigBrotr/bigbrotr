@@ -349,7 +349,7 @@ impl Head {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            let page = web::error::page(&doc, id, has_login);
+            let page = web::error::page(&doc, id, has_login, self.context.reader);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts

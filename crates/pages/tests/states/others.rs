@@ -3,7 +3,7 @@
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::changes::{self, Changes};
 use bigbrotr_pages::compare::{self, Compare};
-use bigbrotr_pages::data::{self, Data, DataTable, File, SqlResult};
+use bigbrotr_pages::data::{self, Data, DataTable, File};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::groups::{self, Groups};
 use bigbrotr_pages::guide::{self, Guide};
@@ -42,13 +42,14 @@ fn overview() -> Overview {
     Overview {
         as_of: NOW,
         installation: Some("Lowmarsh".into()),
-        since: 1_675_209_600,
+        since: Some(1_675_209_600),
+        counted_to: Some(yesterday()),
         names: names(),
         relays: Some(states_of([1_143, 154, 33, 1_020, 235])),
         events: 585_204_118,
         newest_ms: Some(1_798_750_690_000),
         copies: Some(2_095_030_742),
-        pubkeys: 7_204_118,
+        pubkeys: Some(7_204_118),
         pubkeys_in_30_days: Some(402_771),
         copies_per_event: Some(3.6),
         on_one_relay_only: Some(0.43),
@@ -89,11 +90,12 @@ fn overview() -> Overview {
 fn small_overview() -> Overview {
     Overview {
         installation: None,
-        since: NOW - 8 * 3_600,
+        since: Some(NOW - 8 * 3_600),
+        counted_to: None,
         relays: Some(states_of([4, 1, 0, 0, 0])),
         events: 264_118,
         copies: None,
-        pubkeys: 31_204,
+        pubkeys: None,
         pubkeys_in_30_days: None,
         copies_per_event: Some(1.3),
         on_one_relay_only: None,
@@ -246,7 +248,7 @@ fn compare() -> Compare {
     let of = |key, name, now| course(Count::share(key, name), now, now, 26);
     Compare {
         as_of: NOW,
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         asked: Asked(vec![("relay", url("tidewater")), ("with", url("ninefold"))]),
         relays: vec![tidewater(), other("ninefold"), other("longharbor")],
         in_common: Some(vec![
@@ -320,11 +322,10 @@ fn groups_of_relays() -> Groups {
     };
     Groups {
         as_of: NOW,
-        counted_to: yesterday(),
-        month: Date::new(2026, 11, 1).unwrap(),
+        counted_to: Some(yesterday()),
         asked: Asked::default(),
         names: names(),
-        relays: 1_812,
+        relays: Some(1_812),
         with_company: Some(1_435),
         with_country: Some(924),
         with_software: Some(1_502),
@@ -611,26 +612,39 @@ fn small_installation() -> Installation {
     }
 }
 
-fn data(result: Option<SqlResult>) -> Data {
-    let table = |name: &str, one_row: &str, rows| DataTable {
+fn data() -> Data {
+    let table = |name: &str, answers: &str, cost: &str| DataTable {
         name: name.into(),
-        one_row: one_row.into(),
-        rows,
-        columns: 14,
+        answers: answers.into(),
+        cost: cost.into(),
     };
     Data {
         address: "https://lowmarsh.example".into(),
-        name: "Lowmarsh".into(),
+        name: Some("Lowmarsh".into()),
         version: "0.5.0".into(),
-        counted_to: yesterday(),
+        counted_to: Some(yesterday()),
         relay: Some("wss://lowmarsh.example/relay".into()),
-        questions_a_second: 20,
-        sql_limit_s: 60,
-        sql_limit_rows: 1_000_000,
-        files: Some(list(1, vec![File { name: "events-2026-11.parquet".into(), what: "the events of one month".into(), size: 4 * GB }])),
-        tables: Some(list(10, vec![table("events", "one event", Some(585_204_118)), table("checks", "one check of one relay", None)])),
-        sql: "SELECT r.name, count() AS events\nFROM copies JOIN relays AS r USING relay_id\nGROUP BY r.name".into(),
-        result,
+        rows_a_minute: Some(600_000_000),
+        questions_at_once: Some(64),
+        files: Some(list(
+            1,
+            vec![File {
+                name: "events-2026-11.parquet".into(),
+                what: "the events of one month".into(),
+                size: 4 * GB,
+            }],
+        )),
+        tables: Some(list(
+            10,
+            vec![
+                table(
+                    "bb.events",
+                    "Which events are stored?",
+                    "slow: filter by kind",
+                ),
+                table("bb.copies", "Which relays have an event?", "ms"),
+            ],
+        )),
     }
 }
 
@@ -639,7 +653,7 @@ fn guide(is_relay: bool) -> Guide {
         relay: is_relay.then(|| "wss://lowmarsh.example/relay".into()),
         signs_relays: is_relay.then(|| hex("signs relays")),
         signs_pubkeys: is_relay.then(|| hex("signs pubkeys")),
-        pubkeys_signed: 68_431,
+        pubkeys_signed: Some(68_431),
         start_pubkeys: 12,
         how_we_read: how(true),
     }
@@ -647,15 +661,6 @@ fn guide(is_relay: bool) -> Guide {
 
 pub(crate) fn states() -> Vec<super::Made> {
     use super::made;
-    let result = |error: Option<&str>| {
-        let rows = vec![vec!["tidewater".into(), "4812330".into()]];
-        Some(SqlResult {
-            columns: vec!["name".into(), "events".into()],
-            rows,
-            is_cut: true,
-            error: error.map(Into::into),
-        })
-    };
     let problem = |name, problem| made(name, &problem, problem::page);
     let search = |name, answer: Search| made(name, &answer, search::page);
     vec![
@@ -686,13 +691,7 @@ pub(crate) fn states() -> Vec<super::Made> {
             &small_installation(),
             installation::page,
         ),
-        made("data", &data(None), data::page),
-        made("data-result", &data(result(None)), data::page),
-        made(
-            "data-error",
-            &data(result(Some("Syntax error: failed at position 7"))),
-            data::page,
-        ),
+        made("data", &data(), data::page),
         made("guide", &guide(true), guide::page),
         made("guide-no-relay", &guide(false), guide::page),
         problem("login", Problem::LogIn),

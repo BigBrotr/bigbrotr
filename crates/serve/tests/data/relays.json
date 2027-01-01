@@ -53,8 +53,6 @@
         ],
         "delay_s": 2.5,
         "events": 214300110,
-        "max_limit": 500,
-        "max_message_length": 65536,
         "not_valid": 3,
         "now": {
           "since": null,
@@ -62,8 +60,12 @@
         },
         "on_no_other_relay": 0.068,
         "relay": "wss://longharbor.example",
-        "software": "moorhen",
-        "writes": "open"
+        "stated": {
+          "max_limit": 500,
+          "max_message_length": 65536,
+          "software": "moorhen",
+          "writes": "open"
+        }
       },
       {
         "country": "FI",
@@ -74,8 +76,6 @@
         ],
         "delay_s": 2.5,
         "events": 190762003,
-        "max_limit": 500,
-        "max_message_length": null,
         "not_valid": 5,
         "now": {
           "since": null,
@@ -83,8 +83,12 @@
         },
         "on_no_other_relay": 0.068,
         "relay": "wss://ninefold.example",
-        "software": "moorhen",
-        "writes": "open"
+        "stated": {
+          "max_limit": 500,
+          "max_message_length": null,
+          "software": "moorhen",
+          "writes": "open"
+        }
       }
     ],
     "total": 2585

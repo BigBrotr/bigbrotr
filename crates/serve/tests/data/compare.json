@@ -1,0 +1,813 @@
+{
+  "as_of": 1798750691,
+  "asked": {
+    "relay": "wss://tidewater.example",
+    "with": "wss://ninefold.example"
+  },
+  "counted_to": "2026-12-30",
+  "in_common": [
+    [
+      null,
+      0.681
+    ],
+    [
+      0.017,
+      null
+    ]
+  ],
+  "of_the_first": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 2502412,
+        "relays": [
+          "wss://ninefold.example",
+          "wss://longharbor.example"
+        ]
+      },
+      {
+        "events": 774785,
+        "relays": [
+          "wss://ninefold.example"
+        ]
+      }
+    ],
+    "total": 3,
+    "whole": 4812330
+  },
+  "over_time": {
+    "now": {
+      "and": {
+        "before": 0.577,
+        "now": 0.577
+      },
+      "with": {
+        "before": 0.681,
+        "now": 0.681
+      }
+    },
+    "open": true,
+    "read_from": {
+      "of": 1531,
+      "relays": 1307,
+      "share_of_events": 0.66
+    },
+    "rows": [
+      {
+        "and": null,
+        "month": "2021-01",
+        "with": null
+      },
+      {
+        "and": null,
+        "month": "2021-02",
+        "with": null
+      }
+    ]
+  },
+  "relays": [
+    {
+      "answered": 0.989,
+      "as_of": 1798750691,
+      "checked_at": 1798750651,
+      "checks": {
+        "first": 1,
+        "next": "c3",
+        "rows": [
+          {
+            "at": 1798750621,
+            "first_event_in_ms": 56,
+            "now": "online",
+            "opened_in_ms": 112,
+            "steps": {
+              "connection_ms": 31,
+              "name_ms": 4,
+              "tls_ms": 40,
+              "upgrade_ms": 37
+            },
+            "words": null
+          },
+          {
+            "at": 1798743301,
+            "first_event_in_ms": 52,
+            "now": "online",
+            "opened_in_ms": 104,
+            "steps": {
+              "connection_ms": 31,
+              "name_ms": 4,
+              "tls_ms": 40,
+              "upgrade_ms": 29
+            },
+            "words": null
+          }
+        ],
+        "total": 84
+      },
+      "copies": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 312870,
+            "from": 0,
+            "to": 0
+          },
+          {
+            "events": 418450,
+            "from": 1,
+            "to": 1
+          }
+        ],
+        "total": 6,
+        "whole": 4812330
+      },
+      "country": "Finland",
+      "days": [
+        true,
+        true
+      ],
+      "events": {
+        "delay_of_all_s": 1.2,
+        "delay_s": 0.8,
+        "first": 0.341,
+        "found_again": 12,
+        "last_at": 1798750689,
+        "no_longer_found": 1204,
+        "on_no_other_relay": 312870,
+        "on_other_relays": {
+          "less": 1107,
+          "not_checked": 1442,
+          "over_half": 5,
+          "ten_to_fifty": 31
+        },
+        "place": [
+          54,
+          1812
+        ],
+        "total": 4812330
+      },
+      "excluded_since": null,
+      "found": {
+        "auth_asked": false,
+        "certificate_until": 1804021091,
+        "deletions_asked": 100,
+        "deletions_done": 96,
+        "encrypted_direct_messages": 41204,
+        "ids_listed": 136790,
+        "ids_not_given": 75,
+        "largest_event": 64911,
+        "most_in_one_answer": 500,
+        "most_subscriptions": null,
+        "negentropy": 720,
+        "not_valid": {
+          "first": 1,
+          "next": null,
+          "rows": [
+            {
+              "events": 400,
+              "name": "wrong_signature"
+            },
+            {
+              "events": 12,
+              "name": "wrong_id"
+            }
+          ],
+          "total": 2,
+          "whole": 412
+        },
+        "oldest_reaction_days": 214,
+        "searches": 2,
+        "searches_with_events": 0,
+        "vanish_asked": 31,
+        "vanish_done": 8
+      },
+      "found_in": "a relay list",
+      "hosting_company": "Larkfield Hosting",
+      "how_we_read": {
+        "check_every_ms": 7200000,
+        "connections_open": 1,
+        "contact": "ops@lowmarsh.example",
+        "live": true,
+        "negentropy": true,
+        "new_connections_an_hour": 12,
+        "user_agent": "bigbrotr/0.5.0 (+https://lowmarsh.example/guide; mailto:ops@lowmarsh.example)",
+        "waits_for": null,
+        "waits_until": null
+      },
+      "in_common": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "in_both": 3277197,
+            "relay": "wss://ninefold.example",
+            "share_of_the_other": 0.017,
+            "share_of_this": 0.681
+          },
+          {
+            "in_both": 2935521,
+            "relay": "wss://ravenfield.example",
+            "share_of_the_other": 0.061,
+            "share_of_this": 0.61
+          }
+        ],
+        "total": 311
+      },
+      "in_relay_lists": 41208,
+      "kinds": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 2208859,
+            "kind": 1
+          },
+          {
+            "events": 1154959,
+            "kind": 7
+          }
+        ],
+        "total": 212,
+        "whole": 4812330
+      },
+      "known_since": 1677715200,
+      "names": {
+        "070d86d6b6d7cfa49c2bb9e11e9dbacbd87c665c47229c80f609e202f2b3823e": "Teodor Lisk",
+        "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+        "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+        "595756737605b7b2299a520759aef3ec42b2deb7c36ca11ccfb24ce365047bec": "Lamplight Pay",
+        "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8": "Matthis Orrin",
+        "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+        "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8": "Amina Croft",
+        "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+        "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+      },
+      "nearly_the_same": [],
+      "network": "clearnet",
+      "no_longer_found": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "copies": 702,
+            "name": "newer_version"
+          },
+          {
+            "copies": 243,
+            "name": "deletion_requested"
+          }
+        ],
+        "total": 4,
+        "whole": 1204
+      },
+      "now": {
+        "since": null,
+        "state": "online"
+      },
+      "opened_in_ms": 112,
+      "other_addresses": [
+        {
+          "since": 1797109091,
+          "url": "wss://tidewater.example/inbox"
+        }
+      ],
+      "over_time": {
+        "now": {
+          "delay_s": {
+            "before": 0.8,
+            "now": 0.8
+          },
+          "events": {
+            "before": 101180.0,
+            "now": 104220.0
+          },
+          "no_longer_found": {
+            "before": 1085.0,
+            "now": 1204.0
+          },
+          "on_no_other_relay": {
+            "before": 6232.0,
+            "now": 6120.0
+          },
+          "online": {
+            "before": 0.967,
+            "now": 0.991
+          },
+          "pubkeys": {
+            "before": 18240.0,
+            "now": 18402.0
+          }
+        },
+        "open": true,
+        "read_from": null,
+        "rows": [
+          {
+            "delay_s": null,
+            "events": null,
+            "month": "2021-01",
+            "no_longer_found": null,
+            "on_no_other_relay": null,
+            "online": null,
+            "pubkeys": null
+          },
+          {
+            "delay_s": null,
+            "events": null,
+            "month": "2021-02",
+            "no_longer_found": null,
+            "on_no_other_relay": null,
+            "online": null,
+            "pubkeys": null
+          }
+        ]
+      },
+      "pubkeys": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 44018,
+            "pubkey": "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8"
+          },
+          {
+            "events": 37560,
+            "pubkey": "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8"
+          }
+        ],
+        "total": 88104,
+        "whole": 4812330
+      },
+      "read_back": {
+        "by_month": {
+          "now": {
+            "read": {
+              "before": 1.0,
+              "now": 1.0
+            }
+          },
+          "open": true,
+          "read_from": {
+            "of": 1531,
+            "relays": 1307,
+            "share_of_events": 0.66
+          },
+          "rows": [
+            {
+              "month": "2021-01",
+              "read": null
+            },
+            {
+              "month": "2021-02",
+              "read": null
+            }
+          ]
+        },
+        "is_first_event": true,
+        "live_since": 1796590691,
+        "not_whole": [
+          {
+            "last_reading_at": 1795208291,
+            "month": 1793491200,
+            "share": 0.97,
+            "words": "the relay closed the connection"
+          }
+        ],
+        "refused_at": null,
+        "to": 1604750400
+      },
+      "signed": {
+        "event": {
+          "content": "",
+          "created_at": 1798747931,
+          "id": "b9ae1eae86af879c7be466be3d31a9a6558e5a7cf7d81f1366078435ba4fc796",
+          "kind": 30166,
+          "pubkey": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591",
+          "sig": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tags": [
+            [
+              "d",
+              "wss://tidewater.example/"
+            ],
+            [
+              "n",
+              "clearnet"
+            ]
+          ]
+        },
+        "relay": "wss://lowmarsh.example/relay"
+      },
+      "stated": {
+        "auth_required": false,
+        "contact": "mailto:river@tidewater.example",
+        "description": "A quiet relay on the river. Two of us keep it since 2023.",
+        "fees": null,
+        "max_limit": 500,
+        "max_message_length": 65536,
+        "max_subscriptions": null,
+        "name": "Tidewater",
+        "nips": [
+          1,
+          9
+        ],
+        "payment_required": false,
+        "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
+        "reactions_kept_days": 90,
+        "software": "lantern 1.4.2",
+        "writes": "open"
+      },
+      "url": "wss://tidewater.example",
+      "versions": {
+        "first": 1,
+        "next": "c2",
+        "rows": [
+          {
+            "after": "lantern 1.4.2",
+            "at": 1793653091,
+            "before": "lantern 1.3.9",
+            "field": "software"
+          },
+          {
+            "after": "65536",
+            "at": 1786741091,
+            "before": "32768",
+            "field": "max_message_length"
+          }
+        ],
+        "total": 9
+      },
+      "words": null
+    },
+    {
+      "answered": 0.989,
+      "as_of": 1798750691,
+      "checked_at": 1798750651,
+      "checks": {
+        "first": 1,
+        "next": "c3",
+        "rows": [
+          {
+            "at": 1798750621,
+            "first_event_in_ms": 56,
+            "now": "online",
+            "opened_in_ms": 112,
+            "steps": {
+              "connection_ms": 31,
+              "name_ms": 4,
+              "tls_ms": 40,
+              "upgrade_ms": 37
+            },
+            "words": null
+          },
+          {
+            "at": 1798743301,
+            "first_event_in_ms": 52,
+            "now": "online",
+            "opened_in_ms": 104,
+            "steps": {
+              "connection_ms": 31,
+              "name_ms": 4,
+              "tls_ms": 40,
+              "upgrade_ms": 29
+            },
+            "words": null
+          }
+        ],
+        "total": 84
+      },
+      "copies": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 312870,
+            "from": 0,
+            "to": 0
+          },
+          {
+            "events": 418450,
+            "from": 1,
+            "to": 1
+          }
+        ],
+        "total": 6,
+        "whole": 4812330
+      },
+      "country": "Finland",
+      "days": [
+        true,
+        true
+      ],
+      "events": {
+        "delay_of_all_s": 1.2,
+        "delay_s": 0.8,
+        "first": 0.341,
+        "found_again": 12,
+        "last_at": 1798750689,
+        "no_longer_found": 1204,
+        "on_no_other_relay": 312870,
+        "on_other_relays": {
+          "less": 1107,
+          "not_checked": 1442,
+          "over_half": 5,
+          "ten_to_fifty": 31
+        },
+        "place": [
+          54,
+          1812
+        ],
+        "total": 4812330
+      },
+      "excluded_since": null,
+      "found": {
+        "auth_asked": false,
+        "certificate_until": 1804021091,
+        "deletions_asked": 100,
+        "deletions_done": 96,
+        "encrypted_direct_messages": 41204,
+        "ids_listed": 136790,
+        "ids_not_given": 75,
+        "largest_event": 64911,
+        "most_in_one_answer": 500,
+        "most_subscriptions": null,
+        "negentropy": 720,
+        "not_valid": {
+          "first": 1,
+          "next": null,
+          "rows": [
+            {
+              "events": 400,
+              "name": "wrong_signature"
+            },
+            {
+              "events": 12,
+              "name": "wrong_id"
+            }
+          ],
+          "total": 2,
+          "whole": 412
+        },
+        "oldest_reaction_days": 214,
+        "searches": 2,
+        "searches_with_events": 0,
+        "vanish_asked": 31,
+        "vanish_done": 8
+      },
+      "found_in": "a relay list",
+      "hosting_company": "Larkfield Hosting",
+      "how_we_read": {
+        "check_every_ms": 7200000,
+        "connections_open": 1,
+        "contact": "ops@lowmarsh.example",
+        "live": true,
+        "negentropy": true,
+        "new_connections_an_hour": 12,
+        "user_agent": "bigbrotr/0.5.0 (+https://lowmarsh.example/guide; mailto:ops@lowmarsh.example)",
+        "waits_for": null,
+        "waits_until": null
+      },
+      "in_common": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "in_both": 3277197,
+            "relay": "wss://ninefold.example",
+            "share_of_the_other": 0.017,
+            "share_of_this": 0.681
+          },
+          {
+            "in_both": 2935521,
+            "relay": "wss://ravenfield.example",
+            "share_of_the_other": 0.061,
+            "share_of_this": 0.61
+          }
+        ],
+        "total": 311
+      },
+      "in_relay_lists": 41208,
+      "kinds": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 2208859,
+            "kind": 1
+          },
+          {
+            "events": 1154959,
+            "kind": 7
+          }
+        ],
+        "total": 212,
+        "whole": 4812330
+      },
+      "known_since": 1677715200,
+      "names": {
+        "070d86d6b6d7cfa49c2bb9e11e9dbacbd87c665c47229c80f609e202f2b3823e": "Teodor Lisk",
+        "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+        "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+        "595756737605b7b2299a520759aef3ec42b2deb7c36ca11ccfb24ce365047bec": "Lamplight Pay",
+        "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8": "Matthis Orrin",
+        "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+        "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8": "Amina Croft",
+        "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+        "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+      },
+      "nearly_the_same": [],
+      "network": "clearnet",
+      "no_longer_found": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "copies": 702,
+            "name": "newer_version"
+          },
+          {
+            "copies": 243,
+            "name": "deletion_requested"
+          }
+        ],
+        "total": 4,
+        "whole": 1204
+      },
+      "now": {
+        "since": null,
+        "state": "online"
+      },
+      "opened_in_ms": 112,
+      "other_addresses": [
+        {
+          "since": 1797109091,
+          "url": "wss://tidewater.example/inbox"
+        }
+      ],
+      "over_time": {
+        "now": {
+          "delay_s": {
+            "before": 0.8,
+            "now": 0.8
+          },
+          "events": {
+            "before": 101180.0,
+            "now": 104220.0
+          },
+          "no_longer_found": {
+            "before": 1085.0,
+            "now": 1204.0
+          },
+          "on_no_other_relay": {
+            "before": 6232.0,
+            "now": 6120.0
+          },
+          "online": {
+            "before": 0.967,
+            "now": 0.991
+          },
+          "pubkeys": {
+            "before": 18240.0,
+            "now": 18402.0
+          }
+        },
+        "open": true,
+        "read_from": null,
+        "rows": [
+          {
+            "delay_s": null,
+            "events": null,
+            "month": "2021-01",
+            "no_longer_found": null,
+            "on_no_other_relay": null,
+            "online": null,
+            "pubkeys": null
+          },
+          {
+            "delay_s": null,
+            "events": null,
+            "month": "2021-02",
+            "no_longer_found": null,
+            "on_no_other_relay": null,
+            "online": null,
+            "pubkeys": null
+          }
+        ]
+      },
+      "pubkeys": {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 44018,
+            "pubkey": "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8"
+          },
+          {
+            "events": 37560,
+            "pubkey": "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8"
+          }
+        ],
+        "total": 88104,
+        "whole": 4812330
+      },
+      "read_back": {
+        "by_month": {
+          "now": {
+            "read": {
+              "before": 1.0,
+              "now": 1.0
+            }
+          },
+          "open": true,
+          "read_from": {
+            "of": 1531,
+            "relays": 1307,
+            "share_of_events": 0.66
+          },
+          "rows": [
+            {
+              "month": "2021-01",
+              "read": null
+            },
+            {
+              "month": "2021-02",
+              "read": null
+            }
+          ]
+        },
+        "is_first_event": true,
+        "live_since": 1796590691,
+        "not_whole": [
+          {
+            "last_reading_at": 1795208291,
+            "month": 1793491200,
+            "share": 0.97,
+            "words": "the relay closed the connection"
+          }
+        ],
+        "refused_at": null,
+        "to": 1604750400
+      },
+      "signed": {
+        "event": {
+          "content": "",
+          "created_at": 1798747931,
+          "id": "b9ae1eae86af879c7be466be3d31a9a6558e5a7cf7d81f1366078435ba4fc796",
+          "kind": 30166,
+          "pubkey": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591",
+          "sig": "e59e25cd3ad0c04c83ffd1ab2c925b670ab1e3abb033f330ab61cf544ad38591e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "tags": [
+            [
+              "d",
+              "wss://tidewater.example/"
+            ],
+            [
+              "n",
+              "clearnet"
+            ]
+          ]
+        },
+        "relay": "wss://lowmarsh.example/relay"
+      },
+      "stated": {
+        "auth_required": false,
+        "contact": "mailto:river@tidewater.example",
+        "description": "A quiet relay on the river. Two of us keep it since 2023.",
+        "fees": null,
+        "max_limit": 500,
+        "max_message_length": 65536,
+        "max_subscriptions": null,
+        "name": "Tidewater",
+        "nips": [
+          1,
+          9
+        ],
+        "payment_required": false,
+        "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
+        "reactions_kept_days": 90,
+        "software": "lantern 1.4.2",
+        "writes": "open"
+      },
+      "url": "wss://ninefold.example",
+      "versions": {
+        "first": 1,
+        "next": "c2",
+        "rows": [
+          {
+            "after": "lantern 1.4.2",
+            "at": 1793653091,
+            "before": "lantern 1.3.9",
+            "field": "software"
+          },
+          {
+            "after": "65536",
+            "at": 1786741091,
+            "before": "32768",
+            "field": "max_message_length"
+          }
+        ],
+        "total": 9
+      },
+      "words": null
+    }
+  ]
+}

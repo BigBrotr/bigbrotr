@@ -1,0 +1,48 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "blocks": {
+    "by_kind": null,
+    "relays": [
+      {
+        "first": 1,
+        "next": null,
+        "rows": [
+          {
+            "events": 159760724,
+            "from": 1,
+            "to": 1
+          },
+          {
+            "events": 238763280,
+            "from": 2,
+            "to": 2
+          }
+        ],
+        "total": 5,
+        "whole": 585204118
+      }
+    ]
+  },
+  "counted_to": "2026-12-30",
+  "facts": [
+    {
+      "before": null,
+      "name": "events",
+      "now": 20118204
+    }
+  ],
+  "names": {
+    "070d86d6b6d7cfa49c2bb9e11e9dbacbd87c665c47229c80f609e202f2b3823e": "Teodor Lisk",
+    "252e1e7c17659bf20faf4334ad8b2f206209991cdc164400e7da14acc523c8b3": "Jun Halloway",
+    "4d24c3ee348c3cd2e483bd77f718060af2131059a10896353b7c171da647555d": "Sunniva Dahl",
+    "595756737605b7b2299a520759aef3ec42b2deb7c36ca11ccfb24ce365047bec": "Lamplight Pay",
+    "77f9fab3cf27a9539d2d3800456bdbeda7634528f69ab0d315a4d920c1f605d8": "Matthis Orrin",
+    "89e1490e56cdba4850aa25415c4cfc3fb30f6c23080b3dbebb0527c28ace9297": "Marta Quill",
+    "a13ec40bd72ba6191df8db3cf898f82efbbb0e6380d8ea39400a7927afa7c3d8": "Amina Croft",
+    "cb50d826986c4781a5cfc7bb296c0cfa102a2092e83023e6b6ac2b532a06ec8b": "Petra Nyman",
+    "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543": "Oren Vale"
+  },
+  "over_time": null,
+  "statistic": "copies-per-event"
+}

@@ -5,7 +5,7 @@ use bigbrotr_core::num;
 
 use crate::markup::Markup;
 use crate::page::{Layers, Series, Sign, Where, whole};
-use crate::say;
+use crate::say::{self, Unit};
 
 /// The pattern of a time without data, once in each page.
 pub(crate) const HATCH: &str = r##"<svg class="vh" aria-hidden="true"><defs><pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="1" height="4" fill="#817B94"/></pattern></defs></svg>"##;
@@ -170,6 +170,8 @@ pub(crate) fn series(series: &Series, size: Size, out: &mut Markup) {
     let least = series.values.iter().flatten().fold(most, |a, b| a.min(*b));
     let (low, high) = match (series.line, most - least) {
         (false, _) => (0.0, most * 1.02),
+        // a share has its end at 100 %
+        (true, 0.0) if series.unit == Unit::Share => (0.0, SHARES),
         (true, 0.0) => (0.0, most * 2.0),
         (true, range) => (least - 0.12 * range, most + 0.06 * range),
     };
@@ -188,7 +190,8 @@ pub(crate) fn series(series: &Series, size: Size, out: &mut Markup) {
     let gaps = runs(series.values.iter().map(Option::is_none)).into_iter();
     hatch(gaps.filter(|run| run.2).map(|run| (run.0, run.1)), len, out);
     if size == Size::Tall {
-        for value in scale(low, high) {
+        let is_there = |value: &f64| series.unit != Unit::Share || *value < 1.001;
+        for value in scale(low, high).into_iter().filter(is_there) {
             let at = format!("{:.2}%", y(value));
             out.raw(r#"<line x2="100%""#)
                 .attr("y1", &at)
@@ -240,6 +243,9 @@ pub(crate) fn series(series: &Series, size: Size, out: &mut Markup) {
     }
     out.raw("</svg></svg>");
 }
+
+/// The height of a scale with all shares: 100 % and the room for its line.
+const SHARES: f64 = 1.06;
 
 /// At most four round values between `low` and `high`: 1, 2 or 5 times a power of ten apart.
 fn scale(low: f64, high: f64) -> Vec<f64> {

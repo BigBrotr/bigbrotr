@@ -1,5 +1,6 @@
 //! The first page: what is held, how it moves, what changed.
 
+use bigbrotr_core::time::Date;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -18,7 +19,11 @@ pub struct Overview {
     pub as_of: u64,
     /// The name of this installation, and since when it runs.
     pub installation: Option<String>,
-    pub since: u64,
+    pub since: Option<u64>,
+    /// The last day of the numbers that are counted by night: copies, by month, kinds.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub names: Names,
     /// The state of each relay, always in the same order.
     #[serde(serialize_with = "shape::numbers")]
@@ -28,7 +33,7 @@ pub struct Overview {
     pub newest_ms: Option<i64>,
     /// The events on the relays, each copy once.
     pub copies: Option<u64>,
-    pub pubkeys: u64,
+    pub pubkeys: Option<u64>,
     pub pubkeys_in_30_days: Option<u64>,
     pub copies_per_event: Option<f64>,
     pub on_one_relay_only: Option<f64>,
@@ -83,6 +88,10 @@ pub fn page(o: &Overview) -> Page {
             Section::first(vec![Part::Facts(facts(o))]),
         ],
     ];
+    let to = o
+        .counted_to
+        .map(|day| format!(", counted to {}", say::day(day)));
+    let to = to.unwrap_or_default();
     if let Some(months) = &o.events_by_month {
         let chart = Section::of(
             "events-by-month",
@@ -91,7 +100,9 @@ pub fn page(o: &Overview) -> Page {
             Some(months),
             OverTime::chart,
         );
-        rows.push(vec![chart.note("By month. The last one is still open.")]);
+        rows.push(vec![
+            chart.note(format!("By month{to}. The last one is still open.")),
+        ]);
     }
     if o.over_time.is_some() {
         rows.push(vec![over_time(&o.over_time)]);
@@ -118,8 +129,8 @@ pub fn page(o: &Overview) -> Page {
         Place::Kinds,
     )]));
     rows.extend(latest.map(|section| vec![section]));
-    let since =
-        say::date(o.since).map_or(String::new(), |day| format!(", since {}", say::day(day)));
+    let since = o.since.and_then(say::date);
+    let since = since.map_or(String::new(), |day| format!(", since {}", say::day(day)));
     let here = match &o.installation {
         Some(name) => format!("{name}, one installation of BigBrotr"),
         None => "this installation of BigBrotr".to_owned(),
@@ -159,7 +170,10 @@ fn facts(o: &Overview) -> Vec<Fact> {
         .pubkeys_in_30_days
         .map(|n| quiet(format!("{} active in 30 days", say::count(n))));
     facts.push(
-        Fact::new("Pubkeys", say::count(o.pubkeys)).more(active.into_iter().collect::<Line>()),
+        Fact::of("Pubkeys", o.pubkeys, |n| {
+            Fact::new("Pubkeys", say::count(n))
+        })
+        .more(active.into_iter().collect::<Line>()),
     );
     facts.push(shape::copies(o.copies_per_event, o.on_one_relay_only));
     facts.push(Fact::of("Copies in all", o.copies, |n| {

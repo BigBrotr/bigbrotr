@@ -17,8 +17,8 @@ const SHORT: usize = 300;
 /// From so many sections on, a page lists them under its title.
 const LISTED: usize = 4;
 
-/// The whole document. `files` is the address of the folder with `style::FILES`.
-pub fn page(page: &Page, files: &str) -> String {
+/// The whole document. `files` is the address of the folder with `style::FILES`; `has_token`: its reader is logged in.
+pub fn page(page: &Page, files: &str, has_token: bool) -> String {
     let mut out = Markup::default();
     head(page, files, &mut out);
     bar(page, &mut out);
@@ -34,7 +34,7 @@ pub fn page(page: &Page, files: &str) -> String {
         rows(page, &group.rows, &mut out);
     }
     out.raw("</main>");
-    foot(page, &mut out);
+    foot(page, has_token, &mut out);
     out.raw("</body></html>\n");
     out.into_string()
 }
@@ -197,7 +197,7 @@ fn number(count: &str, out: &mut Markup) {
     }
 }
 
-fn foot(page: &Page, out: &mut Markup) {
+fn foot(page: &Page, has_token: bool, out: &mut Markup) {
     out.raw(r#"<footer class="foot"><div class="w"><div class="two"><div>"#);
     if let Some(command) = page.to.command() {
         out.raw("<p>This page as <a")
@@ -212,13 +212,20 @@ fn foot(page: &Page, out: &mut Markup) {
         (Place::Guide, "Guide"),
         (Place::Data, "Data"),
         (Place::Installation, "Installation"),
-        (Place::Login, "Log in"),
     ];
     for (i, (place, name)) in places.into_iter().enumerate() {
         out.raw(if i == 0 { "" } else { " · " });
         bit(&crate::page::text(name).to(place), out);
     }
-    out.raw(r#"</p><fieldset class="theme"><legend>Theme</legend><label><input type="radio" name="theme" checked>System</label>"#);
+    if has_token {
+        out.raw(r#" · <button form="log-out">Log out</button></p>"#);
+        out.raw(r#"<form id="log-out" method="post" action="/logout"></form>"#);
+    } else {
+        out.raw(" · ");
+        bit(&crate::page::text("Log in").to(Place::Login), out);
+        out.raw("</p>");
+    }
+    out.raw(r#"<fieldset class="theme"><legend>Theme</legend><label><input type="radio" name="theme" checked>System</label>"#);
     out.raw(r#"<label><input type="radio" name="theme" id="theme-light">Light</label>"#);
     out.raw(r#"<label><input type="radio" name="theme" id="theme-dark">Dark</label></fieldset></div></div></div></footer>"#);
 }

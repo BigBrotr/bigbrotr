@@ -13,6 +13,7 @@ use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindRuns, clock};
 use bigbrotr_store::locator::Incomplete;
+use bigbrotr_store::ops::APPLY;
 
 use crate::failed::wait_s;
 use crate::status::roles::FIRST_TICK_MS;
@@ -485,7 +486,7 @@ impl ReadError {
                 ProblemType::StorePrivilege,
                 "The store does not allow the read".to_owned(),
                 "the ClickHouse user of the read lacks a grant that this build reads with".to_owned(),
-                vec!["bigbrotr config env && docker compose up -d".to_owned()],
+                vec![APPLY.to_owned()],
             ),
             ReadError::Row { .. } | ReadError::Store(_) => {
                 let engine = match self {

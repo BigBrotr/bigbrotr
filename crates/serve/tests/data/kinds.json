@@ -1,0 +1,142 @@
+{
+  "as_of": 1798750691,
+  "asked": {},
+  "counted_to": "2026-12-30",
+  "families": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "events": 243594853,
+        "family": "reactions",
+        "kinds": 5
+      },
+      {
+        "events": 141976470,
+        "family": "texts",
+        "kinds": 44
+      }
+    ],
+    "total": 13,
+    "whole": 585204118
+  },
+  "families_by_month": {
+    "now": {
+      "chats": {
+        "before": 11.1,
+        "now": 11.1
+      },
+      "others": {
+        "before": 23.0,
+        "now": 23.0
+      },
+      "reactions": {
+        "before": 41.6,
+        "now": 41.6
+      },
+      "texts": {
+        "before": 24.3,
+        "now": 24.3
+      }
+    },
+    "open": true,
+    "read_from": {
+      "of": 1531,
+      "relays": 1307,
+      "share_of_events": 0.66
+    },
+    "rows": [
+      {
+        "chats": 0,
+        "month": "2021-01",
+        "others": 1,
+        "reactions": 2,
+        "texts": 1
+      },
+      {
+        "chats": 1,
+        "month": "2021-02",
+        "others": 1,
+        "reactions": 2,
+        "texts": 1
+      }
+    ]
+  },
+  "kinds": {
+    "first": 1,
+    "next": "c5",
+    "rows": [
+      {
+        "by_month": {
+          "from": "2021-01",
+          "values": [
+            0,
+            78794
+          ]
+        },
+        "class": "regular",
+        "copies_per_event": 2.4,
+        "events": 204236237,
+        "kind": 7,
+        "nip": "25",
+        "on_one_relay_only": 0.535,
+        "pubkeys": 1188402,
+        "relays": 1204
+      },
+      {
+        "by_month": {
+          "from": "2021-01",
+          "values": [
+            0,
+            51702
+          ]
+        },
+        "class": "regular",
+        "copies_per_event": 2.4,
+        "events": 134011743,
+        "kind": 1,
+        "nip": "10",
+        "on_one_relay_only": 0.535,
+        "pubkeys": 2904118,
+        "relays": 1267
+      }
+    ],
+    "total": 1212
+  },
+  "known": 1212,
+  "nips": {
+    "first": 1,
+    "next": null,
+    "rows": [
+      {
+        "by_month": {
+          "from": "2021-01",
+          "values": [
+            0,
+            78794
+          ]
+        },
+        "events": 204236237,
+        "kinds": 2,
+        "nip": "25",
+        "pubkeys": 1188402
+      },
+      {
+        "by_month": {
+          "from": "2021-01",
+          "values": [
+            0,
+            51702
+          ]
+        },
+        "events": 134011743,
+        "kinds": 1,
+        "nip": "10",
+        "pubkeys": 2904118
+      }
+    ],
+    "total": 97,
+    "whole": 585204118
+  },
+  "with_name": 304
+}

@@ -3,8 +3,13 @@
 //! `Served` and in its answer, and `/openapi.json` is made from them.
 
 mod event;
+mod groups;
+mod guide;
 mod installation;
+mod kinds;
+mod overview;
 mod relay;
+mod statistics;
 mod waiting;
 
 use std::future::Future;
@@ -17,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{Link, slug};
 use bigbrotr_core::url::HIDDEN_PATH;
+use bigbrotr_pages::filter::Choice;
 use bigbrotr_pages::lists::{self, JsonSchema};
 use bigbrotr_pages::page::Page;
 use bigbrotr_query::{Budget, Query};
@@ -53,6 +59,8 @@ impl<'a> By<'a> {
 pub(crate) trait Served: 'static {
     /// Its address as the router has it, `/event/{id}`.
     const PATH: &'static str;
+    /// The same behind `/v1`, where its answer is.
+    const DATA: &'static str = Self::PATH;
     /// The word for its answer in `/openapi.json`.
     const NAME: &'static str;
     /// What it answers, in one line.
@@ -61,6 +69,8 @@ pub(crate) trait Served: 'static {
     const EXAMPLE: &'static str;
     /// What each name in the address is.
     const NAMES: &'static [(&'static str, &'static str)];
+    /// What a reader can choose in its form.
+    const CHOICES: &'static [Choice] = &[];
     type Asked: Send + Sync;
     type Answer: Serialize + JsonSchema + Send + Sync;
 
@@ -86,17 +96,36 @@ pub(crate) trait Served: 'static {
 }
 
 pub(crate) fn pages(pages: Pages) -> Pages {
+    let pages = page_of::<overview::Overview>(pages);
+    let pages = page_of::<overview::Changes>(pages);
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
     let pages = page_of::<relay::Relays>(pages);
     let pages = page_of::<installation::Installation>(pages);
     let pages = page_of::<relay::Relay>(pages);
+    let pages = page_of::<groups::Compare>(pages);
+    let pages = page_of::<groups::Groups>(pages);
+    let pages = page_of::<kinds::Kinds>(pages);
+    let pages = page_of::<kinds::Kind>(pages);
+    let pages = page_of::<statistics::Statistics>(pages);
+    let pages = page_of::<statistics::Statistic>(pages);
+    let pages = page_of::<guide::Guide>(pages);
+    let pages = page_of::<guide::Data>(pages);
     waiting::pages(pages)
 }
 
 pub(crate) fn routes(routes: Routes) -> Routes {
+    let routes = routes
+        .place::<overview::Overview>()
+        .place::<overview::Changes>();
     let routes = routes.place::<event::Event>().place::<event::Copies>();
     let routes = routes.place::<relay::Relays>().place::<relay::Relay>();
+    let routes = routes.place::<groups::Compare>().place::<groups::Groups>();
+    let routes = routes.place::<kinds::Kinds>().place::<kinds::Kind>();
+    let routes = routes
+        .place::<statistics::Statistics>()
+        .place::<statistics::Statistic>();
+    let routes = routes.place::<guide::Guide>().place::<guide::Data>();
     routes.place::<installation::Installation>()
 }
 
@@ -104,10 +133,11 @@ fn page_of<P: Served>(pages: Pages) -> Pages {
     pages.public(P::PATH, get(page::<P>))
 }
 
-/// What a parameter does, the same at each place.
-pub(crate) fn says(parameter: &str) -> &'static str {
-    match parameter {
+/// What a parameter of the place `P` does: a word that is the same at each place, or a choice of its form.
+pub(crate) fn says<P: Served>(parameter: &str) -> String {
+    let says = match parameter {
         "after" => "The `next` of a list: the rows behind the ones of that answer.",
+        "as_of" => "The numbers as they were at the end of this day, as 2026-11-30.",
         "at" => "What was known then: Unix seconds, or a time as 2026-12-09T10:00:00Z.",
         "format" => {
             "`json`, the start value; `csv` or `tsv` with `list`: its rows as a file; `signed`: the Nostr event alone."
@@ -115,8 +145,12 @@ pub(crate) fn says(parameter: &str) -> &'static str {
         "limit" => "The rows of each list, 1 to 500; 50 when it is left out.",
         "list" => "This list of the answer alone, beside `as_of`.",
         "state" => "The relays with this state alone.",
-        _ => "",
-    }
+        _ => {
+            let choice = P::CHOICES.iter().find(|choice| choice.name == parameter);
+            return choice.map(Choice::says).unwrap_or_default();
+        }
+    };
+    says.to_owned()
 }
 
 /// The names in the address of a request, in their order.
@@ -141,7 +175,7 @@ async fn page<P: Served>(
         origin: context.origin.as_deref(),
     };
     let answer = P::answer(by, &asked).await?;
-    Ok(Html::of(&P::page(&answer, &asked)))
+    Ok(Html::of(&P::page(&answer, &asked), context.reader))
 }
 
 /// The parameter `list`: the name of a list of the answer, with its columns.
@@ -244,7 +278,7 @@ fn file_name<P: Served>(names: &[String], given: &[(String, String)]) -> String 
         Ok(relay) if relay.secret_path() => relay.shown().replace(HIDDEN_PATH, "/hidden"),
         _ => text.to_owned(),
     };
-    let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
+    let words = P::DATA.split('/').filter(|word| !word.starts_with('{'));
     let asked = given
         .iter()
         .filter(|(name, _)| !["format", "limit"].contains(&name.as_str()));

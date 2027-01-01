@@ -15,14 +15,15 @@ use crate::to::{Place, To};
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Tags {
     pub as_of: u64,
-    #[serde(serialize_with = "shape::day")]
-    #[schemars(with = "String")]
-    pub counted_to: Date,
+    /// The last day that is counted; `null` before the first night.
+    #[serde(serialize_with = "shape::some_day")]
+    #[schemars(with = "Option<String>")]
+    pub counted_to: Option<Date>,
     pub asked: Asked,
     /// Of the whole record, whatever was asked.
     pub known: u64,
     /// Events, by month, pubkeys, kinds, NIP.
-    pub tags: Counts,
+    pub tags: Option<Counts>,
     /// Values of 30 days, by pubkeys: of `t`, `client` and `proxy`, and the hosts in `imeta` and `url`.
     pub hashtags: Option<Counts>,
     pub clients: Option<Counts>,
@@ -98,7 +99,7 @@ pub fn page(t: &Tags) -> Page {
         to: t.asked.to(Place::Tags),
         title: text("Tags").into(),
         about: text(format!("{} of tags.", say::many(t.known, "name", "names"))).into(),
-        as_of: Some(say::day(t.counted_to)),
+        as_of: t.counted_to.map(say::day),
         rows,
         groups: vec![],
     }
