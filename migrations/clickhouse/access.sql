@@ -92,6 +92,9 @@ CREATE SETTINGS PROFILE bb_reader SETTINGS
     use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = {result_bytes} CONST,
     use_statistics = 0,                        -- as collect
+    -- The DISTINCT of a list works on a whole block for each `created_at`: a page of 52 rows takes 2 s of CPU in blocks of
+    -- 65,409 rows and 0.1 s in these. 1,024 rows, as bb_public has, make a long read with FINAL a third slower (24 M events).
+    max_block_size = 8192,
     workload = 'reads_operator' CONST;
 
 -- A query of reader that reaches a limit fails with an error, never with a short answer that looks complete

@@ -365,6 +365,34 @@ async fn workloads_split_the_cores() {
     );
 }
 
+// Property: the newest rows of a list cost `reader` a small part of the CPU that they cost in the blocks of the engine
+// itself: its DISTINCT works on a whole block for each `created_at`. Source of truth: the CPU time of
+// `system.query_log`, for the same statement with the setting of the profile and with that of the engine.
+#[tokio::test]
+async fn a_page_of_a_list_works_in_small_blocks() {
+    let db = TempDb::new().await;
+    let rows = "INSERT INTO lists (name, value, created_at, kind, pk4, id4) SELECT ':', '1', 1700000000 + intDiv(number, 3), \
+                1, 'abcd', reinterpretAsFixedString(toUInt32(number)) FROM numbers(300000)";
+    db.clickhouse().query(rows).execute().await.unwrap();
+    let reader = db.clickhouse_as(&db.reader().await);
+    for (n, settings) in ["", ", max_block_size = 65409"].into_iter().enumerate() {
+        let sql = format!(
+            "SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists WHERE name = ':' AND created_at >= 1700000000 \
+             ORDER BY created_at DESC, id4 LIMIT 52 SETTINGS log_comment = 'page of a list {n}'{settings}"
+        );
+        let sql = fixture::views(&db, &sql);
+        reader.query_raw(&sql).execute().await.unwrap();
+    }
+    let cpu: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['OSCPUVirtualTimeMicroseconds'] FROM system.query_log WHERE current_database = ? \
+             AND type = 'QueryFinish' AND startsWith(log_comment, 'page of a list ') ORDER BY log_comment",
+            2,
+        )
+        .await;
+    assert!(cpu[0] * 3 < cpu[1], "{cpu:?}");
+}
+
 // Property: the setting of both reader profiles and of the users of collect and census keeps a statement from the column
 // statistics of the parts, which it would read again for all of them after each new part; and the engine still has them by
 // itself. A profile is one for the whole server, and a test of another tree can write it, so its value is that of the
