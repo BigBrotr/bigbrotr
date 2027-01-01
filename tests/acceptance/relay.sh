@@ -259,7 +259,7 @@ def judge(n, f, stats):
     authors = [a for a in f.get("authors") or [] if isinstance(a, str)]
     own = own_rows("pubkey", authors)    # before the REQ: a row census replaces or removes during it stays known
     evs, closed = req("f%d" % n, f)
-    # A list over HTTP with no `until` ends 15 minutes after its request; the relay has no such end (api.md#newest).
+    # A list over HTTP with no `until` ends 15 minutes after its request; the relay has no such end.
     asked = {"until": 18446744073709551615, **f}
     status, page = http("POST", "/v1/events/query", {"filter": asked})
     lean = lean_only(f)

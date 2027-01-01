@@ -2,19 +2,19 @@
 # Does a visitor get the pages, does the documentation run as written, and does going public work by the page? Parts 1 and
 # 2 read a stack that has a record of days, because a question of the statistics has no answer in a new installation:
 #   sh tests/acceptance/pages.sh [FOLDER]   FOLDER is its install folder (default: staging); nothing is written there
-# 1. every `$ curl` line of docs/spec/api.md, as written, with the ops token: a documented status, not 401, 403 or 5xx, and a
-#    body that validates against the schema of /openapi.json (JSON Schema 2020-12). An id need not exist: a documented 404 passes.
-#    An example with an elision, another option of curl, or another host fails: it does not run as written.
+# 1. every `curl` line of docs/guide/http.md, as written, with the ops token as $TOKEN: the status that stands behind it ("# 401"),
+#    else 200, or 404 as a relay of an example need not be there; and a body that fits the schema of /openapi.json. The reader of
+#    the lines and of the schema is that of the guide (docs/guide/answers.py).
 # 2. every kind of page that a visitor with no login gets (docs/spec/web.md#pages), from a second `serve` of the same build with
 #    `access = "public"`, beside the first for the time of the script: status 200, in the browser too, 0 errors of the Nu
 #    HTML Checker and 0 violations of the WCAG 2.2 A and AA rules by axe-core in headless Chromium.
 # 3. a new installation goes public by the steps of the guide, with the internal CA of Caddy: `apply`
 #    ends with 0, the stack starts, and through the proxy `/` gives 200 and `/v1/status` 401.
-# Tools: docker, docker compose, gh, git, jq, sha256sum, curl, uv, java, python3, npx, chromium, chromedriver, tar.
+# Tools: docker, docker compose, gh, git, jq, sha256sum, curl, java, python3, npx, chromium, chromedriver, tar.
 set -eu
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need docker "docker compose" gh git jq sha256sum curl uv java python3 npx chromium chromedriver tar
+need docker "docker compose" gh git jq sha256sum curl java python3 npx chromium chromedriver tar
 VNU_VERSION=26.12.9
 VNU_SHA256=d035e0e95b96ff100859bd7604e5bb1f05700d7bc60ea86d92b2cf46c6956e21
 AXE_VERSION=4.14.1
@@ -46,157 +46,29 @@ ops=$(awk '$1 == "ops" { print $2 }' "$stack/secrets/serve_tokens" 2> /dev/null 
 printf 'authorization: Bearer %s\n' "$ops" > "$work/ops.header"   # a file, because a command line can be read by others
 [ "$(curl -s --max-time 10 -H "@$work/ops.header" "$BASE/v1/status" | jq -r '.bigbrotr // empty')" = "$VERSION" ] \
   || acc_fail "GET $BASE/v1/status with the ops token does not name the version $VERSION"
-git show "$commit:docs/spec/api.md" > "$work/api.md" || acc_fail "no docs/spec/api.md in $commit"
+git show "$commit:docs/guide/http.md" > "$work/http.md" || acc_fail "no docs/guide/http.md in $commit"
 curl -fs --max-time 10 -H "@$work/ops.header" "$BASE/openapi.json" -o "$work/openapi.json" || acc_fail "no /openapi.json at $BASE"
-OPS=$ops BASE=$BASE uv run --no-project --quiet --with 'jsonschema==4.26.0' python3 - "$work/api.md" "$work/openapi.json" <<'PY' \
-  || acc_fail "a documentation example of api.md does not validate against its schema"
-import json, os, re, shlex, sys, urllib.error, urllib.parse, urllib.request
-from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
-from referencing.jsonschema import DRAFT202012
+PYTHONPATH=docs/guide PYTHONDONTWRITEBYTECODE=1 python3 - "$work" "$BASE" << 'PY' || acc_fail "an example of http.md does not get what it says"
+import json, pathlib, re, subprocess, sys
+import answers
 
-doc, spec_path = sys.argv[1], sys.argv[2]
-spec = json.load(open(spec_path))
-base, ops = os.environ["BASE"], os.environ["OPS"]
-registry = Registry().with_resource("urn:openapi", Resource(contents=spec, specification=DRAFT202012))
-
-# curl as written follows no redirect: a 3xx is the status of the example.
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-opener = urllib.request.build_opener(NoRedirect)
-
-# The examples: every line of api.md that starts with "$ curl", with its continuation lines (docs/spec/api.md#openapi).
-examples, lines, i = [], open(doc).read().splitlines(), 0
-while i < len(lines):
-    line = lines[i]
-    if line.startswith("$ curl "):
-        cmd = line[2:]
-        while cmd.endswith("\\") and i + 1 < len(lines):
-            i += 1
-            cmd = cmd[:-1] + " " + lines[i].strip()
-        examples.append((i + 1, cmd))
-    i += 1
-
-def ptr(*parts):
-    return "/".join(p.replace("~", "~0").replace("/", "~1") for p in parts)
-
-def resolve(obj):
-    while isinstance(obj, dict) and "$ref" in obj:
-        node = spec
-        for p in obj["$ref"].lstrip("#/").split("/"):
-            node = node[p.replace("~1", "/").replace("~0", "~")]
-        obj = node
-    return obj
-
-def operation(path, method):
-    best = None
-    for tpl, item in spec.get("paths", {}).items():
-        for wild in ("[^/]+", ".+"):
-            rx = "^" + re.sub(r"\\\{[^}]+\\\}", wild, re.escape(tpl)) + "$"
-            if re.match(rx, path) and method in item:
-                score = (wild == "[^/]+", len(re.sub(r"\{[^}]+\}", "", tpl)))
-                if best is None or score > best[0]:
-                    best = (score, tpl)
-                break
-    return best and best[1]
-
-bad, ran, elided = 0, 0, []
-for lineno, cmd in examples:
-    if "…" in cmd:
-        print(f"FAIL api.md line {lineno}: the example is elided, so it does not run as written"); bad += 1; elided.append(lineno)
-        continue
-    toks = shlex.split(cmd)
-    if "|" in toks:
-        toks = toks[:toks.index("|")]
-    # The curl options this parser runs as curl would. Any other option, or a word that is not one URL, fails the
-    # example: it would run with another method, body or output than the one written.
-    url, headers, data, method, why = None, {"authorization": "Bearer " + ops}, [], "get", None
-    j = 1
-    while j < len(toks) and why is None:
-        t = toks[j]
-        if t in ("-H", "--header", "-d", "--data", "--data-raw") and j + 1 >= len(toks):
-            why = f"option {t} has no value"
-        elif t in ("-H", "--header"):
-            if ":" not in toks[j + 1] or toks[j + 1].startswith("@"):
-                why = f"header {toks[j + 1]!r} is not 'name: value'"
-            else:
-                k, v = toks[j + 1].split(":", 1)
-                headers[k.strip().lower()] = v.strip().replace("$OPS", ops)
-            j += 1
-        elif t in ("-d", "--data", "--data-raw"):
-            if t != "--data-raw" and toks[j + 1].startswith("@"):
-                why = f"{t} {toks[j + 1]} reads a file"
-            data.append(toks[j + 1])
-            method = "post"
-            j += 1
-        elif t in ("-I", "--head"):
-            method = "head"
-        elif t in ("--silent", "--show-error", "--include"):
-            pass
-        elif re.fullmatch(r"-[sSiI]+", t):
-            if "I" in t:
-                method = "head"
-        elif t.startswith("-"):
-            why = f"curl option {t} is not handled by this script"
-        elif url is None:
-            url = t
-        else:
-            why = f"a second URL or an unknown word {t!r}"
-        j += 1
-    if why is None and url is None:
-        why = "no URL"
-    if why is None and not re.match(r"^http://localhost:7070(/|$)", url):
-        why = f"the URL {url} is not on http://localhost:7070, the instance of api.md#openapi"
-    if why is None and method == "head" and data:
-        why = "both -I and a body"
-    if why:
-        print(f"FAIL api.md line {lineno}: {why}, so it does not run as written"); bad += 1
-        continue
-    data = "&".join(data).encode() if data else None
-    url = base + url[len("http://localhost:7070"):]
-    path = urllib.parse.urlsplit(url).path
-    tpl = operation(path, method if method != "head" else "get")
-    where = f"api.md line {lineno}: {method.upper()} {path}"
-    if not tpl:
-        print(f"FAIL {where}: no operation of /openapi.json matches"); bad += 1; continue
-    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
-    try:
-        with opener.open(req, timeout=60) as r:
-            code, body, ctype = r.status, r.read(), r.headers.get("content-type", "")
-    except urllib.error.HTTPError as e:
-        code, body, ctype = e.code, e.read(), e.headers.get("content-type", "")
-    ran += 1
-    if code >= 500 or code in (401, 403):
-        print(f"FAIL {where}: status {code}: the instance did not serve the example"); bad += 1; continue
-    op = spec["paths"][tpl][method if method != "head" else "get"]
-    responses = op.get("responses", {})
-    key = next((k for k in (str(code), str(code)[0] + "XX", "default") if k in responses), None)
-    if key is None:
-        print(f"FAIL {where}: status {code} is not documented"); bad += 1; continue
-    content = resolve(responses[key]).get("content", {})
-    if method == "head" or not content:
-        print(f"ok   {where}: {code}"); continue
-    if not body:
-        print(f"FAIL {where}: {code} has an empty body, the response documents one"); bad += 1; continue
-    mt = ctype.split(";")[0].strip()
-    if mt not in content:
-        print(f"FAIL {where}: content type {mt or 'none'} is not documented for {code}"); bad += 1; continue
-    resp_ref = "urn:openapi#/" + ptr("paths", tpl, method, "responses", key)
-    if "$ref" in responses[key]:
-        resp_ref = "urn:openapi#" + responses[key]["$ref"][1:]
-    schema = {"$ref": resp_ref + "/" + ptr("content", mt, "schema")}
-    try:
-        doc_body = json.loads(body)
-    except ValueError as e:
-        print(f"FAIL {where}: {code} body is not JSON: {str(e)[:200]}"); bad += 1; continue
-    errors = list(Draft202012Validator(schema, registry=registry).iter_errors(doc_body))
-    if errors:
-        print(f"FAIL {where}: {code} body does not validate: {errors[0].message[:200]}"); bad += 1
-    else:
-        print(f"ok   {where}: {code}, valid")
-print(f"examples: {len(examples)} in api.md, {ran} run, {bad} failed (elided: {elided or 'none'})")
-sys.exit(1 if bad or ran == 0 else 0)
+work, base = pathlib.Path(sys.argv[1]), sys.argv[2]
+document = json.loads((work / "openapi.json").read_text())
+page = re.sub(r"\\\n\s*", "", (work / "http.md").read_text())
+examples, bad = [line for line in page.splitlines() if answers.asked(line)], 0
+for line in examples:
+    # The token goes in a file, and the address is that of the stack. The rest runs as it stands.
+    ask = line.replace('"Authorization: Bearer $TOKEN"', "@%s/ops.header" % work).replace("http://127.0.0.1:7070", base)
+    ask = ask.replace("curl ", "curl --max-time 60 -o %s/body -w '%%{http_code}' " % work, 1)
+    (work / "body").write_bytes(b"")
+    status = subprocess.run(["sh", "-c", ask], stdout=subprocess.PIPE, text=True).stdout
+    want = answers.statuses(line)
+    wrong = [] if status in want or (want, status) == (["200"], "404") else ["the page says %s" % " or ".join(want)]
+    wrong += answers.errors(document, *answers.asked(line), status, (work / "body").read_text())
+    bad += bool(wrong)
+    print("FAIL" if wrong else "ok  ", status, line.partition("7070")[2], *wrong[:3])
+print("examples: %d in http.md, %d failed" % (len(examples), bad))
+sys.exit(bad > 0 or not examples)
 PY
 
 # 2. The pages, as a visitor with no login gets them.

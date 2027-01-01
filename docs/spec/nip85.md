@@ -181,7 +181,7 @@ The test `nip85::event_vector` builds the tags of this example, checks the id, a
 <a id="floor"></a>
 ## The floor
 
-The floor set of a run is every key whose score is above the uniform score 1/n, where n is the number of nodes of the run (start value). Measured on the test corpus with 10 seeds: 81,855 of 6,728,225 nodes (`rank_runs.floor`). Only these keys have an assertion; the kind 0 states the floor and its meaning: "absent means below this floor from these seeds, or not in the stored graph". A top-N set is not published: a client that treats absent keys as strangers would mark the rest of the network as unknown. The rank of any key of the graph, above the floor or not, is on the author document and page ([api.md#res-author](api.md#res-author)).
+The floor set of a run is every key whose score is above the uniform score 1/n, where n is the number of nodes of the run (start value). Measured on the test corpus with 10 seeds: 81,855 of 6,728,225 nodes (`rank_runs.floor`). Only these keys have an assertion; the kind 0 states the floor and its meaning: "absent means below this floor from these seeds, or not in the stored graph". A top-N set is not published: a client that treats absent keys as strangers would mark the rest of the network as unknown. The rank of any key of the graph, above the floor or not, is on the author document and page ([api.md#query-core](api.md#query-core)).
 
 <a id="kind-0"></a>
 ## The service key's kind 0

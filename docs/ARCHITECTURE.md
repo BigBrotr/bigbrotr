@@ -12,7 +12,7 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 | What freezes | What rests on it, at 10 G events |
 |---|---|
 | The set of engines: ClickHouse 26.8 holds the record and answers reads; PostgreSQL 18 coordinates | 4.8 to 14.4 TB in ClickHouse (estimate); megabytes in PostgreSQL |
-| `events`: columns, types, key `(kind, pubkey, created_at, id)`, the values and the version rule of `level`, and the rule of a lowered row ([spec/data.md#levels](spec/data.md#levels)) | 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
+| `events`: columns, types, key `(kind, pk4, pubkey, created_at, id)`, and which of two rows of one event stays | 2.8 to 11.5 TB; a rewrite takes about 8.5 h plus 14.3 h of merge (estimate from 328,600 rows/s measured) |
 | `copy_changes`: columns, types, key `(created_at, id, relay_url_id, change_number, method, with_auth, import_id)`; `relay_url_id` is the URL that was read; a row for each time that it changed whether the relay gives the event (0 found, 1 not found, 2 found again) | the largest table: one row for each copy that was found once and stays; a rewrite is the longest one |
 | `insert_day`: the first insert day (UTC) of a row, in `events` and `copy_changes`; time units: `created_at` UInt64 seconds, `noticed_at` DateTime64(3) | every statistic and rebuild selects by it |
 | The meaning of `readings`: what was looked at, how far down it was read, why it ended, and `listed` (NULL: the relay gave no list) | every answer that says that an event was not found: unknown is not zero |
@@ -52,7 +52,7 @@ flowchart LR
 
 | Table | One row is | Key | Rows per event |
 |---|---|---|---|
-| `events` | a signed event at the level of its kind | `(kind, pubkey, created_at, id)` | 1 |
+| `events` | a signed event, with its text or without | `(kind, pk4, pubkey, created_at, id)` | 1 |
 | `copy_changes` | one change of one copy: the event was found at a URL, was not found any more, or was found again | `(created_at, id, relay_url_id, change_number, method, with_auth, import_id)` | 9.69 per relay, 23.08 per URL (measured, test corpus) |
 | `readings` | one reading of a URL: live or a past time, how far it got, why it ended | `(relay_url_id, started_at, looks_at)` | ≪ 1 |
 | `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
@@ -75,13 +75,12 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 
 | Part | Bytes per event |
 |---|---|
-| `events`, every kind `full` | 447.1 (measured) |
-| `events`, the default levels (`encrypted = "lean"`) | about 282 (estimate from measured shares, [spec/data.md#kind-groups](spec/data.md#kind-groups)) |
-| `sightings`, one row per canonical relay | 52.1 (measured: 5.38 B per row × 9.69) |
-| `sightings`, one row per address, as an import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
+| `events`, all with their text | 447.1 (measured) |
+| `events`, without the text of the encrypted kinds | about 282 (estimate from measured shares, [spec/data.md#kind-groups](spec/data.md#kind-groups)) |
+| copies, one row for each relay | 52.1 (measured: 5.38 B per row × 9.69) |
+| copies, one row for each URL, as an import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
 | locators | 63.9 (measured: `ids` 16.3, `lists` 47.6) |
 | statistics | 40.8 (measured: 6.82 GB on the test corpus, with fewer tables than today) |
-| `samples` | about 4 (estimate: 40.3 B per row, measured on synthetic rows, [spec/data.md#samples](spec/data.md#samples)) |
 
 The test corpus has short bodies: on staging, with real relays of 2026-12, `events` alone takes about 510 B an event, so an installation lies between the base and the heavy case.
 
@@ -89,9 +88,9 @@ Planning size: 10 G events at about 10 M new events per day (estimate). The numb
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|
-| base: default levels on test corpus bodies, 9.69 relays per event, ms times (+1.53 B per sighting, measured) | 469 B | 4.69 TB | 3.64 TB |
-| all full: the same with every kind `full` | 634 B | 6.34 TB | 5.29 TB |
-| heavy: 1,150 B bodies at `full`, 23.08 rows per event | 1,429 B | 14.29 TB | 13.24 TB |
+| base: no text of the encrypted kinds, bodies of the test corpus, 9.69 relays per event, times in ms (+1.53 B a copy, measured) | 469 B | 4.69 TB | 3.64 TB |
+| all: the same, every kind with its text | 634 B | 6.34 TB | 5.29 TB |
+| heavy: 1,150 B bodies with their text, 23.08 rows per event | 1,429 B | 14.29 TB | 13.24 TB |
 
 Against the target machine:
 
@@ -99,7 +98,7 @@ Against the target machine:
 |---|---|---|
 | Disk growth | 4.7 GB per day in the base case | 469 B × 10 M (estimate) |
 | Free space for compaction and the disk guard | the largest month of the record: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
-| Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
+| Write rate | 300,000 copies/s peak while the past is read; the chain wrote 2 M copies/s with fsync | measured, engine probe |
 | Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 22 min for a day that touches every month at 10 G events | measured; estimate, linear |
 | Collector memory | 1.92 GB for the whole network: sockets 1.05 GB, the pools and lists in fixed parts of the rest | estimate ([spec/flow.md#permits](spec/flow.md#permits)) |
 | Read latency | event by id p95 20.5 ms cold; statistics reads 2 to 20 ms | measured |

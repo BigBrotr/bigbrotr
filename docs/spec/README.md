@@ -10,14 +10,14 @@ This folder says how the product was designed until 31 December 2026, and it goe
 |---|---|
 | [collect.md](collect.md) | acquisition: actors, live, history (paged REQ, NIP-77), verification, dedupe map, scheduler, limits per relay, AUTH, Tor |
 | [flow.md](flow.md) | queues, byte permits, governor, epochs and the write chain, disk thresholds, reader limits, metrics and alerts |
-| [data.md](data.md) | every table and view: DDL, keys, codecs, partitions, compaction, exact counts, sizes (measured), queries |
+| [data.md](data.md) | why the tables are as they are, how a row comes in, what a stop can cost, and what was measured |
 | [statistics.md](statistics.md) | what each number means, by which rule it is counted and when; the day job, rebuilds and the ranking |
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
 | [nip66.md](nip66.md) | what the installation says of the relays to others: who has an event and when, its tags, what never goes out, how the signed events are sent; and the facts that are asked once a day |
 | [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: the derived service key, the tags and their counts, the floor set, signing on change, served and pushed as own events |
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
-| [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
+| [api.md](api.md) | why the answers are as they are: how a list is read, what a question may cost, who may read, SQL, the relay, the search |
 | [web.md](web.md) | the web interface: pages, states, technology, operator view |
 | [deploy.md](deploy.md) | Compose install, the static binary as the CLI, sizing, disk thresholds, backup, verify and restore, upgrade, hardening, monitoring, staging |
 | [security.md](security.md) | the threat model and its rules with their tests |
@@ -84,7 +84,7 @@ A failure names the file, the line and the rule.
 
 One term per concept, the same in SQL columns, API fields, CLI output, web labels and documentation. A word that is not in this section is not a product term: it is plain English, and it must not stand for one of these concepts. `design/study/names.html` shows the same words to a person who names a field, a flag or a column.
 
-A name of this section is the name that a surface takes. Where a built document, view or text still prints an earlier name, [api.md#names](api.md#names) lists it with the issue that changes it, with the code and its tests.
+A name of this section is the name that a surface takes.
 
 <a id="name-rules"></a>**The rules of a name.**
 
@@ -204,7 +204,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | NIP-11 document | one version of what a relay declares about itself | `bigbrotr.nip11/1`; `latest.nip11`; the export folder `nip11/` | "NIP-11 document" | `relay --versions` | A C X W | `docs` (the documentation has the word) |
 | declared NIPs · tested NIPs | what NIP-11 states · what this installation saw work | `declared_nips`, `tested_nips` | "declares", "tested here" | `--nip` | A C W | "supported" (it claims that they work) |
 | software | the `software` and `version` of the NIP-11 document, as written | `software`, `version` | "strfry 1.0.4, as declared" | `--software` | A C W S | "implementation" |
-| declared name | the `name` of the current profile of a key, as its holder wrote it; nobody checked it, so it stands beside the key ([api.md#declared-name](api.md#declared-name)) | `name`, `seed_names` | the name beside the key | head `NAME` | A C W | "username", "verified name" |
+| declared name | the `name` of the current profile of a key, as its holder wrote it; nobody checked it, so it stands beside the key | `name`, `seed_names` | the name beside the key | head `NAME` | A C W | "username", "verified name" |
 | seed list | `config/seeds.txt`, shipped with each release: relays of the project's staging instance that are alive, answer, serve verified events, need no AUTH or payment, one URL per host, in coverage order. Its header carries the network rate, the bytes per kind, and per line the cumulative event share and the mean relays per event, which `init` reads for its estimates (census.md#seeds). | — | — | `init --relays seeds:N` | C D F | "bootstrap list" |
 | write probe | the optional test that writes an event to a relay and reads it back | `latest.write`, `[census] write_probe` | "write probe" | `relay check` | A C F | "write test" |
 
@@ -231,7 +231,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | known read | The read of the record that decides whether a copy whose id the dedupe map lacks is new ([collect.md#known-read](collect.md#known-read)). | `dedupe.waiting` | "waiting 1,204" | `status collect -v` | C D | "fallback" (the read by the key of `events`) |
 | guard | a threshold of free disk space at which work stops: history first, then live | `disk.history_guard_bytes`, `disk.collection_guard_bytes` | "the history guard", "the collection guard" | `status disk` | A C L | `*_stop_bytes`; "watermark" |
 | audit | A NIP-77 history pass over windows already covered, on a schedule, to find events added to a relay or gone from it ([collect.md#audit](collect.md#audit)). | `removals.audited` | "audited", "not asked again yet" | — | A C W | "rescan", "verify" (a backup has the word) |
-| spot check | A request by id that tests a claim of a session: an id the relay served before (`known`), announced (`announced`), or that another relay holds (`elsewhere`) ([collect.md#spot-checks](collect.md#spot-checks)); also the target of a deletion request that the relay received (`deleted_target`), which tests no claim of the session. Each id asked is one row with its claim and its outcome: `served`, `not_served` or `not_checkable` ([data.md#samples](data.md#samples)), from v0.3. The raw table and its section keep the name `samples` until the schema issue renames them. | `bb.spot_check`, `/v1/stats/spot-checks`, `bigbrotr.stats.spot_checks/1` | "asked again by id" | `stats spot-checks` | A C S X | `sample` (a statistical sample has the word), `id-checks` |
+| spot check | A request by id that tests a claim of a session: an id the relay served before (`known`), announced (`announced`), or that another relay holds (`elsewhere`) ([collect.md#spot-checks](collect.md#spot-checks)); also the target of a deletion request that the relay received (`deleted_target`), which tests no claim of the session. Each id asked is one row with its claim and its outcome: `served`, `not_served` or `not_checkable`, from v0.3. The raw table and its section keep the name `samples` until the schema issue renames them. | `bb.spot_check`, `/v1/stats/spot-checks`, `bigbrotr.stats.spot_checks/1` | "asked again by id" | `stats spot-checks` | A C S X | `sample` (a statistical sample has the word), `id-checks` |
 | gone · back | after a sighting, an audit asked the relay again over the time of the event and the event was not in the answer, or it is below a retention horizon · it was there again | `presence.gone`, `gone_by_cause`; `transitions[].change` | "Not returned when asked again"; "back" | "gone 1: unexplained 1" | A C W S X | `stopped` (what the relay does for every reader; final); "deleted", "lost", "removed" (they state a cause) |
 | retention horizon | the `created_at` below which an audited relay holds nothing, of the kinds that the audit asked for: one for the whole relay, and one for each kind that it drops sooner | `proof.retention {t_from, t_min, kind}`; `bb.retention` | "below the horizon 2026-11-29 00:00:00", "below the kind 1 horizon 2026-11-29 00:00:00" | the same | A C S X | "cutoff", "TTL" |
 | removal cause | The class of a sighting that is gone: `retention`, `superseded`, `deleted`, `expired` or `unexplained`, computed by the statistics job from the record. `unexplained` is the rest: none of the other causes applies ([statistics.md#removal-causes](statistics.md#removal-causes)). | `cause`; `removals {…}` | the word; `unexplained` reads "Gone with no cause in the record" | the words after "gone N:" | A C W S | "loss", "lost" (a word of value); "reason" (an `unknown` has one) |

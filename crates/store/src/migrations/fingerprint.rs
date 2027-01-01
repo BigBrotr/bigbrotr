@@ -1,5 +1,6 @@
 //! The fingerprint of a file of tables (docs/spec/data.md#fingerprint): the SHA-256 of its tokens, so white space,
-//! a comment or the `COMMENT` of a column makes no other one.
+//! a comment or the `COMMENT` of a column makes no other one. A text in quotes is read as ClickHouse reads it. PostgreSQL
+//! ends one at a quote behind a backslash and lets a comment hold another, so its file has neither.
 
 use sha2::{Digest, Sha256};
 
@@ -82,21 +83,23 @@ mod tests {
         String::from_utf8(tokens(sql.as_bytes()).join(&b' ')).unwrap()
     }
 
-    // Property: the example that the specification gives has the tokens and the fingerprint that stand beside it. Source of
-    // truth: docs/spec/data.md#fingerprint, from which a check of the exit is written with no look at this code.
+    // Property: a file with each form that the rule knows has these tokens and this fingerprint. Source of truth: the same
+    // rule in Python, `tests/acceptance/oracle/fingerprint.py`, which was written with no look at this code.
     #[test]
-    fn the_example_of_the_specification() {
-        let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/data.md");
-        let spec = std::fs::read_to_string(spec).unwrap();
-        let after = |text: &str, what: &str| text.split_once(what).unwrap().1.to_owned();
-        let spec = after(&spec, "<a id=\"fingerprint\"></a>");
-        let spec = after(&spec, "```sql\n");
-        let (example, spec) = spec.split_once("```\n").unwrap();
-        let spec = after(spec, "Its tokens in one line are ``");
-        let (tokens, spec) = spec.split_once("``").unwrap();
-        assert_eq!(line(example), tokens);
-        let hash = after(spec, "its fingerprint is `");
-        assert_eq!(of(example), hash.split_once('`').unwrap().0);
+    fn each_form_in_one_file() {
+        let file = r"-- online: it's a comment; no text begins here
+CREATE TABLE a (          -- the first one
+  b String DEFAULT '-- it''s \' kept',
+  `c  d` UInt8 COMMENT 'This is not; ''neither'' this.',  /* nor
+                                                             this */
+  e UInt8
+);
+";
+        let tokens =
+            r"CREATE TABLE a ( b String DEFAULT '-- it''s \' kept' , `c  d` UInt8 , e UInt8 ) ;";
+        assert_eq!(line(file), tokens);
+        let hash = "203a867c9841f2c3bbd423c262e4bae5c75df35beecf5fc812e618aaf7f43072";
+        assert_eq!(of(file), hash);
     }
 
     // Property: what makes no other table changes no fingerprint, and what makes one does. Source of truth: the texts

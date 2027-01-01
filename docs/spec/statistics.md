@@ -125,7 +125,7 @@ A removal while a count reads stops it, and the next one begins again. A removal
 <a id="not-known"></a>
 ## What is not known
 
-A number that cannot be made is not given, and the reason is: `null` and a word in `missing` ([api.md#conventions](api.md#conventions)), "No data" on a page, no tag in a signed event ([nip85.md#events](nip85.md#events)). `Periods` (`crates/store/src/periods.rs`) decides it for numbers over tags: an event stored without its tags ([data.md#levels](data.md#levels)) says nothing of them.
+A number that cannot be made is not given: `null` ([api.md#conventions](api.md#conventions)), "No data" on a page, no tag in a signed event ([nip85.md#events](nip85.md#events)). `Periods` (`crates/store/src/periods.rs`) decides it for numbers over tags: an event stored without its tags says nothing of them.
 
 <a id="untagged"></a>**A filter by a tag** can miss such events. What it finds stands, and the answer says "at least" and names the kinds. When it finds nothing, the number is not known, and never 0.
 

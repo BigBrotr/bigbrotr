@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""The fingerprint of a file of tables, by the rule of docs/spec/data.md#fingerprint alone.
+"""The fingerprint of a file of tables, with no BigBrotr code: the SHA-256 of its tokens with one blank between two of them.
 
-No BigBrotr code: written from the table of the specification, one alternative for each of its rows, in their order.
+A token is a word (A-Z, a-z, 0-9, _), a text in quotes of one of the three kinds with its quotes, or any other byte. No
+token: white space, a comment in both forms, and the word COMMENT with the text in ' behind it. In a text a backslash takes the
+next byte with it, and two quotes side by side do not end it. ROW has one alternative for each.
 
   fingerprint.py < FILE     the fingerprint, lower-case hex
-  fingerprint.py self-test  the example of the specification, read from docs/spec/data.md
+  fingerprint.py self-test  an example with each form
 """
 import hashlib, os, re, sys
 
@@ -21,15 +23,19 @@ def line(sql):
 def of(sql):
     return hashlib.sha256(line(sql)).hexdigest()
 
+EXAMPLE = rb"""-- online: it's a comment; no text begins here
+CREATE TABLE a (          -- the first one
+  b String DEFAULT '-- it''s \' kept',
+  `c  d` UInt8 COMMENT 'This is not; ''neither'' this.',  /* nor
+                                                             this */
+  e UInt8
+);
+"""
+
 def self_test():
-    spec = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../docs/spec/data.md")
-    with open(spec, "rb") as f:
-        text = f.read().split(b'<a id="fingerprint"></a>', 1)[1]
-    example, text = text.split(b"```sql\n", 1)[1].split(b"```\n", 1)
-    tokens, text = text.split(b"Its tokens in one line are ``", 1)[1].split(b"``", 1)
-    want = text.split(b"its fingerprint is `", 1)[1].split(b"`", 1)[0].decode()
-    assert line(example) == tokens, line(example)
-    assert of(example) == want, of(example)
+    want = rb"CREATE TABLE a ( b String DEFAULT '-- it''s \' kept' , `c  d` UInt8 , e UInt8 ) ;"
+    assert line(EXAMPLE) == want, line(EXAMPLE)
+    assert of(EXAMPLE) == hashlib.sha256(want).hexdigest(), of(EXAMPLE)
     print("fingerprint self-test ok")
 
 if __name__ == "__main__":

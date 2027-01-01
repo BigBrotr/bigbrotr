@@ -661,8 +661,7 @@ mod tests {
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of
-    // docs/spec/cli.md#exit-codes and its line "with an incomplete id index a command never says not found";
-    // docs/spec/api.md#errors for the types and statuses.
+    // docs/spec/cli.md#exit-codes and its line "with an incomplete id index a command never says not found".
     #[test]
     fn failure_classes() {
         let incomplete = Failure::read(&ReadError::IndexIncomplete(Incomplete {
@@ -712,134 +711,58 @@ mod tests {
         }
     }
 
-    // Property: each failure that a crate or this binary builds exits with the code that the table of the problem types
-    // gives its type. Source of truth: the columns `type`, `status` and `exit` of the CLI table of
-    // docs/spec/api.md#errors, read from the file.
+    // Property: each failure that a crate or this binary builds has the type, the status and the exit that stand beside it.
+    // Source of truth: the lines written here. 2 is for what fails again without a change, 3 for a schema that `migrate`
+    // brings forward, 1 for what a later try can do.
     #[test]
-    fn exit_of_each_type_is_the_table() {
-        let api = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md"),
-        )
-        .unwrap();
-        let rows: Vec<Vec<&str>> = api
-            .split_once("| type | status | exit | When |")
-            .unwrap()
-            .1
-            .lines()
-            .skip(2)
-            .take_while(|l| l.starts_with('|'))
-            .map(|l| l.split('|').map(str::trim).collect())
-            .collect();
-        // The exits of a cell: `1; 2 for a refused login`.
-        let exits = |cell: &str| -> Vec<u8> {
-            cell.split(|c: char| !c.is_ascii_digit())
-                .filter_map(|n| n.parse().ok())
-                .collect()
-        };
-        let text = || "x".to_owned();
-        let store = [
-            Error::Url {
-                engine: bigbrotr_store::Engine::ClickHouse,
-                reason: "x",
-            },
-            Error::CollectLocked,
-            Error::CollectFenced,
-            Error::CensusLocked,
-            Error::Import {
-                run: std::num::NonZeroU16::MIN,
-                reason: "x",
-            },
-            Error::NoRelay { relay: 1 },
-            Error::Timeout {
-                at: text(),
-                after_s: 5,
-            },
-            Error::EpochInFlight {
-                epoch: Some(1),
-                waited_s: 300,
-            },
-            Error::Behind { details: vec![] },
-            Error::Newer {
-                engine: bigbrotr_store::Engine::ClickHouse,
-                ledger: 2,
-                known: 1,
-            },
-            Error::NoBackupTarget,
-            Error::BackupRefused {
-                reason: text(),
-                fix: text(),
-            },
-            Error::RestoreRefused {
-                reason: text(),
-                fix: text(),
-            },
-            Error::BackupFailed {
-                detail: text(),
-                fix: text(),
-            },
-            Error::RestoreFailed {
-                detail: text(),
-                fix: text(),
-            },
-            Error::ChainHeld {
-                table: "events",
-                form: "chain",
-            },
-            Error::SchemaHeld {
-                waited_s: 300,
-                holders: vec![],
-            },
-            Error::MigrateRefused {
-                reason: text(),
-                fix: text(),
-            },
-            Error::LocatorRows {
-                table: "ids",
-                lacks: 1,
-            },
-            Error::SecretNamed { kind: 62 },
-            Error::SqlFailed {
-                detail: text(),
-                fix: text(),
-            },
-            Error::SqlOutFailed {
-                reason: text(),
-                fix: text(),
-            },
-            Error::Interrupted {
-                done: text(),
-                fix: text(),
-            },
-            Error::SqlRefused {
-                reason: text(),
-                fix: text(),
-            },
+    fn each_failure_has_its_type_status_and_exit() {
+        let x = || "x".to_owned();
+        let store = |e: Error| Failure::store(&e);
+        let own = |class, kind| Failure::new(class, kind, x(), x(), Vec::new());
+        let engine = bigbrotr_store::Engine::ClickHouse;
+        let run = std::num::NonZeroU16::MIN;
+        #[rustfmt::skip]
+        let cases = [
+            (store(Error::Url { engine, reason: "x" }), "engine-url", 400, 2),
+            (store(Error::CollectLocked), "collect-locked", 503, 1),
+            (store(Error::CollectFenced), "collect-fenced", 503, 1),
+            (store(Error::CensusLocked), "census-locked", 503, 1),
+            (store(Error::Import { run, reason: "x" }), "import-stopped", 503, 1),
+            (store(Error::NoRelay { relay: 1 }), "internal", 500, 1),
+            (store(Error::Timeout { at: x(), after_s: 5 }), "store-unavailable", 503, 1),
+            (store(Error::EpochInFlight { epoch: Some(1), waited_s: 300 }), "epoch-in-flight", 503, 1),
+            (store(Error::Behind { details: vec![] }), "schema-mismatch", 409, 3),
+            (store(Error::Newer { engine, ledger: 2, known: 1 }), "schema-mismatch", 409, 2),
+            (store(Error::NoBackupTarget), "no-backup-target", 400, 2),
+            (store(Error::BackupRefused { reason: x(), fix: x() }), "backup-refused", 400, 2),
+            (store(Error::RestoreRefused { reason: x(), fix: x() }), "restore-refused", 400, 2),
+            (store(Error::BackupFailed { detail: x(), fix: x() }), "backup-failed", 503, 1),
+            (store(Error::RestoreFailed { detail: x(), fix: x() }), "restore-failed", 503, 1),
+            (store(Error::ChainHeld { table: "events", form: "chain" }), "store-unavailable", 503, 1),
+            (store(Error::SchemaHeld { waited_s: 300, holders: vec![] }), "schema-locked", 503, 1),
+            (store(Error::MigrateRefused { reason: x(), fix: x() }), "migrate-refused", 400, 2),
+            (store(Error::LocatorRows { table: "ids", lacks: 1 }), "internal", 500, 1),
+            (store(Error::SecretNamed { kind: 62 }), "internal", 500, 1),
+            (store(Error::SqlFailed { detail: x(), fix: x() }), "sql-failed", 422, 1),
+            (store(Error::SqlOutFailed { reason: x(), fix: x() }), "sql-out-failed", 507, 1),
+            (store(Error::Interrupted { done: x(), fix: x() }), "interrupted", 499, 130),
+            (store(Error::SqlRefused { reason: x(), fix: x() }), "sql-refused", 400, 2),
+            (own(Class::Usage, ProblemType::ExportRefused), "export-refused", 400, 2),
+            (own(Class::Runtime, ProblemType::ExportFailed), "export-failed", 503, 1),
+            (own(Class::Usage, ProblemType::ImportRefused), "import-refused", 400, 2),
+            (own(Class::Runtime, ProblemType::ImportStopped), "import-stopped", 503, 1),
+            (Failure::usage(x(), x(), Vec::new()), "usage", 400, 2),
+            (Failure::config(x(), x(), Vec::new()), "config", 400, 2),
+            (Failure::internal(x(), x()), "internal", 500, 1),
         ];
-        let mut failures: Vec<Failure> = store.iter().map(Failure::store).collect();
-        for (class, kind) in [
-            (Class::Usage, ProblemType::ExportRefused),
-            (Class::Runtime, ProblemType::ExportFailed),
-            (Class::Usage, ProblemType::ImportRefused),
-            (Class::Runtime, ProblemType::ImportStopped),
-        ] {
-            failures.push(Failure::new(class, kind, text(), text(), Vec::new()));
+        for (f, kind, status, exit) in cases {
+            assert_eq!(f.problem.kind, format!("/guide#{kind}"));
+            assert_eq!(
+                (f.problem.status, exit_code(f.class)),
+                (status, exit),
+                "{kind}"
+            );
         }
-        failures.push(Failure::usage(text(), text(), Vec::new()));
-        failures.push(Failure::config(text(), text(), Vec::new()));
-        failures.push(Failure::internal(text(), text()));
-        let mut seen = 0;
-        for f in &failures {
-            let kind = f.problem.kind.trim_start_matches("/guide#");
-            let row = rows
-                .iter()
-                .find(|r| r[1].split(", ").any(|t| t == format!("`{kind}`")))
-                .unwrap_or_else(|| panic!("{kind} has no row"));
-            assert_eq!(row[2], f.problem.status.to_string(), "{kind}");
-            let exit = exit_code(f.class);
-            assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
-            seen += 1;
-        }
-        assert_eq!(seen, 31);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

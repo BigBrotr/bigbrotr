@@ -1,6 +1,6 @@
 """What an installation answers to the HTTP examples of the guide, against the OpenAPI document of its version
 (docs/spec/api.md#openapi). An example is a `curl` line of a block <!-- test: run:<name> -->; docs/guide/session.py runs it
-and keeps the answer. Standard library only.
+and keeps the answer, and tests/acceptance/pages.sh asks an installation that has data. Standard library only.
 """
 
 import json
@@ -98,6 +98,9 @@ def unfit(document, schema, value, at):
                         yield "%s: the key %s is not in the schema" % (here, key)
                     elif says is not True:
                         yield from unfit(document, says, value[key], "%s.%s" % (at, key) if at else key)
+        elif word == "prefixItems":
+            for n, (of, item) in enumerate(zip(says, value if isinstance(value, list) else ())):
+                yield from unfit(document, of, item, "%s[%d]" % (at, n))
         elif word == "items":
             for n, item in enumerate(value if isinstance(value, list) else ()):
                 yield from unfit(document, says, item, "%s[%d]" % (at, n))
