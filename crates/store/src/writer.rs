@@ -181,7 +181,7 @@ impl Epoch {
     }
 
     /// A body of an id that the body store already holds, at the level of its kind, and that it is on its relay: a richer row
-    /// (`refetch`, an import of full events). `insert_day` is the insert day of the stored id, as the fallback read on the
+    /// (an import of full events). `insert_day` is the insert day of the stored id, as the fallback read on the
     /// `events` key gives it (`dedupe::fallback::Found`), so the row keeps the first insert day of the id: the version
     /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`insert_day` of a stored id").
     pub fn push_stored(&mut self, a: Admitted, insert_day: u16) {

@@ -15,6 +15,7 @@ mod host;
 mod https;
 mod import;
 mod init;
+mod keep;
 mod key;
 mod login;
 mod logs;
@@ -920,7 +921,7 @@ mod tests {
     // docs/spec/api.md#errors, read from the file.
     #[test]
     fn exit_of_each_type_is_the_table() {
-        use bigbrotr_jobs::io::{Error as Io, Name};
+        use bigbrotr_jobs::io::Error as Io;
 
         let api = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/api.md"),
@@ -1039,7 +1040,7 @@ mod tests {
             reason: text(),
             fix: text(),
         };
-        failures.push(Failure::exit(e.problem(Name::Export), e.exit_code()));
+        failures.push(Failure::exit(e.problem(), e.exit_code()));
         for (class, kind) in [
             (Class::Usage, ProblemType::ImportRefused),
             (Class::Runtime, ProblemType::ImportStopped),

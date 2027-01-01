@@ -263,12 +263,12 @@ mod tests {
 
         let (busy, ended) = postgres_client(&db.store().pg_config).await.unwrap();
         let pid = backend(&busy).await;
-        pg.batch_execute("BEGIN; LOCK TABLE refetch IN ACCESS EXCLUSIVE MODE")
+        pg.batch_execute("BEGIN; LOCK TABLE job IN ACCESS EXCLUSIVE MODE")
             .await
             .unwrap();
         let waits = format!("SELECT count(*) FROM pg_locks WHERE pid = {pid} AND NOT granted");
         let answer = {
-            let mut read = std::pin::pin!(busy.query_one("SELECT count(*) FROM refetch", &[]));
+            let mut read = std::pin::pin!(busy.query_one("SELECT count(*) FROM job", &[]));
             loop {
                 tokio::select! {
                     r = read.as_mut() => panic!("the read ended before it waited: {r:?}"),

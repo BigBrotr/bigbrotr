@@ -14,8 +14,7 @@ use super::LOCK;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, Cell, Counted, FROM_EVENTS, Job, Session, Sliced, copied, count, each_sliced, pieces,
-    removed, slices,
+    self, Cell, Counted, Job, Session, Sliced, copied, count, each_sliced, pieces, removed, slices,
 };
 use crate::stats::sql;
 
@@ -180,16 +179,15 @@ pub(in crate::stats) async fn fill(
         session.prove().await?;
         place::renew(job.store, table).await?;
     }
-    let months = async |what| -> Result<Vec<u32>, Error> {
-        Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
-    };
+    let gone = removed(job).await?.into_iter().filter(|(_, whole)| *whole);
+    let gone: Vec<u32> = gone.map(|(month, _)| month).collect();
     let wants = |table| wanted.tables.contains(&table);
     let tables = of_pass(wanted.tables);
     let params = [
         ("d1", days.0.into()),
         ("d2", days.1.into()),
         ("every", (days.0 == 0).into()),
-        ("removed_ev", months(FROM_EVENTS).await?.into()),
+        ("removed_ev", gone.into()),
         ("bodies", wants(NEW).into()),
         ("facets", wants(FACETS).into()),
         ("kinds", wanted.kinds.into()),

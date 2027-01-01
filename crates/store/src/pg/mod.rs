@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{EventId, RelayId, clock};
+use bigbrotr_core::{RelayId, clock};
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, GenericClient, Row};
 
@@ -25,8 +25,8 @@ use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, refetch,
-    relay_status, repeats, richer, seen, text_enum,
+    batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, relay_status,
+    repeats, richer, seen, text_enum,
 };
 
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
@@ -272,24 +272,6 @@ impl Store {
         })
         .await?;
         Ok(())
-    }
-
-    /// Every id that a refetch asks, the oldest job first: the jobs hold their number low
-    /// (docs/spec/collect.md#refetch).
-    pub async fn refetch_rows(&self) -> Result<Vec<refetch::Row>, Error> {
-        self.postgres_run(Again::Always, |pg| async move { refetch::read(pg).await })
-            .await
-    }
-
-    /// Deletes the rows of a refetch of `ids`: an acknowledged epoch holds their bodies, or no relay serves them.
-    /// Returns the rows deleted.
-    pub async fn end_refetch(&self, ids: &[EventId]) -> Result<u64, Error> {
-        let ids: &[&[u8]] = &ids.iter().map(|id| &id.0[..]).collect::<Vec<_>>();
-        self.postgres_run(
-            Again::Always,
-            |pg| async move { refetch::delete(pg, ids).await },
-        )
-        .await
     }
 
     /// Whether a process holds the collect lock of this database: `relay check` writes the class of a relay only

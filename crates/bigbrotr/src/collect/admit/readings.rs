@@ -111,7 +111,7 @@ impl Readings {
         self.open.is_empty()
     }
 
-    /// The reading of the past that a copy of `relay` is of now; `None`: the runner asked for the event.
+    /// The reading of the past that a copy of `relay` is of now; `None`: none runs.
     pub(super) fn of(&self, relay: RelayId) -> Option<u64> {
         self.now.get(&relay).copied()
     }

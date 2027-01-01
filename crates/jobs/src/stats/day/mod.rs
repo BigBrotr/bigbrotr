@@ -11,17 +11,16 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
-use bigbrotr_store::disk;
 use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::batch;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
+use crate::Error;
 use crate::stats::failed::{self, Piece};
 use crate::stats::rebuild::is_pruned;
 use crate::stats::run::{self, Cell, Job, Limits, Session, pg_failed};
-use crate::{Error, NoRoom};
 use step::{Place, STEPS, Step};
 
 /// The job lock of the working tables, which a rebuild takes too.
@@ -91,11 +90,10 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// The space that the next run misses above the collection guard (`disk::missing_for_days`); `None`: there is room. The
-/// last run is the measure: its working tables and the `<table>_next` of its steps stay until the next one, which
-/// writes as much beside them, and once more in its merges. A run that takes more than that ends its block at the
-/// collection guard, as all bulk work does.
-pub async fn no_room(job: Job<'_>) -> Result<Option<NoRoom>, Error> {
+/// The most space that the next run takes on the disk. The last run is the measure: its working tables and the
+/// `<table>_next` of its steps stay until the next one, which writes as much beside them, and once more in its merges. A run
+/// that takes more than that ends its block at the collection guard, as all bulk work does.
+pub async fn need(job: Job<'_>) -> Result<u64, Error> {
     let tables: Vec<String> = (STEPS.iter().map(|step| format!("{}_next", step.table)))
         .chain(pass::TABLES.map(str::to_owned))
         .collect();
@@ -103,13 +101,7 @@ pub async fn no_room(job: Job<'_>) -> Result<Option<NoRoom>, Error> {
                WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)}";
     let params = [("tables", tables.into())];
     let need: Vec<u64> = run::read(job, sql, &params, "day_room").await?;
-    let need = need.into_iter().sum();
-    let missing = disk::missing_for_days(job.store, job.disk_free_min, need).await?;
-    Ok(missing.map(|missing| NoRoom {
-        table: "statistics",
-        need,
-        missing,
-    }))
+    Ok(need.into_iter().sum())
 }
 
 /// Whether a table or the checks lack a closed insert day at `now` that `run` can bring. As a run does, it queues the

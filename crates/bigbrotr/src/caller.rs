@@ -36,7 +36,6 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
             "prune",
             "rebuild",
             "reconcile",
-            "refetch",
             "relay add",
             "relay alias",
             "relay block",

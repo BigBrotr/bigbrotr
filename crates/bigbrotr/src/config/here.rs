@@ -142,7 +142,6 @@ fn needs(command: &Command) -> &'static [&'static str] {
             &["identity.licence", "rank.seeds", "resources.disk_free_min"]
         }
         Command::Import(_) => &["collect.max_event_size", "resources.disk_free_min"],
-        Command::Jobs(JobsCmd::Io(IoCmd::Refetch(_))) => &["resources.disk_free_min"],
         // The probe judges the processor by the events that history brings at `bandwidth`, and the memory by the text index.
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor { probe: true, .. })) => &[
             "resources.memory",
@@ -388,7 +387,6 @@ mod tests {
         "rebuild ids",
         "export --out folder",
         "import folder",
-        "refetch --kinds 30023",
         "doctor",
         "backup run",
         "backup verify",

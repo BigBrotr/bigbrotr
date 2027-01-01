@@ -32,6 +32,7 @@ impl Error {
             | Error::NoBackupTarget
             | Error::BackupRefused { .. }
             | Error::RestoreRefused { .. }
+            | Error::KeepRule { .. }
             | Error::PruneRefused { .. }
             | Error::MigrateRefused { .. }
             | Error::SqlRefused { .. } => 2,
@@ -215,7 +216,7 @@ impl Error {
                 "bigbrotr migrate",
             ),
             Error::OtherRights => (ProblemType::SchemaMismatch, OTHER_SCHEMA, APPLY),
-            Error::Changed { .. } | Error::Newer { .. } => (
+            Error::Changed { .. } | Error::Newer { .. } | Error::KeepRule { .. } => (
                 ProblemType::SchemaMismatch,
                 "this release cannot use the record of this installation",
                 OLD_RELEASE,

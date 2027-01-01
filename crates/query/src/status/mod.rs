@@ -165,8 +165,6 @@ pub const WAITING: &str = "waiting";
 pub const WAITS_FOR_SPACE: &str = "waits_for_space";
 /// The key of `roles.maintain.failed` in the fields of the status row of maintain.
 pub const FAILED: &str = "failed";
-/// The field with the refetches.
-pub const REFETCH: &str = "refetch";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
@@ -306,7 +304,6 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         waiting: field(row, WAITING).unwrap_or_default(),
         waits_for_space: field(row, WAITS_FOR_SPACE),
         failed: field(row, FAILED),
-        refetch: field(row, REFETCH),
     }
 }
 

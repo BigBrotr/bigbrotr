@@ -965,7 +965,7 @@ mod chain {
     }
 
     // Property: `seen` holds each acknowledged epoch once: the bodies whose id no epoch before stored,
-    // and each relay with a copy. A richer body of a stored id, of a refetch (`push_stored`) or of an `Unsure`
+    // and each relay with a copy. A richer body of a stored id, of an import (`push_stored`) or of an `Unsure`
     // copy, is written and is no new event. An epoch whose transaction failed after its rows were on disk, and one sent
     // again after its acknowledgement, count once; a writer that opens later goes on from the stored values. The next
     // day moves the count of the day, and a day before it (the clock was set back) starts both again. Source of truth:

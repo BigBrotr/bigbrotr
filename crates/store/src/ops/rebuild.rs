@@ -13,7 +13,7 @@ use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::client::{self, Query};
 use crate::dedupe::fallback::{self, Key};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Bulk, Turns};
+use crate::governor::{self, Full};
 use crate::locator::Locator;
 use crate::partition;
 use crate::pg::Again;
@@ -306,7 +306,7 @@ pub enum Rebuild {
     Done(RebuildDoc),
     /// Another process holds the job lock `rebuild:<table>`; this run changed nothing.
     Busy,
-    /// A run in turns met the history guard; `state` stays `rebuilding`, and the next run starts again from step 1.
+    /// A run of the worker met the history guard; `state` stays `rebuilding`, and the next run starts again from step 1.
     HistoryGuard,
 }
 
@@ -339,17 +339,15 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
-/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two. It
-/// ends at the history guard: the daily statistics go on there, and get its place.
-pub async fn run_in_turns(
+/// `run` of the worker, which ends at the history guard: what frees the disk is work of the same worker.
+pub async fn run_by_worker(
     store: &Store,
     tbl: Locator,
     disk_free_min: DiskFreeMin,
-    turns: &Turns,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
 ) -> Result<Rebuild, Error> {
     let hooks = Hooks::default();
-    steps(store, tbl, disk_free_min, Some(turns), progress, hooks).await
+    steps(store, tbl, (disk_free_min, Full::Ends), progress, hooks).await
 }
 
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
@@ -361,14 +359,13 @@ pub async fn run_with(
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
-    steps(store, tbl, disk_free_min, None, progress, hooks).await
+    steps(store, tbl, (disk_free_min, Full::Waits), progress, hooks).await
 }
 
 async fn steps(
     store: &Store,
     tbl: Locator,
-    disk_free_min: DiskFreeMin,
-    turns: Option<&Turns>,
+    (disk_free_min, full): (DiskFreeMin, Full),
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -420,19 +417,19 @@ async fn steps(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `insert_day` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        let _turn = loop {
-            match governor::may_start(store, disk_free_min, turns, false).await {
-                Ok(turn) => break turn,
-                Err(Bulk::Days) if turns.is_some() => {
+        loop {
+            match full.starts(governor::go_ahead(store, disk_free_min).await) {
+                Some(true) => break,
+                Some(false) => {
                     lock.release(&name).await?;
                     return Ok(Rebuild::HistoryGuard);
                 }
-                Err(_) => {
+                None => {
                     hooks.reached(|s| *s == Step::Waiting).await;
                     tokio::time::sleep(GO_AHEAD_POLL).await;
                 }
             }
-        };
+        }
         if hooks.halted(|s| *s == Step::Month(i)).await {
             return Ok(Rebuild::Done(doc));
         }

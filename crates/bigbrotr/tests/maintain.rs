@@ -4,12 +4,15 @@
 
 use std::num::NonZeroU16;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::{KindPolicy, Level, verify};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Access, KindPolicy, Level, Method, verify};
 use bigbrotr_replay::fixtures::{received, synthetic_at};
-use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::{Block, Checkpoint};
+use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::upkeep::keep;
+use bigbrotr_store::writer::{Block, Checkpoint, PresenceChange};
 use serde_json::Value;
 
 mod common;
@@ -132,31 +135,51 @@ async fn endpoints() {
     assert_eq!(health("maintain", at), no_role_at("maintain", at));
 }
 
-/// Writes one event of `days` days ago for each of `ages`, by the import writer.
+/// Writes one event of `days` days ago for each of `ages`, with its copy, by an import of three days ago.
 async fn events_of(db: &TempDb, ages: &[u64]) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let ago = now - Duration::from_secs(3 * 86_400);
+    let at_ms = i64::try_from(ago.as_millis()).unwrap();
+    let url = canonical("wss://relay.example.org").unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
     let mut block = Block::default();
     for days in ages {
         for e in synthetic_at(1, now.as_secs() - days * 86_400) {
             let copy = received(e.to_json()).unwrap();
             let policy = KindPolicy::all(Level::Full);
-            block.push_body(&verify::admit(&copy, &policy, 512 << 10, |_| None).unwrap());
+            let event = verify::admit(&copy, &policy, 512 << 10, |_| None).unwrap();
+            block.push_body(&event);
+            let e = event.event();
+            let change = PresenceChange {
+                created_at: e.created_at,
+                id: e.id,
+                kind: e.kind,
+                pubkey: Some(e.pubkey),
+                seq: 0,
+                method: Method::Import,
+                noticed_ms: at_ms,
+            };
+            block.push_change(change, relay, Access::Anon);
         }
     }
     let first = Checkpoint::new();
-    let mut writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
+    let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
+    let mut writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
     writer.block(block, |_| Checkpoint::new()).await.unwrap();
     writer.finish().await.unwrap();
 }
 
-// Property: maintain gives `keep` of its file to the job of that name: with "3 months" the first round queues the
-// oldest month of the record, a day ahead, with the value as the file writes it, and removes nothing yet. A `keep` below
-// the floor of 3 months stops maintain with exit 2 before any job. Source of truth: docs/spec/config.md#keep, the
-// oldest `created_at` of the record by SQL, `docs/spec/data.md#postgresql` (the row `keep` of `job`).
+// Property: a shorter `keep` in the file takes nothing from the record, also after a kill, until a person says yes to it
+// by its code; then the maintain that runs takes what is older, by day, and the numbers of it stay. One below the floor
+// stops maintain before anything. Source of truth: the five events of this test, two of them older than three
+// months and the month in which these begin, which stays whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keep_of_the_file() {
+async fn what_the_file_takes_waits_for_a_yes() {
     let db = TempDb::new().await;
-    Box::pin(events_of(&db, &[10, 40, 70, 200])).await;
+    Box::pin(events_of(&db, &[10, 40, 70, 170, 200])).await;
+    let pg = db.postgres();
+    let closed = "UPDATE collect_stop SET clean = true";
+    pg.batch_execute(closed).await.unwrap();
     let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
     env.retain(|(k, _)| *k != "BIGBROTR_CLICKHOUSE_URL" && *k != "BB_TEST_HOSTS");
     env.push(("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)));
@@ -166,12 +189,19 @@ async fn keep_of_the_file() {
         let keep = format!("[collect]\nkeep = \"{keep}\"\n");
         std::fs::write(path, text.replacen("[collect]\n", &keep, 1)).unwrap();
     };
-    let queued = async || {
-        let sql = "SELECT state, args->>'month', args->>'keep', (args->>'at_ms')::bigint > \
-                   (extract(epoch FROM now()) * 1000)::bigint FROM job WHERE name = 'keep'";
-        let row = db.postgres().query_opt(sql, &[]).await.unwrap();
-        row.map(|r| -> (String, String, String, bool) { (r.get(0), r.get(1), r.get(2), r.get(3)) })
-    };
+    let count = async |sql: &str| -> u64 { db.clickhouse().query(sql).fetch_one().await.unwrap() };
+    let events = "SELECT count() FROM events";
+    let counted = "SELECT toUInt64(sum(events)) FROM kind_hour WHERE number IN (SELECT number FROM counted_now)";
+    let kept = async |of: &str| field(&db, &format!("fields->'worker'->'kept'->{of}")).await;
+    let start = || Collect::role("maintain", &env, &[], Stdio::null());
+
+    let all = start();
+    wait_until("the first rule", &all, || async {
+        kept("'in_force'").await.is_some()
+    })
+    .await;
+    assert_eq!(kept("'wish'").await.unwrap(), "null");
+    all.kill();
 
     write("2 months");
     let out = bigbrotr(&["maintain"], &env);
@@ -179,23 +209,34 @@ async fn keep_of_the_file() {
     assert_eq!(out.status.code(), Some(2), "{said}");
     let floor = "the 3 newest months are never removed";
     assert!(said.contains(floor), "{said}");
-    assert_eq!(queued().await, None);
 
     write("3 months");
-    let maintain = Collect::role("maintain", &env, &[], Stdio::null());
-    wait_until("the removal of a month is queued", &maintain, || async {
-        queued().await.is_some()
+    start().kill();
+    let maintain = start();
+    wait_until("the wish", &maintain, || async {
+        kept("'wish'").await.is_some_and(|wish| wish != "null")
     })
     .await;
-    let oldest = "SELECT formatDateTime(toDateTime(min(created_at), 'UTC'), '%Y-%m') FROM events";
-    let oldest: String = db.clickhouse().query(oldest).fetch_one().await.unwrap();
-    let want = ("queued".to_owned(), oldest, "3 months".to_owned(), true);
-    assert_eq!(queued().await, Some(want));
+    wait_until("the count of all", &maintain, || async {
+        count(counted).await == 5
+    })
+    .await;
+    assert_eq!(count(events).await, 5);
+    assert_eq!(maintain.count("so the rule before it stays in force"), 1);
+    let code = kept("'wish'->>'code'").await.unwrap();
+    let now = SystemTime::now();
+    assert!(!keep::yes(db.store(), "another", now).await.unwrap());
+    assert!(keep::yes(db.store(), &code, now).await.unwrap());
+    wait_until("the end of what is older", &maintain, || async {
+        count(events).await == 3
+    })
+    .await;
+    assert_eq!(count("SELECT count() FROM copy_changes").await, 3);
+    // What is done once is not begun again.
+    assert!(maintain.count("the text index is built") <= 1);
     let (ended, log) = maintain.term().await;
     assert_eq!(ended.code(), Some(0), "{log}");
-    let left = "SELECT count() FROM events";
-    let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
-    assert_eq!(left, 4);
+    assert_eq!(count(counted).await, 5);
 }
 
 // maintain::prune_waits_for_its_release. Property: the commands beside the release of a cut import block of a real
@@ -332,7 +373,7 @@ async fn prune_waits_for_its_release() {
         .unwrap();
     let dump = format!("{}/release_{name}.jsonl", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&dump, synthetic_at(1, 1_704_100_000)[0].to_json()).unwrap();
-    let import = command(&["import", &dump, "--source", "x"]);
+    let import = command(&["import", &dump, "--name", "x"]);
     wait_until("the wait of the import", &import, async || {
         import.count("the import waits for a prune") > 0
     })

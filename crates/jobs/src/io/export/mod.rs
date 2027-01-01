@@ -751,7 +751,7 @@ impl Work<'_> {
         };
         self.no_prune().await?;
         let rows = file.map_or(0, |f| f.rows);
-        // The level of an event can change at any time, by `prune --marked` or a refetch: a file of the full ones holds
+        // The level of an event can change at any time, by `prune --marked`: a file of the full ones holds
         // those of the time of its write.
         if written != rows && !source.is_full_only(self.form) {
             return Err(Stop::Text(format!(
@@ -845,7 +845,7 @@ async fn write(
         })
     };
     let query = run::open(job.store, sql, params, kind)?.with_setting("wait_end_of_query", "1");
-    let _turn = run::may_start(job).await?;
+    run::may_start(job).await?;
     let (query, _alone) = match &select.session {
         Some(session) => (session.of(query), Some(session.alone().await)),
         None => (query, None),

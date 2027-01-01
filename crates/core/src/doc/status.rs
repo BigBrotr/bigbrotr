@@ -638,82 +638,33 @@ pub struct MaintainStatus {
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
-    /// The heavy jobs that give way, each with what it waits for; empty when none does.
+    /// The jobs that wait, each with what it waits for; empty when none does.
     pub waiting: Vec<JobWait>,
-    /// The run of the statistics that waits for free space; null when there is none.
+    /// The first job that waits for free space; null when there is none.
     pub waits_for_space: Option<SpaceWait>,
     /// The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them;
     /// empty when every one is made, null while maintain has not read them.
     pub failed: Option<Vec<FailedTable>>,
-    /// What `bigbrotr refetch` asks again of the relays; null when none waits or runs and none has ended.
-    pub refetch: Option<Refetches>,
-}
-
-// docs/spec/collect.md#refetch.
-/// The refetches: the one that runs, the kinds behind it, and the last one that ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Refetches {
-    /// The first one that is not done; null when there is none.
-    pub open: Option<RefetchOpen>,
-    /// The kinds that wait behind it, in the order in which they run.
-    pub behind: Vec<u16>,
-    /// The last one that ended by itself, not by a cancel; null before the first.
-    pub ended: Option<RefetchEnded>,
-}
-
-/// A refetch that waits or runs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RefetchOpen {
-    /// The kind number.
-    pub kind: u16,
-    /// When its first step ran; null while it waits.
-    pub started_ms: Option<i64>,
-    /// The events below the level at its start; null while it waits.
-    pub events: Option<u64>,
-    /// Those of them that are done: a relay gave the event, those that hold it were asked for it in vain, or none of them
-    /// could be asked for an hour.
-    pub done: u64,
-    /// Those with no known relay to ask, so far.
-    pub no_holder: u64,
-}
-
-/// A refetch that ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RefetchEnded {
-    /// The kind number.
-    pub kind: u16,
-    pub ended_ms: i64,
-    /// The events below the level at its start.
-    pub events: u64,
-    /// The rows that got richer.
-    pub raised: u64,
-    /// The events that no relay gave: those that hold them were asked in vain, or none could be asked for an hour.
-    pub not_served: u64,
-    /// Those with no known relay to ask.
-    pub no_holder: u64,
 }
 
 // docs/spec/flow.md#jobs-wait.
-/// A heavy job that gives way, before its start or between two of its steps.
+/// A job that waits for something else than free space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobWait {
     /// Its name, as in `next`.
     pub job: String,
-    /// `live`: the live lag was past three times its target, and is not back at it; else the name of the job that runs
-    /// now.
+    /// `live`: the live lag was past three times its target, and is not back at it; else the words for what has to end
+    /// first.
     #[serde(rename = "for")]
     pub of: String,
 }
 
 // docs/spec/statistics.md#author-dist.
-/// A run of the statistics that the disk has no room for: it did not start, and maintain tries it again each hour.
+/// A job that the disk has no room for: it did not start, and maintain asks again each minute.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpaceWait {
-    /// The statistics table; `statistics`: the daily ones, which go on past the history guard while they fit above the
-    /// collection guard.
+    /// Its name, as in `next`.
     pub table: String,
-    /// The most space that the run takes on the disk.
-    pub need_bytes: u64,
     /// The free space that was missing at the last try.
     pub missing_free_bytes: u64,
 }

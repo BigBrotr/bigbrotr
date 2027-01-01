@@ -1,11 +1,12 @@
-//! The role `maintain` (docs/spec/cli.md#maintain). At its start, before its first tick, it finishes each prune or
-//! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
-//! starts its jobs (`jobs`).
+//! The role `maintain`: a tick of 10 s that watches (`tick`), and beside it one worker with the list of all that can wait
+//! (`worker`).
 
-mod jobs;
 pub(crate) mod lag;
+mod line;
 mod search;
+mod status_1;
 mod tick;
+mod worker;
 
 use std::num::NonZeroUsize;
 use std::time::SystemTime;
@@ -19,7 +20,7 @@ use bigbrotr_store::client::Places;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::ops::backup::target::Address;
-use bigbrotr_store::ops::{Facts, prune, repair};
+use bigbrotr_store::ops::{Facts, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, Store};
 
@@ -31,9 +32,9 @@ use crate::heartbeat::ANSWER_WAIT;
 use crate::host::{Signals, Stopped, starts, tick};
 use crate::login::User;
 use crate::machine;
-use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
+use worker::{LIST, Settings, Work};
 
 /// The name of the installation in notifications (docs/spec/config.md#identity). `folder` is `BIGBROTR_INSTANCE`:
 /// `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
@@ -142,7 +143,6 @@ async fn run(
         let store = of(Places::MAINTAIN_TICKS).await?;
         let store = store.with_disk(machine::disk_folder().as_deref()).await?;
         let own = of(Places::JOBS).await?.with_disk_of(&store);
-        start(&store).await?;
         Ok::<_, Error>((store, own))
     };
     let (store, own) = tokio::select! {
@@ -203,14 +203,15 @@ async fn run(
         engines: metrics.engines,
         unproven: Some(tick::NOT_READ.to_owned()),
         behind: None,
-        jobs: Jobs::new(
-            &jobs::TABLE,
+        work: Work::new(
+            &LIST,
             own,
             pg.to_owned(),
             checked,
-            facts,
             Settings {
-                keep: config.keep.clone(),
+                keep: config.rule(crate::date::today()),
+                target: None,
+                facts,
                 arrivals: config.arrivals,
                 quiet_hour: config.quiet_hour,
                 rank,
@@ -263,19 +264,6 @@ fn ranking(
             .unwrap_or(NonZeroUsize::MIN),
         stop: Stop::RUN,
     })
-}
-
-/// The work before the first job: each `running` action of `prune_log` runs its next steps to `done`. An action that
-/// still runs in another process is that process's to end, so maintain goes on.
-pub(crate) async fn start(store: &Store) -> Result<(), Error> {
-    match prune::finish_running(store).await {
-        Ok(_) => Ok(()),
-        Err(Error::PruneRunning { .. }) => {
-            tracing::info!("a prune runs in another process: maintain leaves it to that process");
-            Ok(())
-        }
-        Err(e) => Err(e),
-    }
 }
 
 #[cfg(test)]

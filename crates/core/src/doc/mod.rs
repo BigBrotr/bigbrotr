@@ -117,10 +117,10 @@ pub use status::{
     CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
     HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
     Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending,
-    PresentLeft, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState,
-    Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait,
-    StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle, every_key_required,
+    PresentLeft, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
+    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

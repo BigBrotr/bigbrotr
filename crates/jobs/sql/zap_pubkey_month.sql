@@ -14,4 +14,6 @@ ARRAY JOIN arrayFilter(p -> match(p.2, '^[0-9a-f]{64}$'),
   [('received', tag('p')), ('paid', if(request.kind = 9734 AND NOT arrayExists(t -> t[1] = 'anon', request.tags), request.pubkey, ''))]) AS p
 WHERE kind = 9735 AND insert_day BETWEEN {from:UInt16} AND {day:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
   AND toUInt32(_partition_id) NOT IN {closed:Array(UInt32)} AND month NOT IN {again:Array(UInt32)}
+  AND NOT arrayExists(t -> created_at >= t.1 AND created_at < t.2 AND arrayExists(k -> kind BETWEEN k.1 AND k.2, t.3),
+                      CAST({taken:String}, 'Array(Tuple(UInt64, UInt64, Array(Tuple(UInt16, UInt16))))'))
 GROUP BY month, pubkey8, side

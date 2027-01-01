@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::clock;
 use bigbrotr_core::policy::STANDING;
-use bigbrotr_store::governor::Turns;
+use bigbrotr_store::governor::Full;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::partition;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
@@ -20,7 +20,7 @@ use crate::stats::day::step::{self, Place, Rows, STEPS, Step};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::failed::{self, Piece};
 use crate::stats::run::place::{self, Next};
-use crate::stats::run::{self, FROM_EVENTS, InTurns, Job, Limits, Session, removed};
+use crate::stats::run::{self, Job, Limits, Session, removed};
 use crate::stats::{health, richer, sql};
 
 /// What a rebuild did.
@@ -275,10 +275,8 @@ impl Rebuild<'_> {
     /// Counts the days that have closed meanwhile for the tables that the run does not write: it holds the lock of the day
     /// job to its end. They go on past the history guard, as in the job of a day. A failure there ends no rebuild.
     async fn days_beside(&self, report: &mut Report) {
-        let alone = Turns::default();
-        let of = self.job.turns.map_or(&alone, |turns| turns.of);
         let job = Job {
-            turns: Some(InTurns { of, days: true }),
+            full: Full::EndsLast,
             ..self.job
         };
         let now = self.now + self.start.elapsed();
@@ -305,10 +303,9 @@ impl Rebuild<'_> {
         self.session.checkpoint(self.job, &row).await
     }
 
-    /// The months, as partition values, that a prune action removed whole from the events.
-    async fn gone(&self) -> Result<Vec<u32>, Error> {
-        let gone = removed(self.job, FROM_EVENTS).await?;
-        Ok(gone.iter().map(|gone| gone.0).collect())
+    /// The months that the record lost.
+    async fn gone(&self) -> Result<Vec<(u32, bool)>, Error> {
+        removed(self.job).await
     }
 
     /// Fills the tables of `steps` month by month, then puts each one in place.
@@ -317,7 +314,7 @@ impl Rebuild<'_> {
         let filled = loop {
             let gone = self.gone().await?;
             let filled = self.fill(steps, report).await?;
-            // A prune action writes its row before it removes the first one, and a statement reads the partitions that it
+            // What removes a month writes it down before the first row goes, and a statement reads the partitions that it
             // opened to their end. So with no other month here, every month was read whole.
             if self.gone().await? == gone {
                 break filled;

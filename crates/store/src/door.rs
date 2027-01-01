@@ -1,22 +1,19 @@
 //! The door: every row of the record passes it, to the tray first and then to its table, so a kill leaves a row too many in
 //! the tray and never one too few. It knows the rule in force, and it takes out what a person removed (acts A and B).
 
-#![expect(
-    clippy::todo,
-    unused_variables,
-    reason = "the functions that the worker calls are named before they are written"
-)]
-
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
-use bigbrotr_core::PubKey;
-use bigbrotr_core::keep::Rule;
+use bigbrotr_core::keep::{Keep, Removed, Rule};
 use bigbrotr_core::time::Date;
+use bigbrotr_core::{PubKey, unix_ms};
 
 use crate::dedupe::fallback::Key;
+use crate::pg::Again;
+use crate::pg::rows::{get, keep_rule};
 use crate::upkeep::Turn;
-use crate::{Error, Store};
+use crate::upkeep::floor::Floors;
+use crate::{Error, Store, ch_error, pg_error};
 
 /// A row of `removal`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,36 +55,96 @@ pub struct Misfits {
 
 /// The rule in force, with what was removed, and the `rules_version` that it is of.
 pub async fn rule(store: &Store) -> Result<(Rule, i64), Error> {
-    todo!()
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            // The version first: what is read after it can only be newer, and then the next look finds another version.
+            let at = "read the version of the rules";
+            let sql = "SELECT version FROM rules_version WHERE id = 1";
+            let version = get(&pg.query_one(sql, &[]).await.map_err(pg_error(at))?, 0, at)?;
+            let (keep, floors) = match keep_rule::read(pg).await? {
+                Some(rule) => (rule.keep, rule.floors),
+                None => (Keep::ALL, Floors::default()),
+            };
+            let rule = Rule::new(&keep, floors.events, floors.text, Removed::default());
+            let rule = rule.map_err(|e| Error::KeepRule {
+                reason: format!("{e:?}"),
+            })?;
+            Ok((rule, version))
+        })
+        .await
 }
 
 /// Every removal, the oldest first; those that are taken back too.
-pub async fn removals(store: &Store) -> Result<Vec<Removal>, Error> {
-    todo!()
+///
+/// Not built yet (#2640): nothing writes one.
+#[expect(clippy::unused_async, reason = "the door reads them from the store")]
+pub async fn removals(_store: &Store) -> Result<Vec<Removal>, Error> {
+    Ok(Vec::new())
 }
 
 /// Goes on with a removal that has no `done_at` (acts A and B).
-pub async fn remove(store: &Store, removal: &Removal) -> Result<Turn, Error> {
-    todo!()
+///
+/// Not built yet (#2640).
+#[expect(clippy::unused_async, reason = "the door deletes in the store")]
+pub async fn remove(_store: &Store, _removal: &Removal) -> Result<Turn, Error> {
+    Ok(Turn::Done)
 }
 
 /// Asks the tray what does not fit `rule`. A removal that has something there loses its `done_at`.
-pub async fn misfits(store: &Store, rule: &Rule) -> Result<Misfits, Error> {
-    todo!()
+///
+/// Not built yet (#2640): nothing writes the tray.
+#[expect(clippy::unused_async, reason = "the door asks the tray")]
+pub async fn misfits(_store: &Store, _rule: &Rule) -> Result<Misfits, Error> {
+    Ok(Misfits::default())
 }
 
 /// The days of the tray that are over, the oldest first: no insert can write there any more.
-pub async fn days(store: &Store) -> Result<Vec<Date>, Error> {
-    todo!()
+///
+/// Not built yet (#2640): nothing writes the tray.
+#[expect(clippy::unused_async, reason = "the door asks the tray")]
+pub async fn days(_store: &Store) -> Result<Vec<Date>, Error> {
+    Ok(Vec::new())
 }
 
 /// Drops a day of the tray; `false` while something can still need it: a number that was taken before the end of the day is
 /// open, or a removal deletes its events.
-pub async fn drop_day(store: &Store, day: Date) -> Result<bool, Error> {
-    todo!()
+///
+/// Not built yet (#2640): nothing writes the tray.
+#[expect(clippy::unused_async, reason = "the door drops it in the store")]
+pub async fn drop_day(_store: &Store, _day: Date) -> Result<bool, Error> {
+    Ok(false)
 }
 
 /// Writes that the record lost something, so history reads there again. Twice the same is one.
 pub async fn not_read(store: &Store, lost: &[NotRead]) -> Result<(), Error> {
-    todo!()
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let row = |lost: &NotRead| {
+        let kinds: Vec<String> = (lost.kinds.iter())
+            .map(|(a, b)| format!("({a}, {b})"))
+            .collect();
+        let [from, to] = [lost.ended.0, lost.ended.1].map(|at| unix_ms(at).max(0));
+        format!(
+            "({}, {}, [{}], fromUnixTimestamp64Milli({from}), fromUnixTimestamp64Milli({to}), '{}', now64(3))",
+            lost.created.0,
+            lost.created.1,
+            kinds.join(", "),
+            lost.why
+        )
+    };
+    let rows: Vec<String> = lost.iter().map(row).collect();
+    let sql = format!(
+        "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) VALUES {}",
+        rows.join(", ")
+    );
+    (store.clickhouse().query(&sql).execute().await).map_err(ch_error("write what was lost"))?;
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            let sql = "UPDATE rules_version SET version = version + 1 WHERE id = 1";
+            let done = pg.execute(sql, &[]).await;
+            done.map(drop)
+                .map_err(pg_error("raise the version of the rules"))
+        })
+        .await
 }

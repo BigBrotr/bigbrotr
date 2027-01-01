@@ -360,7 +360,7 @@ impl Parts for View {
         let held = [
             (Input::Parts, waits(History::Parts)),
             (Input::Engine, waits(History::Engine)),
-            (Input::Disk, waits(History::Disk)),
+            (Input::Disk, waits(History::Disk) || waits(History::Size)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (Input::Transfer, waits(History::Traffic)),
         ];

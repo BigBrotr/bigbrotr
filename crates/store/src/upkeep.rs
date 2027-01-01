@@ -1,6 +1,15 @@
-//! The one worker of `maintain`: one act at a time, at each tick and in each night. It decides what is due and asks for the
-//! acts of `door` and `save` by their functions; what stands inside them it never knows. Its own act is C, which brings
-//! the record to the rule.
+//! What can wait, and what the one worker of `maintain` needs to know of it: how far an act came, and whether it may start
+//! at this free disk (`room`). Its own act is C, which brings the record to the rule (`keep`, `fit`); the acts of `door` and
+//! `save` it calls by their functions and never looks inside.
+
+use serde::{Deserialize, Serialize};
+
+pub mod fit;
+pub mod floor;
+pub mod keep;
+pub mod room;
+pub mod told;
+pub mod wish;
 
 /// How far an act came when it gave the worker back. Every act stops between two months and goes on from the record when
 /// it is called again, also after a kill.
@@ -13,14 +22,23 @@ pub enum Turn {
 }
 
 /// What an act waits for, as `status` says it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Waits {
+    /// Live, which is late.
+    Live,
+    /// The engine: its merges do not keep up, or what was written again is still there twice.
+    Engine,
+    /// So many bytes of free disk.
+    Room(u64),
     /// So many epochs or blocks that were on their way when the rule was written.
     Writers(u64),
     /// The next start of collect: until then it calls events known that are about to go.
     CollectStart,
-    /// So many bytes of free disk, to write a month again.
-    Room(u64),
+    /// The counts, which do not hold all of a month that goes.
+    Counts,
     /// The target of the backups does not answer.
     Target(String),
+    /// Another process, which does the same.
+    Other,
 }

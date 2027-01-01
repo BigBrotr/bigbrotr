@@ -15,6 +15,8 @@ use crate::disk::OF_A_STEP;
 use crate::locator::Locator;
 use crate::pg::Connection;
 use crate::pg::rows::job;
+use crate::save::Month;
+use crate::tables::TABLES;
 use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The job whose row holds the checkpoint of the check at a start.
@@ -157,14 +159,14 @@ pub fn boot_id() -> std::io::Result<String> {
 
 /// A part that ClickHouse found broken and set aside, of the table `table` in this database.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
-pub(super) struct Broken {
-    pub(super) table: String,
+struct Broken {
+    table: String,
     name: String,
     /// Empty for a folder whose name ClickHouse cannot read.
     partition: String,
     first: Option<i64>,
     /// Of the storage policy `record`: no rebuild gives its rows again.
-    pub(super) record: bool,
+    record: bool,
     taken: bool,
 }
 
@@ -219,7 +221,7 @@ async fn set_aside(
 }
 
 /// The parts of the record that ClickHouse set aside and that held acknowledged rows.
-pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
+async fn lost_of_record(store: &Store) -> Result<Vec<Broken>, Error> {
     let stored = checkpoint(store).await?;
     let on_disk = match (boot_id(), &stored) {
         (Ok(id), Some(stored)) => {
@@ -229,8 +231,47 @@ pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
         _ => None,
     };
     let taken = stored.as_ref().map_or(&[][..], |c| &c.taken);
-    let (lost, _) = set_aside(store, on_disk, taken).await?;
-    Ok(count(lost.iter().filter(|part| part.record).count()))
+    let (mut lost, _) = set_aside(store, on_disk, taken).await?;
+    lost.retain(|part| part.record);
+    Ok(lost)
+}
+
+/// How many parts the record lost.
+pub(super) async fn lost_parts(store: &Store) -> Result<u64, Error> {
+    Ok(count(lost_of_record(store).await?.len()))
+}
+
+/// The months of which the record lost a part, each once: what act E mends. The engine keeps the part aside until `mended`,
+/// so none is forgotten after a kill. Of a part whose name the engine cannot read nobody knows the month.
+pub async fn lost_months(store: &Store) -> Result<Vec<Month>, Error> {
+    let months = lost_of_record(store).await?.into_iter().filter_map(|part| {
+        let table = TABLES.iter().find(|t| t.name == part.table)?.name;
+        let partition = part.partition.parse().ok()?;
+        Some(Month { table, partition })
+    });
+    Ok(months.collect::<BTreeSet<_>>().into_iter().collect())
+}
+
+/// The month is whole again, so the parts that it lost go for good.
+pub async fn mended(store: &Store, month: Month) -> Result<(), Error> {
+    let lost = lost_of_record(store).await?.into_iter();
+    let of_month = lost
+        .filter(|part| part.table == month.table && part.partition == month.partition.to_string());
+    for part in of_month {
+        drop_detached(store, &part).await?;
+    }
+    Ok(())
+}
+
+async fn drop_detached(store: &Store, part: &Broken) -> Result<(), Error> {
+    let sql = format!(
+        "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
+        part.table
+    );
+    let dropped = store.clickhouse().query(&sql).bind(&part.name).execute();
+    dropped
+        .await
+        .map_err(ch_error("remove a part that is out of its table"))
 }
 
 /// The codes of ClickHouse for a file that it cannot read: too short, or with a wrong size, sum, codec or mark.
@@ -427,14 +468,7 @@ pub async fn run(
         .unwrap_or_default();
     let (lost, cut) = set_aside(store, at_boot.as_ref(), &taken).await?;
     for part in &cut {
-        ch.query(&format!(
-            "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
-            part.table
-        ))
-        .bind(&part.name)
-        .execute()
-        .await
-        .map_err(ch_error("remove a part that a stop cut"))?;
+        drop_detached(store, part).await?;
     }
     let broken: Vec<&Broken> = lost
         .iter()

@@ -9,6 +9,7 @@ use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild;
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::Full;
 use bigbrotr_store::testkit::TempDb;
 
 const DAY: u64 = 86_400;
@@ -393,7 +394,7 @@ async fn maintain(db: &TempDb, now: SystemTime) {
         store: db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
-        turns: None,
+        full: Full::Waits,
     };
     if let Some(done) = Box::pin(rebuild::trigger(job, now, K)).await.unwrap() {
         assert!(done.failed.is_empty() && done.beside.is_empty(), "{done:?}");

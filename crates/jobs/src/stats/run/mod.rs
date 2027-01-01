@@ -18,7 +18,7 @@ use bigbrotr_core::clock;
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, Bulk, Turn, Turns};
+use bigbrotr_store::governor::{self, Full};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -45,18 +45,8 @@ pub struct Job<'s> {
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
-    /// Of a job of maintain.
-    pub turns: Option<InTurns<'s>>,
-}
-
-/// How a job of maintain goes beside the others.
-#[derive(Clone, Copy)]
-pub struct InTurns<'s> {
-    /// Each block takes a turn of these, so another job goes between two blocks.
-    pub of: &'s Turns,
-    /// The daily statistics: they go on past the history guard, where every other job ends with `Error::HistoryGuard`.
-    /// One that waited there for free space would hold the place and the locks that they need.
-    pub days: bool,
+    /// One that ends there ends with `Error::HistoryGuard`.
+    pub full: Full,
 }
 
 /// The bounds of a run of a job. A number alone is `k`, with the start value of the other.
@@ -110,7 +100,7 @@ pub(crate) async fn settled(
     session: &Session,
     next: place::Next,
 ) -> Result<place::Settled, Error> {
-    let _turn = may_start(job).await?;
+    may_start(job).await?;
     session.prove().await?;
     place::settle(job.store, next).await
 }
@@ -123,7 +113,7 @@ async fn send(
     open: impl FnOnce() -> Result<Query, bigbrotr_store::Error>,
     kind: &str,
 ) -> Result<Duration, Error> {
-    let _turn = may_start(job).await?;
+    may_start(job).await?;
     session.prove().await?;
     let query = open()?;
     let start = Instant::now();
@@ -138,20 +128,20 @@ pub async fn rows<T: RowOwned + RowRead>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<Vec<T>, Error> {
-    let _turn = may_start(job).await?;
+    may_start(job).await?;
     read(job, sql, params, kind).await
 }
 
 /// The rows of `sql`, a `SELECT` sent as a block (`statement`), one after the other: for an answer that no memory holds
-/// whole. The block ends with the last row: the caller holds its turn up to there.
-pub(crate) async fn stream<'s, T>(
-    job: Job<'s>,
+/// whole.
+pub(crate) async fn stream<T>(
+    job: Job<'_>,
     sql: &str,
     params: Params<'_>,
     kind: &str,
-) -> Result<(Option<Turn<'s>>, RowStream<T>), Error> {
-    let turn = may_start(job).await?;
-    Ok((turn, open(job.store, sql, params, kind)?.fetch()))
+) -> Result<RowStream<T>, Error> {
+    may_start(job).await?;
+    Ok(open(job.store, sql, params, kind)?.fetch())
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.
@@ -165,30 +155,25 @@ pub(crate) async fn read<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// The wait before a block, and the turn that the block holds. A block that is not one statement of this module, a file
-/// of `export`, asks for it too. The error: `InTurns::days`.
-pub async fn may_start<'s>(job: Job<'s>) -> Result<Option<Turn<'s>>, Error> {
-    let (turns, days) = (
-        job.turns.map(|turns| turns.of),
-        job.turns.is_some_and(|turns| turns.days),
-    );
+/// The wait before a block. A block that is not one statement of this module, a file of `export`, asks for it too.
+pub async fn may_start(job: Job<'_>) -> Result<(), Error> {
     loop {
-        match governor::may_start(job.store, job.disk_free_min, turns, days).await {
-            Ok(turn) => return Ok(turn),
-            Err(Bulk::Days) if turns.is_some() => return Err(Error::HistoryGuard),
-            Err(_) => tokio::time::sleep(GO_AHEAD_POLL).await,
+        match job
+            .full
+            .starts(governor::go_ahead(job.store, job.disk_free_min).await)
+        {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(Error::HistoryGuard),
+            None => tokio::time::sleep(GO_AHEAD_POLL).await,
         }
     }
 }
 
-/// The prune actions that remove a month whole from `events`.
-pub(crate) const FROM_EVENTS: &[&str] = &["months", "keep"];
-
-/// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
-/// `running` action marks its months already (docs/spec/data.md#small-record).
-pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {
+/// The months, as partition values, that the record lost, each with whether all of it is gone. They are written before
+/// the first row goes.
+pub(crate) async fn removed(job: Job<'_>) -> Result<Vec<(u32, bool)>, Error> {
     const FILE: &str = "removed_months";
-    read(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
+    read(job, sql::load(FILE)?, &[], FILE).await
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job

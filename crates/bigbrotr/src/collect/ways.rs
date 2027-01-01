@@ -1,7 +1,7 @@
 //! Which relays history can give work to now: one value for one choice
-//! of the plan, of the probes or of a refetch, from what the per-address table says of each relay (`Table::reach`). A
+//! of the plan or of the probes, from what the per-address table says of each relay (`Table::reach`). A
 //! relay whose work would only wait for a connection has no way, so nothing that another relay could use is held for it:
-//! no place of the pool, no month of the plan, no id of a refetch. No I/O and no clock.
+//! no place of the pool, no month of the plan. No I/O and no clock.
 //!
 //! A place of the pool is free while no work uses it, also under an idle socket, which closes for the next dial. So a
 //! choice that takes at most the free places never closes the socket of a relay with work left.

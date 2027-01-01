@@ -9,6 +9,7 @@ use bigbrotr_jobs::io::export::{Done, ExportCmd, Run};
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::Full;
 use bigbrotr_store::testkit::TempDb;
 
 /// The insert day 2026-12-09.
@@ -76,7 +77,7 @@ async fn every_event_is_in_its_month() {
         store: db.store(),
         postgres_url: &db.postgres_url(),
         disk_free_min: DiskFreeMin::Bytes(1),
-        turns: None,
+        full: Full::Waits,
     };
     let of = Run {
         job,

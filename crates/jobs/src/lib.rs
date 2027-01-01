@@ -18,18 +18,11 @@ pub enum JobsCmd {
 impl JobsCmd {
     /// The document types of these commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
     pub fn documents() -> Vec<Document> {
-        vec![
-            Document {
-                name: "export.plan",
-                major: 1,
-                schema: schema_of::<io::export::PlanDoc>,
-            },
-            Document {
-                name: "refetch",
-                major: 1,
-                schema: schema_of::<io::refetch::RefetchDoc>,
-            },
-        ]
+        vec![Document {
+            name: "export.plan",
+            major: 1,
+            schema: schema_of::<io::export::PlanDoc>,
+        }]
     }
 }
 
@@ -68,17 +61,6 @@ pub enum Error {
     /// No counter byte gives a service key of the view: no input is known for it.
     NoServiceKey,
     Store(bigbrotr_store::Error),
-}
-
-/// Why the next pass of the day job does not start: the disk has no room for its working tables.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoRoom {
-    /// `statistics`: the tables of the day job together.
-    pub table: &'static str,
-    /// The bytes that the working tables take at most.
-    pub need: u64,
-    /// The free space that is missing: with it, the run leaves the disk above the collection guard.
-    pub missing: u64,
 }
 
 impl std::fmt::Display for Error {

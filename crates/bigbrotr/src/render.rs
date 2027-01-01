@@ -25,7 +25,6 @@ pub(crate) mod plan;
 mod prune;
 pub(crate) mod rank;
 pub(crate) mod reference;
-pub(crate) mod refetch;
 pub(crate) mod relay;
 pub(crate) mod relay_facts;
 pub(crate) mod screen;

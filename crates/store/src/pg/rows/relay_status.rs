@@ -108,7 +108,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 24] = [
+const TICK: [(&str, &str); 23] = [
     ("socket", "text"),
     ("probed_at", "timestamptz"),
     ("auth_required", "boolean"),
@@ -127,7 +127,6 @@ const TICK: [(&str, &str); 24] = [
     ("history_bytes", "bigint"),
     ("served_today", "bigint"),
     ("cold_bytes", "bigint"),
-    ("wanted", "integer"),
     ("invalid", "jsonb"),
     ("silence_closes", "integer"),
     ("seen_on_no_other", "real"),
@@ -157,7 +156,6 @@ pub struct Tick {
     pub history_bytes: Option<i64>,
     pub served_today: Option<i64>,
     pub cold_bytes: Option<i64>,
-    pub wanted: Option<i32>,
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
@@ -188,7 +186,6 @@ impl Tick {
             history_bytes: None,
             served_today: None,
             cold_bytes: None,
-            wanted: None,
             invalid: None,
             silence_closes: None,
             seen_on_no_other: None,
@@ -324,7 +321,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 29] = [
+    let params: [&(dyn ToSql + Sync); 28] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -345,7 +342,6 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.history_bytes),
         &column(&rows, |t| t.served_today),
         &column(&rows, |t| t.cold_bytes),
-        &column(&rows, |t| t.wanted),
         &column(&rows, |t| json_text(t.invalid.as_ref())),
         &column(&rows, |t| t.silence_closes),
         &column(&rows, |t| t.seen_on_no_other),
@@ -464,12 +460,11 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         history_bytes: get(r, t(15), at)?,
         served_today: get(r, t(16), at)?,
         cold_bytes: get(r, t(17), at)?,
-        wanted: get(r, t(18), at)?,
-        invalid: json(r, t(19), at)?,
-        silence_closes: get(r, t(20), at)?,
-        seen_on_no_other: get(r, t(21), at)?,
-        no_live: get(r, t(22), at)?,
-        history: history(get(r, t(23), at)?),
+        invalid: json(r, t(18), at)?,
+        silence_closes: get(r, t(19), at)?,
+        seen_on_no_other: get(r, t(20), at)?,
+        no_live: get(r, t(21), at)?,
+        history: history(get(r, t(22), at)?),
     };
     Ok(Listed {
         url: get(r, 1, at)?,

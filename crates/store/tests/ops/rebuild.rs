@@ -12,7 +12,7 @@ use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::governor::{Bulk, Disk, Turns};
+use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::prune::{Month, Poorer};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild, RebuildDoc, Step};
@@ -927,18 +927,18 @@ async fn rebuild_waits_for_the_go_ahead() {
     assert_eq!(actual(&db, tbl).await, expected(&db, tbl, "1").await);
 }
 
-// Property: the rebuild of maintain, which takes turns, ends at the history guard before its next month, for the daily
-// statistics go on there and wait for its place: the lock is free, the state stays `rebuilding`, and the next run
+// Property: the rebuild of the worker ends at the history guard before its next month, for what frees the disk is work of
+// the same worker: the lock is free, the state stays `rebuilding`, and the next run
 // makes the table whole. While the engine is busy (`pause`) it waits. Source of truth: docs/spec/code.md#maintain-jobs,
 // the `governor` rows written here, and `expected`.
 #[tokio::test]
-async fn a_rebuild_in_turns_ends_at_the_history_guard() {
+async fn a_rebuild_of_the_worker_ends_at_the_history_guard() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let (tbl, turns) = (Locator::Tags, Turns::default());
+    let tbl = Locator::Tags;
     let mut done = |_: &MonthDone| {};
-    let mut run = async || rebuild::run_in_turns(db.store(), tbl, ROOM, &turns, &mut done).await;
+    let mut run = async || rebuild::run_by_worker(db.store(), tbl, ROOM, &mut done).await;
     let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
     let ran = {
         let mut ran = pin!(held.during(run()));

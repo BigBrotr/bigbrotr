@@ -141,8 +141,7 @@
       "migration": null,
       "waiting": [],
       "waits_for_space": null,
-      "failed": [],
-      "refetch": null
+      "failed": []
     }
   },
   "stored": 859347126,

@@ -79,8 +79,6 @@ pub(crate) struct RelayNow {
     pub(crate) cold_bytes: Option<i64>,
     /// The most such bytes of one relay, in live and in history each; null before the first tick of collect.
     pub(crate) cold_per_relay_bytes: Option<u64>,
-    /// The ids that the relay announced and whose body is missing; null when none was counted.
-    pub(crate) wanted: Option<i32>,
     /// Counts by reject reason today.
     pub(crate) invalid: Option<serde_json::Value>,
     /// The connections that were closed because the relay was silent; null when none was counted.
@@ -159,7 +157,6 @@ impl RelayNow {
             history_bytes: t.history_bytes,
             cold_bytes: t.cold_bytes,
             cold_per_relay_bytes: cold_per_relay,
-            wanted: t.wanted,
             invalid: t.invalid.clone(),
             silence_closes: t.silence_closes,
             seen_on_no_other: t.seen_on_no_other,

@@ -2,15 +2,12 @@
 
 pub mod export;
 pub mod folder;
-pub mod keep;
 mod place;
-pub mod refetch;
 mod text;
 mod time;
 
 use std::fmt;
 use std::io;
-use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 
@@ -21,33 +18,14 @@ pub use place::{INSTALL, in_cli_service};
 pub enum IoCmd {
     /// Write Parquet or JSONL into a folder, with a manifest
     Export(export::ExportCmd),
-    /// Fetch richer bodies of kinds after a level raise
-    Refetch(refetch::RefetchCmd),
-}
-
-/// A command of the lane by its name, which its problems name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Name {
-    Export,
-    Refetch,
 }
 
 impl IoCmd {
-    pub fn name(&self) -> Name {
-        match self {
-            IoCmd::Export(_) => Name::Export,
-            IoCmd::Refetch(_) => Name::Refetch,
-        }
-    }
-
     /// Refuses a path whose files would end with the container of the command (docs/spec/cli.md#import, "Which path"),
     /// before anything is read or written. `command` is the command as it was typed.
     pub fn check_place(&self, command: &str) -> Result<(), Error> {
-        let path: &Path = match self {
-            IoCmd::Export(cmd) => &cmd.out,
-            IoCmd::Refetch(_) => return Ok(()),
-        };
-        place::check(path, command)
+        let IoCmd::Export(cmd) = self;
+        place::check(&cmd.out, command)
     }
 }
 
@@ -90,38 +68,24 @@ impl Error {
         }
     }
 
-    /// The problem that the command `of` prints (docs/spec/api.md#errors). The binary has its own one for an engine
-    /// error.
-    pub fn problem(&self, of: Name) -> ProblemDoc {
+    /// The problem that the command prints (docs/spec/api.md#errors). The binary has its own one for an engine error.
+    pub fn problem(&self) -> ProblemDoc {
         let detail = self.to_string();
         let fix = self
             .fix()
             .map(|fix| fix.lines().map(str::to_owned).collect())
             .unwrap_or_default();
-        let (refused, failed, nothing, not_whole) = match of {
-            Name::Export => (
-                ProblemType::ExportRefused,
-                ProblemType::ExportFailed,
-                "nothing was exported",
-                "the export is not complete",
-            ),
-            Name::Refetch => (
-                ProblemType::RefetchRefused,
-                ProblemType::Internal,
-                "no refetch was started",
-                "the refetch did not start",
-            ),
-        };
+        let (nothing, not_whole) = ("nothing was exported", "the export is not complete");
         let (kind, title) = match self {
-            Error::Refused { .. } => (refused, nothing.to_owned()),
+            Error::Refused { .. } => (ProblemType::ExportRefused, nothing.to_owned()),
             Error::Place { path, .. } => (
-                refused,
+                ProblemType::ExportRefused,
                 format!("{path} is not on a disk that this command sees"),
             ),
             Error::NotFound { .. } => {
                 return ProblemDoc::not_found(Sought::Relay, nothing.to_owned(), detail, fix);
             }
-            Error::Failed { .. } => (failed, not_whole.to_owned()),
+            Error::Failed { .. } => (ProblemType::ExportFailed, not_whole.to_owned()),
             Error::Job(_) => (ProblemType::Internal, not_whole.to_owned()),
         };
         ProblemDoc::new(kind, title, detail, fix)

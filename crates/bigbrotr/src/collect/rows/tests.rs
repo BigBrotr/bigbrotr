@@ -227,14 +227,12 @@ fn outcome_words_and_kept_columns() {
             Some("notice_slow"),
         ),
     ];
-    let mut base = Tick::new(7);
-    base.wanted = Some(12);
+    let base = Tick::new(7);
     for (outcome, word, reason) in cases {
         let s = snapshot(Socket::Connected, outcome);
         let ours = Ours {
             cold: 5,
             invalid: None,
-            wanted: 0,
             revisit: None,
             history: None,
             no_other: None,
@@ -243,10 +241,7 @@ fn outcome_words_and_kept_columns() {
         assert_eq!(t.outcome.map(relay_status::Outcome::as_str), Some(word));
         assert_eq!(t.outcome_reason.as_deref(), reason);
         assert_eq!(t.failed_run, i16::MAX, "a count past the column saturates");
-        assert_eq!(
-            (t.wanted, t.cold_bytes, t.seen_on_no_other),
-            (Some(0), Some(5), None)
-        );
+        assert_eq!((t.cold_bytes, t.seen_on_no_other), (Some(5), None));
     }
 }
 
@@ -348,9 +343,9 @@ async fn only_a_running_actor_has_a_share() {
     assert_eq!(shares(&ended), [None, Some(0.0)]);
     assert_eq!(ended[0].row.tick.outcome_reason.as_deref(), Some("timeout"));
 
-    // The row as the earlier process left it, with a probe field and the ids without a body.
+    // The row as the earlier process left it, with a probe field.
     let mut row = of_before[0].row.tick.clone();
-    row.wanted = Some(12);
+    row.probed_at = Some(s(1));
     relay_status::upsert_changed(db.postgres(), s(3), std::slice::from_ref(&row))
         .await
         .unwrap();
@@ -575,7 +570,6 @@ fn no_live_says_its_reason() {
         let ours = Ours {
             cold: 0,
             invalid: None,
-            wanted: 0,
             revisit: reason,
             history: None,
             no_other: None,

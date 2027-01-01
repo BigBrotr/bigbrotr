@@ -407,6 +407,13 @@ impl Date {
         }
     }
 
+    /// The first day of the month that is `n` months later; `None`: after the year 9999.
+    pub fn months_ahead(self, n: u32) -> Option<Date> {
+        let index = i64::from(self.year) * 12 + i64::from(self.month) - 1 + i64::from(n);
+        let year = i32::try_from(index / 12).ok()?;
+        Date::new(year, u32::try_from(index % 12).ok()? + 1, 1)
+    }
+
     /// The first day of the next month.
     pub fn next_month(self) -> Date {
         let (year, month) = if self.month == 12 {

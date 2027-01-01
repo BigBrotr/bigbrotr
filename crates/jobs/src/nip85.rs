@@ -232,7 +232,7 @@ async fn signed(
     }
     let unknown = unknown(job, session, &to.kinds, of.started_ms).await?;
     // The wait for the go-ahead of the governor is in it, so no transaction waits. The signing is one step.
-    let (_turn, mut rows) = run::stream::<Key>(job, sql::load(FLOOR)?, &params, FLOOR).await?;
+    let mut rows = run::stream::<Key>(job, sql::load(FLOOR)?, &params, FLOOR).await?;
     let began = session.pg.transaction().await;
     let tx = began.map_err(pg_failed("begin the signing of a run"))?;
     let mut out = Signing {

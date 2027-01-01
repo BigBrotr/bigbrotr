@@ -14,7 +14,6 @@ use bigbrotr_store::pg::rows::own_events::{
     self, OwnEvent, Publication, Send, Signer, Try, Wanted,
 };
 use bigbrotr_store::pg::rows::rank_run;
-use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::{self, NoLive, Outcome, ReqFilter, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -347,7 +346,6 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         history_bytes: Some(1 << 20),
         served_today: Some(1 << 24),
         cold_bytes: Some(1 << 10),
-        wanted: Some(3634),
         invalid: Some(json!({"bad_sig": 1})),
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
@@ -1120,7 +1118,7 @@ async fn own_event_sends_are_due() {
     assert_eq!(own_events::times(pg, &id(0xaa), 0).await.unwrap(), []);
 }
 
-// Property: what collect writes reaches both engines: the three PostgreSQL tables through the row functions, as the
+// Property: what collect writes reaches both engines: the two PostgreSQL tables through the row functions, as the
 // one PostgreSQL role, which owns them (no grant: docs/spec/code.md#isolation); and a reading as the ClickHouse user
 // collect, whose row that got furthest reads back alone from `readings FINAL`. Source of truth: the owner of each table in
 // pg_tables, and the rows written here.
@@ -1131,19 +1129,14 @@ async fn collect_user_writes() {
     let owned: i64 = pg
         .query_one(
             "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user \
-               AND tablename IN ('refetch', 'governor', 'relay_status')",
+               AND tablename IN ('governor', 'relay_status')",
             &[],
         )
         .await
         .unwrap()
         .get(0);
-    assert_eq!(owned, 3);
+    assert_eq!(owned, 2);
     let (_, r) = host(&db, "collect.example", 1).await;
-    let row = refetch::Row {
-        id: id(9),
-        relays: vec![r[0]],
-    };
-    assert_eq!(refetch::insert(pg, 1, &[row]).await.unwrap(), 1);
     governor::upsert(pg, &gov(DAY_START)).await.unwrap();
     assert_eq!(
         relay_status::upsert_changed(pg, t(DAY_START), &[full_tick(r[0])])
@@ -1151,7 +1144,6 @@ async fn collect_user_writes() {
             .unwrap(),
         1
     );
-    assert_eq!(refetch::read(pg).await.unwrap().len(), 1);
     assert!(governor::read(pg).await.unwrap().is_some());
     assert!(relay_status::read(pg, r[0]).await.unwrap().is_some());
 

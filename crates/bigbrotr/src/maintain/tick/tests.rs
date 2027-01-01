@@ -25,6 +25,7 @@ use crate::alerts::notify::tests::{
 };
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
+use crate::maintain::worker::tests::work;
 use crate::render;
 use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
@@ -40,7 +41,7 @@ const DAY_MS: i64 = 24 * HOUR;
 /// The key `backups` of a test: another number than the default.
 pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
 
-/// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
+/// What the worker of a test takes from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
@@ -50,7 +51,7 @@ pub(in crate::maintain) fn checked() -> Checked {
 }
 
 /// A second store on the pair of `db`, as the admin user of the test engine.
-async fn admin(db: &TempDb) -> Store {
+pub(in crate::maintain) async fn admin(db: &TempDb) -> Store {
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
     let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
@@ -101,14 +102,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         engines: LastLook::default(),
         unproven: None,
         behind: None,
-        jobs: Jobs::new(
-            &[],
-            admin(db).await,
-            db.postgres_url(),
-            checked(),
-            Facts::default(),
-            Default::default(),
-        ),
+        work: work(db, admin(db).await, &[], 1),
     }
 }
 
@@ -406,7 +400,7 @@ async fn collection_paused_is_critical() {
             parts: 87,
             disk_free: free,
         };
-        state = governor::decide(Some((look, guards)), state, false);
+        state = governor::decide(Some((look, guards)), state, None);
         let now = NOW + tick * 300_000;
         let mut g = collect(now, now);
         (g.live, g.bulk, g.guard) = (state.live(), state.bulk, state.disk);
@@ -1114,9 +1108,9 @@ async fn a_job_killed_twice_is_an_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let mut tick = async |ms: i64, row: &str| {
         let pg = db.postgres();
-        let clear = "DELETE FROM job WHERE name = 'maintain:statistics'";
+        let clear = "DELETE FROM job WHERE name = 'maintain:days'";
         pg.execute(clear, &[]).await.unwrap();
-        let put = "INSERT INTO job (name, state, checkpoint) VALUES ('maintain:statistics', 'running', $1::text::jsonb)";
+        let put = "INSERT INTO job (name, state, checkpoint) VALUES ('maintain:days', 'running', $1::text::jsonb)";
         pg.execute(put, &[&row]).await.unwrap();
         row::upsert(pg, &collect(ms, ms)).await.unwrap();
         // The first tick reads how far the jobs are, the second one judges it.
@@ -1477,7 +1471,7 @@ async fn warnings_wake_nobody() {
 fn the_next_try_is_that_of_the_job() {
     let failed = || {
         Standing {
-        job: "monthly",
+        job: "tables",
         table: serde_json::from_value(serde_json::json!({
             "table": "overlap", "waits_for": null, "why": "time", "reason": "it took longer than it may",
             "months": ["2026-11"], "since_ms": NOW, "tries": 1, "tried_ms": NOW, "next_ms": null
@@ -1489,7 +1483,7 @@ fn the_next_try_is_that_of_the_job() {
         job: job.to_owned(),
         at_ms,
     };
-    let jobs = [next("statistics", NOW), next("monthly", NOW + HOUR)];
+    let jobs = [next("days", NOW), next("tables", NOW + HOUR)];
     assert_eq!(tried_at(failed(), &jobs).next_ms, Some(NOW + HOUR));
     assert_eq!(tried_at(failed(), &jobs[..1]).next_ms, None);
     let mut of_census = failed();

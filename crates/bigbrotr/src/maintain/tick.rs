@@ -2,7 +2,7 @@
 //! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
 //! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
 //! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), how far the jobs
-//! are behind (`lag`), the start of a due job (`jobs`), and the status row of maintain. Each step that fails is logged
+//! are behind (`lag`), the worker (`worker`), and the status row of maintain. Each step that fails is logged
 //! and tried again at the next tick: one failed read never stops the others. The clock is the caller's, so a test
 //! drives the tick over any span of time.
 
@@ -15,7 +15,6 @@ use bigbrotr_core::doc::{FailedTable, NextJob, RankStatus, RankSurface, VerdictS
 use bigbrotr_core::num::whole;
 use bigbrotr_core::url::canonical;
 use bigbrotr_jobs::graph;
-use bigbrotr_jobs::io::keep;
 use bigbrotr_jobs::stats::failed::{self, Standing};
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::{ENGINES, LOADED};
@@ -33,6 +32,7 @@ use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, Samples, hour_of};
+use bigbrotr_store::upkeep::told;
 use bigbrotr_store::{Error, Store};
 use tokio::task::JoinHandle;
 
@@ -44,11 +44,12 @@ use crate::alerts::{
 use crate::config::FromKeys;
 use crate::date::unix_ms;
 use crate::heartbeat::silent;
-use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
+use crate::maintain::status_1;
+use crate::maintain::worker::Work;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, FAILED, KEEP, MIGRATION, PENDING, RANK, REFETCH, SETUP,
-    STALE_MS, WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, FAILED, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
+    setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -125,7 +126,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) unproven: Option<String>,
     /// What `lag` read at the tick before; `None` when it read nothing.
     pub(crate) behind: Option<Behind>,
-    pub(crate) jobs: Jobs,
+    pub(crate) work: Work,
 }
 
 /// ClickHouse for one tick. A step may be slow for as long as the engine answers `SELECT 1` beside it and takes the
@@ -256,7 +257,7 @@ impl Maintain<'_> {
         if self.releases() {
             return;
         }
-        let next = self.jobs.release(now);
+        let next = self.work.release(now);
         let Some(last) = self.release.replace(next) else {
             return;
         };
@@ -303,7 +304,7 @@ impl Maintain<'_> {
     }
 
     fn state(&self) -> State {
-        if self.jobs.running() {
+        if self.work.runs() {
             State::Running
         } else {
             State::Idle
@@ -318,7 +319,6 @@ impl Maintain<'_> {
         let now_ms = unix_ms(now);
         // First: the engines on a full disk can be slow or gone, and each other step asks one.
         self.full_disk(now_ms);
-        self.jobs.reap(now_ms).await;
         self.last_row().await;
         let _ = self.status(now, self.state()).await;
         self.schema(now_ms).await;
@@ -344,14 +344,14 @@ impl Maintain<'_> {
                     }
                     if !c.took.is_empty() {
                         tracing::warn!(parts = ?c.took, "ClickHouse can no longer read these parts, which no sync is known to cover: they are out of their tables, in the folder `detached`, and rows can be missing; a rebuild that failed on one goes on now");
-                        self.jobs.part_is_out(now_ms);
+                        self.work.part_is_out();
                     }
                     if !c.queued.is_empty() {
                         tracing::warn!(queued = ?c.queued, "ClickHouse set aside a damaged part of these tables: they are built again");
                     }
                     if !c.runs.is_empty() {
                         tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");
-                        self.jobs.lost_a_run();
+                        self.work.lost_a_run();
                     }
                 }
                 None => {}
@@ -409,7 +409,7 @@ impl Maintain<'_> {
             })
             .ok()
         });
-        // Before the jobs, which read it.
+        // Before the worker, which reads it.
         match engine.of(canon::load_again(self.store)).await {
             Some(Ok(true)) => tracing::info!("the relay map is loaded again"),
             Some(Ok(false)) | None => {}
@@ -417,8 +417,7 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the relay map is not loaded; the next tick loads it again")
             }
         }
-        engine.of(self.jobs.start(self.store, now)).await;
-        engine.of(self.jobs.tell_spills(self.store)).await;
+        engine.of(self.work.goes(self.store)).await;
     }
 
     /// The state of the rules after `e`, and a line of the log for each change.
@@ -467,12 +466,12 @@ impl Maintain<'_> {
             .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
-    /// Holds the shared schema lock while no `migrate` is announced: on an announcement the jobs stop, and it lets go
+    /// Holds the shared schema lock while no `migrate` is announced: on an announcement the worker stops, and it lets go
     /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone
     /// (docs/spec/deploy.md#upgrade).
     async fn schema(&mut self, now_ms: i64) {
         self.waits = false;
-        if self.jobs.gives_way() {
+        if self.work.gives_way() {
             return;
         }
         if let Some(lock) = &self.lock {
@@ -482,7 +481,7 @@ impl Maintain<'_> {
                 Ok(Some(_)) if self.releases() => return,
                 Ok(Some(_)) => {
                     tracing::info!(
-                        "a migrate is announced: maintain stops its jobs and lets go of the schema lock, and evaluates \
+                        "a migrate is announced: maintain stops its worker and lets go of the schema lock, and evaluates \
                          no alert rule and sends no post and no heartbeat until it is done"
                     );
                     true
@@ -494,7 +493,7 @@ impl Maintain<'_> {
             };
             if let Some(lock) = self.lock.take() {
                 let wait = self.lock_wait;
-                self.jobs.give_way(lock, announced, now_ms, wait).await;
+                self.work.give_way(lock, announced, wait).await;
             }
             return;
         }
@@ -524,18 +523,18 @@ impl Maintain<'_> {
         }
     }
 
-    /// The clean stop at `now`: the jobs stop, the answers of the targets that came back go into the alert state, but
+    /// The clean stop at `now`: the worker stops, the answers of the targets that came back go into the alert state, but
     /// not while a `migrate` waits or applies, and the status row says `stopped`. A post whose answer is not stored goes
-    /// again after the next start, and so does a job that stopped. The engine can take minutes to end a statement, so
+    /// again after the next start, and so does a step that stopped. The engine can take minutes to end a statement, so
     /// the wait for it is last.
     pub(crate) async fn stop(&mut self, now: SystemTime) {
-        self.jobs.stop(unix_ms(now)).await;
+        self.work.stop().await;
         self.answers();
         if self.lock.is_some() {
             self.write_alerts().await;
         }
         let _ = self.status(now, State::Stopped).await;
-        self.jobs.cancelled().await;
+        self.work.cancelled().await;
         // Under the schema lock, as beside a `migrate`.
         if let Some(release) = self.release.take() {
             let _ = release.await;
@@ -605,7 +604,7 @@ impl Maintain<'_> {
             tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
         }
         let facts = self.coordination.backup_facts(now).await?;
-        self.jobs.backed_up(facts.done_at);
+        self.work.backed_up(facts.done_at);
         if let Some(done_at) = facts.done_at {
             let seconds = unix_ms(done_at).div_euclid(1_000);
             self.courier.metrics.last_backup.set(seconds);
@@ -785,7 +784,6 @@ impl Maintain<'_> {
                 let age = unsynced.oldest.map_or(0, |ms| now_ms.saturating_sub(ms));
                 (age, unsynced.bytes)
             },
-            scrub_failed: self.jobs.scrub_failed(),
             behind: self.behind.clone(),
             growth_per_day: self
                 .growth(now, engine, &rows)
@@ -794,7 +792,7 @@ impl Maintain<'_> {
         };
         let inputs = alerts::inputs(&rows, &relays, &self.keys, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
-        self.jobs.clock(inputs.clock_offset_s);
+        self.work.clock(inputs.clock_offset_s);
         self.guards = inputs.guards.or(self.guards);
         let held_ms = now_ms - self.locked_ms;
         if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
@@ -815,18 +813,16 @@ impl Maintain<'_> {
     /// The `migration`, the `text_index` and the `rank` of the last status row, once: until ClickHouse answers, the row of
     /// this maintain keeps them (docs/spec/cli.md#migrate).
     async fn last_row(&mut self) {
-        if self.jobs.migration().is_some() {
+        if self.work.is_restored() {
             return;
         }
         match self.coordination.role_statuses().await {
             Ok(rows) => {
                 let last = rows.iter().find(|r| r.role == Role::Maintain);
                 let migration = last.and_then(|r| status::field(r, MIGRATION));
-                self.jobs.restore_migration(migration);
                 let index = last.and_then(|r| status::field(r, TEXT_INDEX));
-                self.jobs.restore_text_index(index);
                 let rank = last.and_then(|r| status::field(r, RANK));
-                self.jobs.restore_ranking(rank);
+                self.work.restore(migration, index, rank);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");
@@ -835,7 +831,7 @@ impl Maintain<'_> {
     }
 
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, a run that waits for space, the tables that failed, the refetches, the last runs of the ranking and
+    /// heavy migration that is not done, a run that waits for space, the tables that failed, the last runs of the ranking and
     /// the text index. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) -> Result<(), String> {
         self.write_status(now, state).await.map_err(|e| {
@@ -846,24 +842,22 @@ impl Maintain<'_> {
 
     async fn write_status(&self, now: SystemTime, state: State) -> Result<(), Error> {
         let mut fields = serde_json::Map::new();
-        let next = self.jobs.next(unix_ms(now));
-        fields.insert("next".into(), serde_json::json!(next));
+        let told = self.work.told(unix_ms(now));
+        fields.insert(told::FIELD.into(), serde_json::json!(told));
+        let next = status_1::next(&told);
+        status_1::write(&told, &next, &mut fields);
         let (notify, heartbeat) = self.courier.on();
-        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.jobs.ranks());
+        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.work.ranks());
         fields.insert(SETUP.into(), serde_json::json!(gaps));
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
-        let migration = self.jobs.migration().flatten();
-        fields.insert(MIGRATION.into(), serde_json::json!(migration));
-        fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
-        let space = self.jobs.waits_for_space();
-        fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
-        let mut rank = self.jobs.ranking();
+        fields.insert(MIGRATION.into(), serde_json::json!(self.work.migration()));
+        let mut rank = self.work.ranking();
         match failed::standing(&self.coordination).await {
             Ok(failed) => {
                 let mut failed: Vec<FailedTable> =
                     failed.into_iter().map(|f| tried_at(f, &next)).collect();
                 // with no seeds no run is wanted, whatever the last one was
-                failed.retain(|f| f.table != graph::RANK || self.jobs.ranks());
+                failed.retain(|f| f.table != graph::RANK || self.work.ranks());
                 rank = rank.map(|rank| ranked(rank, &failed));
                 fields.insert(FAILED.into(), serde_json::json!(failed));
             }
@@ -871,11 +865,8 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the failed tables were not read; the next tick reads them")
             }
         }
-        fields.insert(REFETCH.into(), serde_json::json!(self.jobs.refetches()));
         fields.insert(RANK.into(), serde_json::json!(rank));
-        let keep = self.coordination.queued_args(keep::JOB).await?;
-        fields.insert(KEEP.into(), serde_json::json!(keep));
-        let index = self.jobs.text_index().flatten();
+        let index = self.work.text_index();
         fields.insert(TEXT_INDEX.into(), serde_json::json!(index));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
         fields.insert(WAITS.into(), serde_json::json!(self.waits));

@@ -170,6 +170,8 @@ pub enum Error {
     /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
     /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
     BackupNotFound { detail: String, fix: String },
+    /// The rule of what is kept: the stored one is of another version, or the file gives two levels to one kind.
+    KeepRule { reason: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
     /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on, one step a line.
     PruneRefused { reason: String, fix: String },
@@ -334,6 +336,7 @@ impl fmt::Display for Error {
                 f.write_str(detail)
             }
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
+            Error::KeepRule { reason } => write!(f, "the rule of what is kept: {reason}"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
             Error::PruneNoRoom { detail, .. } | Error::PruneIndexIncomplete { detail, .. } => {
@@ -415,6 +418,7 @@ impl std::error::Error for Error {
             | Error::BackupFailed { .. }
             | Error::RestoreFailed { .. }
             | Error::BackupNotFound { .. }
+            | Error::KeepRule { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }

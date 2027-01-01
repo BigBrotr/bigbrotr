@@ -31,17 +31,17 @@ use std::net::IpAddr;
 use std::ops::{Deref, RangeInclusive};
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
+use bigbrotr_core::keep::{self, Events, Stored};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::path::{census_gap, collect_gap};
-use bigbrotr_core::policy::EPHEMERAL;
+use bigbrotr_core::policy::{EPHEMERAL, Selector};
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
-use bigbrotr_core::{Level, PubKey};
+use bigbrotr_core::{Kind, Level, PubKey};
 use bigbrotr_jobs::io::in_cli_service;
-use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST, Stays};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
@@ -119,7 +119,7 @@ pub(crate) struct Config {
     pub(crate) relays: Relays,
     pub(crate) networks: Vec<Network>,
     pub(crate) since: Since,
-    pub(crate) keep: Keep,
+    pub(crate) keep: Kept,
     /// `default` and `[collect.kinds]`.
     pub(crate) kinds: Kinds,
     pub(crate) max_event_size: u64,
@@ -184,7 +184,7 @@ impl Default for Config {
             relays: Relays::Discovered,
             networks: vec![Network::Clearnet],
             since: Since::All,
-            keep: Keep::default(),
+            keep: Kept::default(),
             kinds: Kinds::default(),
             max_event_size: MAX_EVENT_SIZE,
             auth: false,
@@ -231,15 +231,49 @@ impl Config {
         }
     }
 
-    /// What history asks: from `since`, and nothing below the first month that a duration in `keep` keeps
-    /// (docs/spec/collect.md#history-asks). The months that `keep` removed are in the record alone.
+    /// The rule that the file asks for on the day `today`. A `since` of days is a date, which moves at each start.
+    pub(crate) fn rule(&self, today: Date) -> keep::Keep {
+        let kinds = self.kinds.policy().runs().map(|(run, level)| {
+            let stored = match level {
+                Level::Skip => Stored::Nothing,
+                Level::Meta | Level::Lean => Stored::WithoutText,
+                Level::Full => Stored::Whole,
+            };
+            (
+                Selector::Range(Kind(*run.start()), Kind(*run.end())),
+                stored,
+            )
+        });
+        let of_since = || {
+            let since = match (self.since, self.since.resolve(today)) {
+                (Since::Back(n, Unit::Months), _) => keep::Since::Months(n),
+                (Since::Back(n, Unit::Years), _) => keep::Since::Months(n.saturating_mul(12)),
+                (_, Window::All) => keep::Since::All,
+                (_, Window::LiveOnly) => return Events::New,
+                (_, Window::From(day)) => keep::Since::Day(day),
+            };
+            Events::Since(since)
+        };
+        keep::Keep {
+            events: self.keep.limit.unwrap_or_else(of_since),
+            text: keep::Since::All,
+            text_max: self.kinds.content_max,
+            kinds: kinds.collect(),
+            others: Stored::Whole,
+        }
+    }
+
+    /// What history asks for the numbers of `config check`: from `since`, and no month that `keep` does not keep.
     pub(crate) fn asks(&self, today: Date) -> Window {
         let window = self.since.resolve(today);
         let Some(since) = window.first_s() else {
             return window;
         };
-        let now = Duration::from_secs(Window::From(today).first_s().unwrap_or(0));
-        match (self.keep).bottom(since, Stays::by_calendar(UNIX_EPOCH + now)) {
+        let oldest = match self.keep.limit {
+            Some(Events::Since(months)) => months.oldest(today),
+            _ => 0,
+        };
+        match since.max(oldest) {
             0 => Window::All,
             s => i64::try_from(s / 86_400).map_or(window, |day| Window::From(Date::from_days(day))),
         }
@@ -290,6 +324,25 @@ impl Config {
         match &self.relays {
             Relays::Discovered => lookup::Relays::Discovered,
             Relays::Listed(list) => lookup::Relays::List(list.clone()),
+        }
+    }
+}
+
+/// The shortest time in `keep`, in months.
+const NEWEST: u32 = 3;
+
+/// `keep` of `[collect]`: as the file has it, and what it means; `None`: `"off"`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub(crate) written: String,
+    pub(crate) limit: Option<Events>,
+}
+
+impl Default for Kept {
+    fn default() -> Kept {
+        Kept {
+            written: "off".to_owned(),
+            limit: None,
         }
     }
 }
@@ -2034,7 +2087,7 @@ impl File {
     }
 
     /// `keep`: `"off"`, a duration in months or years from 3 months on, or a size.
-    fn keep(&mut self, item: &Item<'_>) -> Option<Keep> {
+    fn keep(&mut self, item: &Item<'_>) -> Option<Kept> {
         let key = "collect.keep";
         let fix = "write \"off\", a duration such as \"18 months\" or a size such as \"400GB\"";
         let fixes = Fixes {
@@ -2044,13 +2097,13 @@ impl File {
         };
         let text = self.unit_text(key, item, &fixes)?;
         if text == "off" {
-            return Some(Keep::default());
+            return Some(Kept::default());
         }
         let Some(back) = duration(text) else {
             let bytes = self.unit_size(key, item, (text, text), &fixes)?;
-            return Some(Keep {
+            return Some(Kept {
                 written: size::text(bytes),
-                limit: Limit::Size(bytes),
+                limit: Some(Events::Size(bytes)),
             });
         };
         let months = match back {
@@ -2072,9 +2125,9 @@ impl File {
             other => other,
         };
         match checked {
-            Ok(n) => Some(Keep {
+            Ok(n) => Some(Kept {
                 written: back.to_string(),
-                limit: Limit::Months(n),
+                limit: Some(Events::Since(keep::Since::Months(n))),
             }),
             Err((rule, why)) => {
                 let message = format!("{}: {why}", self.said(key, item));

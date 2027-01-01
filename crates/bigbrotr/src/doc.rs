@@ -234,8 +234,6 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) traffic: Option<TrafficPlan>,
     /// `null` when the file has an error.
     pub(crate) estimate: Option<EstimateDoc>,
-    /// `null` with `keep = "off"`, or when the file has an error.
-    pub(crate) keep: Option<KeepPlan>,
     /// `null` with `enabled = false` in `[census.publish]`, or when the file has an error.
     pub(crate) publish: Option<PublishPlan>,
     /// `null` with no `[rank] seeds`, or when the file has an error.
@@ -283,31 +281,6 @@ pub(crate) struct Install {
     pub(crate) changes: Vec<Change>,
     /// `deploy::env::public_name`.
     pub(crate) public_name: Option<String>,
-}
-
-// docs/spec/config.md#keep.
-/// What `keep` takes from the record.
-#[derive(Debug, Default, Serialize, JsonSchema)]
-pub(crate) struct KeepPlan {
-    /// The value as the file writes it: `18 months`, `390GB`.
-    pub(crate) written: String,
-    /// The record was read. `false`: what depends on it is `null`.
-    pub(crate) read: bool,
-    /// The first `created_at` month that stays, `YYYY-MM`; `null` with a size while the record holds no month.
-    pub(crate) first_kept: Option<String>,
-    /// The next month that goes, and the time from which maintain removes it; `null` when no month goes.
-    pub(crate) next: Option<bigbrotr_core::doc::KeepNext>,
-    /// With a size: the bytes by which the data stays above it once every month that goes is gone (estimate).
-    pub(crate) above_bytes: Option<u64>,
-    /// With a size: the bytes of removed months that are still in the locators; a rebuild or a merge frees them.
-    pub(crate) waiting_bytes: Option<u64>,
-    /// The bytes of the 3 newest months and of the kinds 0, 3, 5, 62 and 10002, which never go, when they alone are above
-    /// the size: no month goes.
-    pub(crate) stays_bytes: Option<u64>,
-    /// With a size: the free space when the ClickHouse data reaches it.
-    pub(crate) free_at_size_bytes: Option<u64>,
-    /// The free space at which history stops when the largest month is a month of these events.
-    pub(crate) history_guard_bytes: Option<u64>,
 }
 
 // docs/spec/nip66.md#enable.
@@ -795,7 +768,6 @@ impl ConfigCheckDoc {
             hash: checked.hash,
             values: checked.values,
             registry_relays: around.relays,
-            keep: around.keep,
             publish: around.publish,
             rank: around.rank,
             memory,

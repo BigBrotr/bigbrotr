@@ -20,11 +20,10 @@ use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
 use crate::config::exposed::{ExposedDoc, MARKED};
 use crate::config::{Cause, Finding, NO_FILE, Setting, kinds};
-use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    ConfigCheckDoc, EstimateDoc, KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan,
-    SearchPlan, Source,
+    ConfigCheckDoc, EstimateDoc, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan,
+    Source,
 };
 use crate::site::here;
 
@@ -142,9 +141,6 @@ fn costs(s: &mut String, doc: &ConfigCheckDoc) {
         last.push_str(" (estimate)");
     }
     summary(s, style, "traffic", &traffic);
-    if let Some(keep) = &doc.keep {
-        summary(s, style, "keep", &keep_lines(keep));
-    }
 }
 
 /// `0 errors, 1 warning in bigbrotr.toml. The roles can run with it.`
@@ -857,9 +853,6 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         );
         summary(s, style, "search", &lines);
     }
-    if let Some(keep) = &doc.keep {
-        summary(s, style, "keep", &keep_lines(keep));
-    }
 }
 
 /// What the share of collect holds, and the relays that it reads live.
@@ -1282,49 +1275,6 @@ fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
     ]
 }
 
-/// The first month that stays, the next one that goes, and what a size leaves free.
-fn keep_lines(k: &KeepPlan) -> Vec<String> {
-    let first = match &k.first_kept {
-        Some(month) => format!("{month} is the first month kept"),
-        None if k.read => "the record holds no month yet".to_owned(),
-        None => "the first month kept is not known here".to_owned(),
-    };
-    let mut lines = vec![format!("{} → {first}", k.written)];
-    if k.first_kept.is_some() && k.free_at_size_bytes.is_none() {
-        // A duration: the first month of a size is the oldest one that the record holds now.
-        lines.push("history asks no month before it, whatever since says,".to_owned());
-        lines.push("but for the newest profiles, contact and relay lists".to_owned());
-    }
-    match &k.next {
-        Some(next) => lines.push(format!(
-            "{} goes on {}",
-            next.month,
-            Date::from_days(next.at_ms.div_euclid(86_400_000))
-        )),
-        None if k.first_kept.is_some() => lines.push("no month goes now".to_owned()),
-        None => {}
-    }
-    if let Some(bytes) = k.waiting_bytes {
-        lines.push(format!(
-            "{} of removed months are still on the disk",
-            disk_size(bytes)
-        ));
-    }
-    if let (Some(free), Some(guard)) = (k.free_at_size_bytes, k.history_guard_bytes) {
-        lines.push(format!(
-            "{} free when the data reaches it;",
-            disk_size(free)
-        ));
-        lines.push(format!(
-            "history stops at {} free (estimate)",
-            disk_size(guard)
-        ));
-    }
-    lines.push("after a rebuild relay_span, author_kind and".to_owned());
-    lines.push("author_relay cover only the months still in the record".to_owned());
-    lines
-}
-
 /// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
 fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     let (Some(m), Some(c), Some(d)) = (&doc.memory, &doc.collect, &doc.disk) else {
@@ -1409,30 +1359,6 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     ] {
         if let Some(v) = v {
             let _ = writeln!(s, "estimate.{k}\t{v}\tcomputed");
-        }
-    }
-    if let Some(keep) = &doc.keep {
-        let of_text = [
-            ("first_kept", keep.first_kept.clone()),
-            ("next_month", keep.next.as_ref().map(|n| n.month.clone())),
-        ];
-        let of_number = [
-            (
-                "next_at_ms",
-                keep.next.as_ref().map(|n| n.at_ms.to_string()),
-            ),
-            ("above_bytes", keep.above_bytes.map(|n| n.to_string())),
-            ("waiting_bytes", keep.waiting_bytes.map(|n| n.to_string())),
-            ("stays_bytes", keep.stays_bytes.map(|n| n.to_string())),
-            (
-                "free_at_size_bytes",
-                keep.free_at_size_bytes.map(|n| n.to_string()),
-            ),
-        ];
-        for (k, v) in of_text.into_iter().chain(of_number) {
-            if let Some(v) = v {
-                let _ = writeln!(s, "keep.{k}\t{v}\tcomputed");
-            }
         }
     }
     if let Some(why) = &e.bytes_unknown {

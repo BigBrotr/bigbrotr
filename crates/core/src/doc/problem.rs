@@ -212,9 +212,6 @@ problem_types! {
     PruneRefused = "prune-refused", 400,
         "The prune refuses its input.",
         "Change what `fix` names.";
-    RefetchRefused = "refetch-refused", 400,
-        "The refetch refuses its input.",
-        "Change what `fix` names.";
     MigrateRefused = "migrate-refused", 400,
         "The migration refuses its input.",
         "Change what `fix` names.";

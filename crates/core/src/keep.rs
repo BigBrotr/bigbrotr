@@ -64,6 +64,17 @@ pub struct Keep {
     pub others: Stored,
 }
 
+impl Keep {
+    /// Everything, for ever: what an installation without a rule has kept.
+    pub const ALL: Keep = Keep {
+        events: Events::Since(Since::All),
+        text: Since::All,
+        text_max: None,
+        kinds: Vec::new(),
+        others: Stored::Whole,
+    };
+}
+
 /// What a person removed: it stays away, whoever brings it again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Removed {

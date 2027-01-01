@@ -9,10 +9,11 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::clock;
+use bigbrotr_core::keep::Events;
 use bigbrotr_core::time::Partition;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
@@ -21,6 +22,7 @@ use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, History, Live};
 use crate::pg::rows::{governor as row, role_status};
 use crate::transfer::{MonthCount, Received};
+use crate::upkeep::keep;
 use crate::writer::Lane;
 use crate::{Error, Store, ch_error, partition};
 
@@ -87,9 +89,9 @@ impl State {
     }
 }
 
-/// The state after a tick that saw `seen` in the state `now`; `None`: ClickHouse did not answer. `quota_used`: history used
-/// what has come of its traffic of the day.
-pub fn decide(seen: Option<(Look, Guards)>, now: State, quota_used: bool) -> State {
+/// The state after a tick that saw `seen` in the state `now`; `None`: ClickHouse did not answer. `spent`: what history has
+/// none of for now, the size of the record or what has come of its traffic of the day.
+pub fn decide(seen: Option<(Look, Guards)>, now: State, spent: Option<History>) -> State {
     let Some((look, guards)) = seen else {
         return State {
             history: History::Engine,
@@ -107,8 +109,7 @@ pub fn decide(seen: Option<(Look, Guards)>, now: State, quota_used: bool) -> Sta
         history: match disk {
             Disk::Collection | Disk::History => History::Disk,
             Disk::None if !has_room => History::Parts,
-            Disk::None if quota_used => History::Traffic,
-            Disk::None => History::Goes,
+            Disk::None => spent.unwrap_or(History::Goes),
         },
         bulk: match disk {
             Disk::Collection => Bulk::Stop,
@@ -248,6 +249,23 @@ async fn read_engine(
     Ok((partitions, Refused { uptime, inserts }, volume, refusal))
 }
 
+/// Whether the record is at the size that the rule in force gives it. History that waits for that goes on a hundredth below
+/// it, so it does not flip at each merge.
+async fn at_size(
+    store: &Store,
+    partitions: &[PartitionSize],
+    history: History,
+) -> Result<bool, Error> {
+    let Some(Events::Size(size)) = keep::read(store).await?.map(|rule| rule.keep.events) else {
+        return Ok(false);
+    };
+    let goes_on = match history {
+        History::Size => size - size / 100,
+        _ => size,
+    };
+    Ok(keep::used(partitions) > goes_on)
+}
+
 fn int(x: u64) -> i64 {
     i64::try_from(x).unwrap_or(i64::MAX)
 }
@@ -273,19 +291,6 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     // Boxed: every caller of the go-ahead would hold the row in its own future.
     Box::pin(asked(store, disk_free_min, go_ahead_at)).await
-}
-
-/// The go-ahead of a job that gives no way to a late live, because it is short and an answer waits for it
-/// (docs/spec/flow.md#jobs-wait).
-pub async fn go_ahead_beside_live(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
-    let of = |row: Option<&row::Governor>, now| {
-        let word = row.and_then(|row| row.stages["store"][GIVES_WAY].as_str());
-        match (go_ahead_at(row, now), word.and_then(Bulk::of_word)) {
-            (Bulk::Pause, Some(word)) if row.is_some_and(|row| fresh(row, now)) => word,
-            (told, _) => told,
-        }
-    };
-    asked(store, disk_free_min, of).await
 }
 
 async fn asked(
@@ -351,38 +356,27 @@ pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<b
     Ok(guards.disk(volume.free, Disk::History) != Disk::None)
 }
 
-/// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,
-/// so a job that waits for a turn goes between two of them. The first that asks goes first.
-#[derive(Debug, Default)]
-pub struct Turns(Mutex<()>);
-
-/// A turn, until its drop.
-pub type Turn<'t> = MutexGuard<'t, ()>;
-
-impl Turns {
-    pub async fn take(&self) -> Turn<'_> {
-        self.0.lock().await
-    }
+/// What a job does when the disk has no room for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Full {
+    /// It waits for room: a person started it, and sees it.
+    #[default]
+    Waits,
+    /// It ends at the history guard, and the worker comes back to it: what frees the disk is work of the same worker.
+    Ends,
+    /// It goes on down to the collection guard, and ends there: the numbers of a day are small, and a day that is not
+    /// counted now is counted late for good.
+    EndsLast,
 }
 
-/// The turn of one step of a bulk job that has the go-ahead; `None` with no `turns`, for a job that shares the engine
-/// with no other one of its process. `days`: the job is the one of the daily statistics, which `Bulk::Days` lets go on
-/// past the history guard. The error is what the governor said: ask again later. The turn comes first, so the go-ahead
-/// is as new as the step, and a wait for the go-ahead holds no turn.
-pub async fn may_start<'t>(
-    store: &Store,
-    disk_free_min: DiskFreeMin,
-    turns: Option<&'t Turns>,
-    days: bool,
-) -> Result<Option<Turn<'t>>, Bulk> {
-    let turn = match turns {
-        Some(turns) => Some(turns.take().await),
-        None => None,
-    };
-    match go_ahead(store, disk_free_min).await {
-        Bulk::MayStart => Ok(turn),
-        Bulk::Days if days => Ok(turn),
-        bulk => Err(bulk),
+impl Full {
+    /// Whether the next step starts after `told`, or the job ends there; `None`: it waits.
+    pub fn starts(self, told: Bulk) -> Option<bool> {
+        match (told, self) {
+            (Bulk::MayStart, _) | (Bulk::Days, Full::EndsLast) => Some(true),
+            (Bulk::Pause, _) | (Bulk::Days | Bulk::Stop, Full::Waits) => None,
+            (Bulk::Days, Full::Ends) | (Bulk::Stop, Full::Ends | Full::EndsLast) => Some(false),
+        }
     }
 }
 
@@ -546,8 +540,10 @@ impl Governor {
             month = month.with_census(MonthCount::kept(Some(&census), at));
         }
         self.month = Some(month);
+        let mut is_at_size = false;
         let seen = match read(store).await {
             Ok(r) => {
+                is_at_size = at_size(store, &r.partitions, self.state.history).await?;
                 let look = self.look(&r);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
                 let guards = self.guards(r.volume, sizes.disk_free_min_bytes);
@@ -564,7 +560,11 @@ impl Governor {
                 None
             }
         };
-        let next = decide(seen, self.state, month.waits(cap, at));
+        let spent = match is_at_size {
+            true => Some(History::Size),
+            false => month.waits(cap, at).then_some(History::Traffic),
+        };
+        let next = decide(seen, self.state, spent);
         if next != self.state {
             tracing::info!(
                 history = next.history.as_str(),

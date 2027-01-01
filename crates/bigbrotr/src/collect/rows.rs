@@ -69,8 +69,6 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
-    /// The rows of `refetch` of each relay, as the runner read them last (`relay_status.wanted`).
-    wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The address that the last live socket of each relay reached; none behind a proxy.
@@ -276,15 +274,6 @@ impl Board {
     /// What the plan says of the history of each relay that it knows.
     pub(super) fn history(&self, states: BTreeMap<RelayId, HistoryState>) {
         *self.history_of() = states;
-    }
-
-    fn wanted(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
-        self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The rows of `refetch` of each relay.
-    pub(super) fn refetches(&self, rows: HashMap<RelayId, u64>) {
-        *self.wanted() = rows;
     }
 
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
@@ -537,7 +526,6 @@ impl Rows {
         let cold = Lanes::each(|lane| self.cold.of(lane).borrow().clone());
         let cold_of = |relay| cold.both().iter().filter_map(|c| c.relays.get(relay)).sum();
         let shares = self.shares.of(unix_ms(at));
-        let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
         let history = self.board.history_of().clone();
         let mut invalid = self.board.invalid_on(at);
@@ -548,7 +536,6 @@ impl Rows {
                 let ours = Ours {
                     cold: cold_of(relay),
                     invalid: invalid.remove(relay),
-                    wanted: wanted.get(relay).copied().unwrap_or(0),
                     revisit: revisit.get(relay).copied(),
                     history: history.get(relay).copied(),
                     no_other: shares
@@ -816,7 +803,6 @@ fn values_left(
 struct Ours {
     cold: u64,
     invalid: Option<serde_json::Value>,
-    wanted: u64,
     revisit: Option<relays::Reason>,
     history: Option<HistoryState>,
     no_other: Option<f64>,
@@ -867,10 +853,6 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.silence_closes = Some(i32::try_from(s.silence_closes).unwrap_or(i32::MAX));
     t.cold_bytes = Some(int(ours.cold));
     t.invalid = ours.invalid;
-    // Empty for a relay that no refetch asked.
-    if ours.wanted > 0 || t.wanted.is_some() {
-        t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
-    }
     if ours.history.is_some() {
         t.history = ours.history;
     }

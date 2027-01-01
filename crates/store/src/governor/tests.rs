@@ -170,7 +170,7 @@ fn decides_by_the_table() {
         ),
     ];
     for (case, now, seen, quota_used, want) in cases {
-        let next = decide(seen, now, quota_used);
+        let next = decide(seen, now, quota_used.then_some(Traffic));
         assert_eq!(next, want, "{case}");
         let is_closed = next.live() == Live::Closed;
         assert_eq!(is_closed, next.disk == Disk::Collection, "{case}");
@@ -189,7 +189,7 @@ proptest! {
         let mut state = State::START;
         let (mut guarded, mut went) = (false, false);
         for (look, quota_used) in ticks {
-            state = decide(look.and_then(|(parts, free)| seen(parts, free)), state, quota_used);
+            state = decide(look.and_then(|(parts, free)| seen(parts, free)), state, quota_used.then_some(History::Traffic));
             went = look.is_some_and(|(parts, free)| {
                 guarded = free < 300 || guarded && free < 312;
                 !guarded && !quota_used && parts <= if went { 600 } else { 300 }

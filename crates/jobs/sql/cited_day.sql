@@ -1,9 +1,13 @@
 -- The events that most pubkeys cited on a day, for each day from {a} to {b}: the first 1,000 of any citation, and of each kind of it.
 -- What was said of these days before is taken away. A citing event names one event: a reply its parent, by the marker or else the
 -- last e tag (NIP-10), a reaction the last one (NIP-25), a repost and a zap the first one; and up to 100 quotes. A zap is of the
--- pubkey that paid, as the request in the receipt says.
+-- pubkey that paid, as the request in the receipt says. A day of which the rule of what is kept took citations stays as it was: the
+-- events that are left say less.
 INSERT INTO cited_day (number, month, day, event_id, pubkeys, replies, reactions, reposts, quotes, zaps)
 WITH
+  d -> arrayExists(t -> (d + 1) * 86400 > t.1 AND (d + 1) * 86400 <= t.2
+                        AND arrayExists(k -> arrayExists(c -> c BETWEEN k.1 AND k.2, [1, 6, 7, 16, 1111, 9735]), t.3),
+                   CAST({taken:String}, 'Array(Tuple(UInt64, UInt64, Array(Tuple(UInt16, UInt16))))')) AS is_cut,
   names AS (
     SELECT created_at, kind,
            if(kind = 9735, unhex(JSONExtractString(arrayFirst(t -> t[1] = 'description', tags)[2], 'pubkey')), toString(pubkey)) AS who,
@@ -15,7 +19,7 @@ WITH
            arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), known) AS quotes
     FROM events FINAL
     WHERE kind IN (1, 6, 7, 16, 1111, 9735) AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND insert_day <= {day:UInt16}
-      AND toUInt32(_partition_id) NOT IN {closed:Array(UInt32)}),
+      AND toUInt32(_partition_id) NOT IN {closed:Array(UInt32)} AND NOT is_cut(toUInt64(intDiv(least(created_at, 4294967295), 86400)))),
   by_event AS (
     SELECT intDiv(least(created_at, 4294967295), 86400) AS day, toFixedString(unhex(x.2), 32) AS event_id,
            any(multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1, toYYYYMM(toDateTime(created_at, 'UTC')))) AS month,
@@ -35,6 +39,6 @@ FROM (
   UNION ALL
   SELECT month, day, event_id, [-pubkeys, -replies, -reactions, -reposts, -quotes, -zaps] FROM cited_day
   WHERE day BETWEEN intDiv(least({a:UInt64}, 4294967295), 86400) AND intDiv(least({b:UInt64}, 4294967295), 86400)
-    AND month NOT IN {closed:Array(UInt32)} AND number IN {stand:Array(UInt32)})
+    AND month NOT IN {closed:Array(UInt32)} AND number IN {stand:Array(UInt32)} AND NOT is_cut(toUInt64(day)))
 GROUP BY month, day, event_id
 HAVING pubkeys != 0 OR replies != 0 OR reactions != 0 OR reposts != 0 OR quotes != 0 OR zaps != 0

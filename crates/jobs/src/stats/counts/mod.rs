@@ -100,8 +100,6 @@ fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str]
 
 const LOCK: &str = "counts";
 const WORKING: [&str; 3] = ["touched", "changed", "pubkeys_changed"];
-/// What removes a month whole: its numbers stay as they are, for nobody can count them again.
-const CLOSES: &[&str] = &["months", "keep"];
 /// Every so many days a month is counted from nothing.
 const MONTH_EVERY: u16 = 7;
 /// So many days after its end, the days of a month have one number, that of its last day.
@@ -113,6 +111,8 @@ const PUBKEY_DAYS: u64 = 7_000_000;
 const HOUR: u64 = 3_600;
 /// After a count of the open day the next one waits an hour, and at least so many times as long as it took.
 const OPEN_RESTS: u64 = 10;
+/// The question where the counts stand.
+const LAST: &str = "counts_last";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Count {
@@ -186,6 +186,10 @@ struct Standing {
     /// Removed whole, so never counted from nothing. The profiles, lists and requests of such a month stay and go on each
     /// night; to count them alone from nothing, each result would need one more key column, for this case only.
     closed_months: Vec<u32>,
+    /// The rule of what is kept took a part of them: never counted from nothing either, and what comes in goes on.
+    cut_months: Vec<u32>,
+    /// What the rule took: with a wider rule it comes in again, and its numbers are there.
+    taken: String,
 }
 
 /// The count that is due: the next closed day, one at a time, because what was true on a day is not what is true some
@@ -250,6 +254,14 @@ fn second_of(at: SystemTime) -> u64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// The first insert day that the counts lack; 0 before the first closed day is counted, as a count of the open day is no
+/// base for the next one.
+pub async fn lacks(job: Job<'_>) -> Result<u16, Error> {
+    let last: Option<Last> = read(job, sql::load(LAST)?, &[], LAST).await?.pop();
+    let last = last.filter(|last| !last.is_open);
+    Ok(last.map_or(0, |last| last.day.saturating_add(1)))
+}
+
 /// Whether `run` has work at `now`.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
@@ -280,8 +292,8 @@ pub async fn run(job: Job<'_>, now: SystemTime, most: u64) -> Result<Option<Done
 }
 
 async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Standing, Error> {
-    const LAST: &str = "counts_last";
     const OLD: &str = "counts_old";
+    const TAKEN: &str = "counts_taken";
     let last: Option<Last> = read(job, sql::load(LAST)?, &[], LAST).await?.pop();
     let (open, last) = match last {
         Some(last) if last.is_open => (Some(last), None),
@@ -299,20 +311,22 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         let wait = HOUR.max(OPEN_RESTS * open.ended.saturating_sub(open.until));
         second_of(now) >= open.ended + wait
     });
-    let closed_months: Vec<u32> = removed(job, CLOSES)
-        .await?
-        .into_iter()
-        .map(|(m, _)| m)
-        .collect();
+    let removed = removed(job).await?;
+    let of = |is_whole| removed.iter().filter(move |r| r.1 == is_whole).map(|r| r.0);
+    let (closed_months, cut_months): (Vec<u32>, Vec<u32>) =
+        (of(true).collect(), of(false).collect());
     // Also a month of which a result lost every row. The kinds with a partition of their own stand in their months.
     let sql = "SELECT DISTINCT toUInt32(partition) AS month FROM system.parts \
                WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
-               AND month NOT IN {closed:Array(UInt32)} AND month != {standing:UInt32} ORDER BY month";
+               AND month NOT IN {lost:Array(UInt32)} AND month != {standing:UInt32} ORDER BY month";
     let tables = RESULTS.iter().map(|(table, ..)| *table);
     let tables: Vec<&str> = tables.chain(["copy_changes"]).collect();
     let params = [
         ("tables", tables.into()),
-        ("closed", closed_months.clone().into()),
+        (
+            "lost",
+            removed.iter().map(|r| r.0).collect::<Vec<_>>().into(),
+        ),
         ("standing", OF_STANDING.into()),
     ];
     let months = read(job, sql, &params, "counts_months").await?;
@@ -329,6 +343,8 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         removal: doctor::last_removal(job.store).await?,
         months,
         closed_months,
+        cut_months,
+        taken: (read(job, sql::load(TAKEN)?, &[], TAKEN).await?.pop()).unwrap_or_default(),
     })
 }
 
@@ -392,6 +408,7 @@ async fn one(
         ("stand", last.numbers.clone().into()),
         ("until", until.into()),
         ("closed", standing.closed_months.clone().into()),
+        ("taken", standing.taken.as_str().into()),
         ("month", month.into()),
         ("a", (*time.start()).into()),
         ("b", (*time.end()).into()),
@@ -457,10 +474,12 @@ async fn one(
             "t.month = {month:UInt32} AND t.month NOT IN {closed:Array(UInt32)}",
         ),
     ];
-    let again: Vec<u32> = match month {
+    let mut again: Vec<u32> = match month {
         Some(month) => vec![month],
         None => read(job, sql::load(AGAIN)?, &params, AGAIN).await?,
     };
+    // What the rule took of it would leave its numbers.
+    again.retain(|month| !standing.cut_months.contains(month));
     for &m in &again {
         let time = Partition::new(m)
             .ok_or(Error::NoMonth { month: m })?

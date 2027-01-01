@@ -435,7 +435,7 @@ impl Run<'_> {
         columns: &str,
         parts: impl Iterator<Item = Vec<u8>> + Clone,
     ) -> Result<(), Error> {
-        let _turn = may_start(self.job).await?;
+        may_start(self.job).await?;
         self.session.prove().await?;
         let sql = format!("INSERT INTO {table} {columns} FORMAT RowBinary");
         let body = |insert: InsertFormatted| async {
@@ -465,10 +465,9 @@ impl Run<'_> {
             }))
         });
         let params = [("run", run.into())];
-        let (turn, mut pairs) = run::stream(self.job, sql::load(PAIRS)?, &params, PAIRS).await?;
+        let mut pairs = run::stream(self.job, sql::load(PAIRS)?, &params, PAIRS).await?;
         let taken = edges.take(&mut pairs).await;
         taken.map_err(run::failed(PAIRS))?;
-        drop(turn);
         edges.end().await.map_err(Error::Graph)
     }
 

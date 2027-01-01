@@ -1,0 +1,345 @@
+//! Act C: what the rule in force does not keep leaves the record. An old month goes as a partition, a kind by its rows, and
+//! a text is taken out of its event. Nothing remembers how far it came: each step asks the record what does not fit, so a
+//! kill costs the step that ran, and every step can be done twice.
+//!
+//! The copies of an event go before the event: without it nobody can name them any more.
+
+use std::time::SystemTime;
+
+use bigbrotr_core::keep::Rule;
+use bigbrotr_core::policy::STANDING;
+use bigbrotr_core::time::Partition;
+use bigbrotr_core::{Kind, Level};
+
+use crate::disk::{self, DiskFreeMin, PartitionSize};
+use crate::door::{self, NotRead};
+use crate::ops::bulk::Ids;
+use crate::partition::OF_STANDING;
+use crate::upkeep::{Turn, Waits};
+use crate::{Error, Store, ch_error};
+
+/// The tables that lead to an event, each with the kind and the time of it and with no partition by month.
+pub(crate) const INDEXES: [&str; 6] =
+    ["ids", "lists", "tags", "by_time", "by_author", "by_arrival"];
+/// The tables of a month, the copies first.
+const RECORD: [&str; 2] = ["copy_changes", "events"];
+/// The kind of the query ids of these statements, by which `bulk::cancel` finds them.
+const KIND: &str = "fit";
+const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+
+/// What a rule does not keep, as conditions on a row with `kind` and `created_at`. `None`: it keeps all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Misfit {
+    /// Of the rows that go whole. Of `events`, of a copy and of an index the same.
+    pub gone: Option<String>,
+    /// Of the rows of `events` whose text goes; it reads `content_len` too, and never the text.
+    pub bare: Option<String>,
+}
+
+impl Misfit {
+    /// The same answer as `Rule::stored` gives for one event, but for what a person removed by name.
+    pub fn of(rule: &Rule) -> Misfit {
+        let ages = format!(
+            "kind NOT IN ({})",
+            STANDING.map(|k| k.0.to_string()).join(", ")
+        );
+        let old = |from: u64| (from > 0).then(|| format!("({ages} AND created_at < {from})"));
+        let (mut gone, mut bare, mut long) = (Vec::new(), Vec::new(), Vec::new());
+        let policy = rule.kinds();
+        for kind in (0..=u16::MAX).map(Kind) {
+            let level = policy.level(kind);
+            let run = match level {
+                Level::Skip => &mut gone,
+                Level::Lean | Level::Meta => &mut bare,
+                Level::Full => match policy.content_max(kind) {
+                    Some(most) => {
+                        extend(&mut long, kind.0, most);
+                        continue;
+                    }
+                    None => continue,
+                },
+            };
+            extend(run, kind.0, 0);
+        }
+        let kinds = |runs: Vec<Run>| runs.into_iter().map(|run| run.sql());
+        let any = |parts: Vec<String>| (!parts.is_empty()).then(|| parts.join(" OR "));
+        let long = long
+            .into_iter()
+            .map(|run| format!("({} AND content_len > {})", run.sql(), run.most));
+        let gone = old(rule.events_from())
+            .into_iter()
+            .chain(kinds(gone))
+            .collect();
+        let bare = old(rule.text_from())
+            .into_iter()
+            .chain(kinds(bare))
+            .chain(long)
+            .collect();
+        let gone = any(gone);
+        // An event that goes needs no text taken out of it first.
+        let stays = (gone.as_ref()).map_or_else(String::new, |gone| format!(" AND NOT ({gone})"));
+        Misfit {
+            bare: any(bare).map(|bare| format!("content_len > 0{stays} AND ({bare})")),
+            gone,
+        }
+    }
+}
+
+/// The kinds from `first` to `last`, whose text is at most `most` bytes.
+struct Run {
+    first: u16,
+    last: u16,
+    most: u32,
+}
+
+impl Run {
+    fn sql(&self) -> String {
+        match self.first == self.last {
+            true => format!("kind = {}", self.first),
+            false => format!("kind BETWEEN {} AND {}", self.first, self.last),
+        }
+    }
+}
+
+fn extend(runs: &mut Vec<Run>, kind: u16, most: u32) {
+    match runs.last_mut() {
+        Some(run) if run.most == most && run.last.checked_add(1) == Some(kind) => run.last = kind,
+        _ => runs.push(Run {
+            first: kind,
+            last: kind,
+            most,
+        }),
+    }
+}
+
+/// One step that brings the record to `rule` at `now`: `More` after each month. What came in on the insert day `lacks` or
+/// later stays for now, as the counts do not hold it yet and nobody can count it once it is gone; `u16::MAX`: the disk is
+/// short, and nothing waits for them.
+pub async fn step(
+    store: &Store,
+    rule: &Rule,
+    lacks: u16,
+    min: DiskFreeMin,
+    now: SystemTime,
+) -> Result<Turn, Error> {
+    // One of a worker that was killed goes on in the engine, and may be of an older rule.
+    end(store).await?;
+    let partitions = disk::partitions(store).await?;
+    let mut waits = false;
+    for month in old_months(rule, &partitions) {
+        let of = month.value();
+        let newest = newest(store, &format!("_partition_id = '{of}'")).await?;
+        if newest.iter().any(|(_, day)| *day >= lacks) {
+            waits = true;
+            continue;
+        }
+        lost(store, rule, now).await?;
+        for table in RECORD {
+            let sql = format!("ALTER TABLE {table} DROP PARTITION ID '{of}' {NO_DROP_LIMIT}");
+            run(store, &sql, "drop a month that is not kept").await?;
+        }
+        return Ok(Turn::More);
+    }
+    let misfit = Misfit::of(rule);
+    if let Some(gone) = &misfit.gone {
+        let has = newest(store, gone).await?;
+        if let Some((month, _)) = has.iter().find(|(_, day)| *day < lacks) {
+            lost(store, rule, now).await?;
+            for table in RECORD {
+                delete(store, table, Some(month), gone).await?;
+            }
+            return Ok(Turn::More);
+        }
+        waits |= !has.is_empty();
+        // A row of an index goes after every event that gives it.
+        for index in INDEXES {
+            if !waits && has_rows(store, index, gone).await? {
+                delete(store, index, None, gone).await?;
+                return Ok(Turn::More);
+            }
+        }
+    }
+    if let Some(bare) = &misfit.bare {
+        match take_text(store, bare, &partitions, min).await? {
+            Turn::Done => {}
+            turn => return Ok(turn),
+        }
+    }
+    Ok(match waits {
+        true => Turn::Waits(Waits::Counts),
+        false => Turn::Done,
+    })
+}
+
+/// The months that `rule` takes whole and that have rows in a table of the record, the oldest first.
+fn old_months(rule: &Rule, partitions: &[PartitionSize]) -> Vec<Partition> {
+    let of_record = partitions
+        .iter()
+        .filter(|p| RECORD.contains(&p.table.as_str()));
+    let months = of_record.filter_map(|p| {
+        let value: u32 = p.partition.parse().ok()?;
+        Partition::new(value).filter(|_| value != OF_STANDING)
+    });
+    let mut goes: Vec<Partition> = months.filter(|month| rule.takes_month(*month)).collect();
+    goes.sort_by_key(|month| month.start());
+    goes.dedup();
+    goes
+}
+
+/// The kinds that are not in `kinds`, as runs.
+fn between(kinds: &[u16]) -> Vec<(u16, u16)> {
+    let mut kinds = kinds.to_vec();
+    kinds.sort_unstable();
+    let (mut runs, mut next) = (Vec::new(), Some(0_u16));
+    for kind in kinds {
+        if let Some(first) = next.filter(|first| *first < kind) {
+            runs.push((first, kind - 1));
+        }
+        next = kind.checked_add(1);
+    }
+    runs.extend(next.map(|first| (first, u16::MAX)));
+    runs
+}
+
+/// Says of the times and of the kinds that `rule` takes now that what was read of them until `now` counts no more: with a
+/// wider rule history reads there again, and the counts know that they have it.
+async fn lost(store: &Store, rule: &Rule, now: SystemTime) -> Result<(), Error> {
+    let policy = rule.kinds().runs();
+    let skipped = policy.filter(|(_, level)| *level == Level::Skip);
+    let skipped: Vec<_> = skipped.map(|(run, _)| (*run.start(), *run.end())).collect();
+    let others = between(&STANDING.map(|k| k.0));
+    let mut lost = Vec::new();
+    for (created, kinds) in [((0, rule.events_from()), others), ((0, u64::MAX), skipped)] {
+        let of: Vec<String> = (kinds.iter())
+            .map(|(first, last)| format!("kind BETWEEN {first} AND {last}"))
+            .collect();
+        if of.is_empty() || created.1 == 0 {
+            continue;
+        }
+        let taken = format!("created_at < {} AND ({})", created.1, of.join(" OR "));
+        for table in RECORD {
+            if has_rows(store, table, &taken).await? {
+                lost.push(NotRead {
+                    created,
+                    kinds,
+                    ended: (SystemTime::UNIX_EPOCH, now),
+                    why: "rule",
+                });
+                break;
+            }
+        }
+    }
+    door::not_read(store, &lost).await
+}
+
+/// The partitions of `events` with rows that `misfit` names, each with the newest insert day of them.
+async fn newest(store: &Store, misfit: &str) -> Result<Vec<(String, u16)>, Error> {
+    let sql = format!(
+        "SELECT _partition_id, max(insert_day) FROM events WHERE {misfit} GROUP BY _partition_id ORDER BY _partition_id"
+    );
+    let rows = store.clickhouse().query(&sql).fetch_all().await;
+    rows.map_err(ch_error("look for events that are not kept"))
+}
+
+async fn has_rows(store: &Store, index: &str, misfit: &str) -> Result<bool, Error> {
+    let sql = format!("SELECT 1 FROM {index} WHERE {misfit} LIMIT 1");
+    let found = store.clickhouse().query(&sql).fetch_optional::<u8>().await;
+    let found = found.map_err(ch_error(format!(
+        "look for rows of {index} that are not kept"
+    )))?;
+    Ok(found.is_some())
+}
+
+/// Marks the rows as deleted: the engine writes a small file beside each part, and no reader sees them any more.
+async fn delete(
+    store: &Store,
+    table: &str,
+    partition: Option<&str>,
+    misfit: &str,
+) -> Result<(), Error> {
+    let of = partition.map_or_else(String::new, |id| format!(" IN PARTITION ID '{id}'"));
+    let sql = format!("DELETE FROM {table}{of} WHERE {misfit}");
+    run(store, &sql, "delete rows that are not kept").await
+}
+
+/// Takes the text out of the smallest month that has one too many: it is written again, so it needs its own size free.
+async fn take_text(
+    store: &Store,
+    bare: &str,
+    partitions: &[PartitionSize],
+    min: DiskFreeMin,
+) -> Result<Turn, Error> {
+    let sql = format!("SELECT DISTINCT _partition_id FROM events WHERE content != '' AND {bare}");
+    let has: Vec<String> = store
+        .clickhouse()
+        .query(&sql)
+        .fetch_all()
+        .await
+        .map_err(ch_error("look for texts that are not kept"))?;
+    let months = partitions
+        .iter()
+        .filter(|p| p.table == "events" && has.contains(&p.partition));
+    let Some(month) = months.min_by_key(|p| p.bytes) else {
+        return Ok(Turn::Done);
+    };
+    if let Some(missing) = disk::missing(store, min, month.bytes).await? {
+        return Ok(Turn::Waits(Waits::Room(missing)));
+    }
+    let sql = format!(
+        "ALTER TABLE events UPDATE content = '' IN PARTITION ID '{}' WHERE content != '' AND {bare}",
+        month.partition
+    );
+    run(
+        store,
+        &sql,
+        "take the texts that are not kept out of a month",
+    )
+    .await?;
+    Ok(Turn::More)
+}
+
+/// Runs a statement of the act to its end in the engine.
+async fn run(store: &Store, sql: &str, at: &str) -> Result<(), Error> {
+    let ids = Ids::of(store.clickhouse()).await?;
+    let query = ids.tag(store.clickhouse().query_raw(sql), KIND);
+    let query = query
+        .with_setting("mutations_sync", "1")
+        .with_setting("lightweight_deletes_sync", "1");
+    query.execute().await.map_err(ch_error(at))
+}
+
+/// Ends what a killed worker left in the engine, which goes on with it. What it had done stays done.
+pub async fn end(store: &Store) -> Result<(), Error> {
+    let sql = "KILL MUTATION WHERE database = currentDatabase() AND NOT is_done \
+               AND match(command, 'UPDATE (content|_row_exists) = ') SYNC";
+    let ended = store.clickhouse().query_raw(sql).execute().await;
+    ended.map_err(ch_error("end what a stopped worker began"))
+}
+
+/// One step that frees the disk of the rows that are marked as deleted: of the smallest partition with such rows, which is
+/// written again without them. `Done`: none is left.
+pub async fn free(store: &Store, min: DiskFreeMin) -> Result<Turn, Error> {
+    let sql = "SELECT table, partition_id, sum(bytes_on_disk) AS bytes FROM system.parts \
+               WHERE database = currentDatabase() AND active AND has(?, table) \
+               GROUP BY table, partition_id HAVING max(has_lightweight_delete) = 1 ORDER BY bytes LIMIT 1";
+    let tables = [&RECORD[..], &INDEXES].concat();
+    let found: Option<(String, String, u64)> = store
+        .clickhouse()
+        .query(sql)
+        .bind(tables)
+        .fetch_optional()
+        .await
+        .map_err(ch_error("look for deleted rows on the disk"))?;
+    let Some((table, partition, bytes)) = found else {
+        return Ok(Turn::Done);
+    };
+    if let Some(missing) = disk::missing(store, min, bytes).await? {
+        return Ok(Turn::Waits(Waits::Room(missing)));
+    }
+    let sql = format!("ALTER TABLE {table} APPLY DELETED MASK IN PARTITION ID '{partition}'");
+    run(store, &sql, "free the disk of deleted rows").await?;
+    Ok(Turn::More)
+}
+
+#[cfg(test)]
+pub(super) mod tests;

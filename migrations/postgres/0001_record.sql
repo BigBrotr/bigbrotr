@@ -111,17 +111,10 @@ CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one que
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the import_id of its copies; never reused
 CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
-CREATE TABLE refetch (                   -- the stored ids that a refetch asks again for a richer body
-  job    bigint,                         -- job.id of the refetch
-  id     bytea,
-  relays integer[] NOT NULL,             -- relay_url.id of those that can hold it, the last that gave it first
-  PRIMARY KEY (job, id)
-);
-
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
   id         smallint PRIMARY KEY CHECK (id = 1),
   at         timestamptz NOT NULL,
-  history    text NOT NULL CHECK (history IN ('goes', 'disk', 'parts', 'traffic', 'engine')), -- it goes, or what it waits for
+  history    text NOT NULL CHECK (history IN ('goes', 'disk', 'parts', 'size', 'traffic', 'engine')), -- it goes, or what it waits for
   history_since timestamptz NOT NULL,
   live       text NOT NULL CHECK (live IN ('reading', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'days', 'pause', 'stop')),
@@ -174,7 +167,6 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   history_bytes  bigint,                 -- the bytes of its history that no epoch confirmed yet
   served_today   bigint,                 -- bytes served today (history and audit)
   cold_bytes     bigint,
-  wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
@@ -328,7 +320,7 @@ CREATE TABLE backup_proof (              -- the last proof of each backed-up tab
 
 CREATE TABLE richer_rows (               -- the stored events of a kind that got a richer row (statistics.md#richer-rows)
   kind integer PRIMARY KEY,
-  rows bigint NOT NULL                   -- from an import, a refetch or a live copy, since the installation began
+  rows bigint NOT NULL                   -- from an import or a live copy, since the installation began
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes

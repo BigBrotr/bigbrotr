@@ -4,6 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::keep::{Events, Keep};
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{self as gov, Governor, Limits, State};
@@ -12,6 +13,7 @@ use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Guard, History, Live
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::{MonthCount, Received};
+use bigbrotr_store::upkeep::keep;
 use bigbrotr_store::writer::Lane;
 use prometheus_client::registry::Registry;
 use serde_json::Value;
@@ -277,8 +279,6 @@ async fn a_late_live_takes_the_go_ahead() {
         let want = if waits { Bulk::Pause } else { Bulk::MayStart };
         assert_eq!(row.bulk, want, "{lag_s:?}");
         assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{lag_s:?}");
-        let beside = gov::go_ahead_beside_live(db.store(), FREE).await;
-        assert_eq!(beside, Bulk::MayStart, "{lag_s:?}");
         assert_eq!(gov::gives_way(db.store()).await, waits, "{lag_s:?}");
     }
     let late = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": 16.0 } });
@@ -329,6 +329,29 @@ async fn beside_collect_a_job_asks_its_row() {
         assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{at:?}");
         assert_eq!(read(&db).await, written, "no look");
     }
+}
+
+// Property: history waits while the record is above the size of the rule in force, and the jobs, which bring it down, go on;
+// under a larger one it goes. Source of truth: a size of one byte, and none.
+#[tokio::test]
+async fn history_waits_at_the_size_of_the_record() {
+    let db = TempDb::new().await;
+    flood(&db).await;
+    let one_byte = Keep {
+        events: Events::Size(1),
+        ..Keep::ALL
+    };
+    let (mut g, _told) = under(FREE, StoreMetrics::default());
+    keep::take(db.store(), &one_byte, time(1_000))
+        .await
+        .unwrap();
+    parts(&db, 1).await;
+    let r = tick(&mut g, &db, 1_000).await;
+    assert_eq!((r.history, r.bulk), (History::Size, Bulk::MayStart));
+    keep::take(db.store(), &Keep::ALL, time(1_010))
+        .await
+        .unwrap();
+    assert_eq!(tick(&mut g, &db, 1_010).await.history, History::Goes);
 }
 
 // Property: with no collect a job looks itself and writes what it saw: each disk guard holds it, also over a fresh

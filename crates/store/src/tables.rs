@@ -158,7 +158,6 @@ pub const TABLES: &[Table] = &[
     pg("alert_state", Whole),
     pg("status_hour", Whole),
     pg("richer_rows", Whole),
-    pg("refetch", Whole),
     pg("invariant_day", Whole),
     // Of a process that runs, or of the backups of one target.
     pg("open_epoch", Again),

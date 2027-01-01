@@ -1,5 +1,5 @@
-//! `bigbrotr export` and `refetch` (docs/spec/cli.md#export, #refetch): what the commands of
-//! `crates/jobs` take from the file of `-c`, the engines, Ctrl-C and the printed result.
+//! `bigbrotr export` (docs/spec/cli.md#export): what the command of `crates/jobs` takes from the file of `-c`, the
+//! engines, Ctrl-C and the printed result.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -7,8 +7,9 @@ use std::fmt::Display;
 use bigbrotr_core::clock;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::Signer;
-use bigbrotr_jobs::io::{self, IoCmd, Name, export, refetch};
+use bigbrotr_jobs::io::{self, IoCmd, export};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::governor::Full;
 use bigbrotr_store::ops::Facts;
 use bigbrotr_store::{Error, Store, interrupt};
 
@@ -16,31 +17,24 @@ use crate::cli::{Failure, Global, Out};
 use crate::deploy::owner::Owner;
 use crate::key;
 use crate::login::User;
-use crate::render::{self, inert};
+use crate::render::inert;
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
-    let name = cmd.name();
     let typed = match typed(std::env::args_os().skip(1)) {
         Ok(typed) => typed,
-        Err(e) => return failed(&e, name, out),
+        Err(e) => return failed(&e, out),
     };
     if let Err(e) = cmd.check_place(&typed) {
-        return failed(&e, name, out);
+        return failed(&e, out);
     }
-    let without = match name {
-        Name::Export => "export does not start: it needs disk_free_min of [resources]",
-        Name::Refetch => "refetch does not start: it needs the levels of [collect.kinds]",
-    };
+    let without = "export does not start: it needs disk_free_min of [resources]";
     let (config, _) = match crate::checked_file(global, out, without) {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let signer = match name {
-        Name::Export => match signer() {
-            Ok(signer) => signer,
-            Err(e) => return failed(&e, name, out),
-        },
-        Name::Refetch => None,
+    let signer = match signer() {
+        Ok(signer) => signer,
+        Err(e) => return failed(&e, out),
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
@@ -61,72 +55,46 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             store: &store,
             postgres_url: &pg,
             disk_free_min: config.disk_free_min.of_store(),
-            turns: None,
+            full: Full::Waits,
         };
         let now_ms = clock::now_ms();
-        match cmd {
-            IoCmd::Export(cmd) => {
-                let version = bigbrotr_net::VERSION;
-                let (version, commit) = version.split_once('+').unwrap_or((version, ""));
-                let networks: Vec<String> = config
-                    .networks
-                    .iter()
-                    .map(|network| network.as_str().to_owned())
-                    .collect();
-                let run = export::Run {
-                    job,
-                    version,
-                    commit,
-                    site: crate::site::HOME,
-                    name: config.identity.name.as_deref(),
-                    signer: signer.as_ref(),
-                    licence: config.identity.licence.as_deref(),
-                    networks: &networks,
-                    ranks: !config.rank.seeds.is_empty(),
-                    now_ms,
-                };
-                let target = cmd.out.display().to_string();
-                let mut done = String::new();
-                let mut said = |said: export::Said<'_>| match said {
-                    export::Said::Done { .. } => done = text(&said),
-                    _ => out.step(|_| text(&said)),
-                };
-                let work = Box::pin(cmd.run(run, &mut said));
-                match interrupt::until(interrupt::ctrl_c(), work).await {
-                    Some(Ok(export::Done::Folder(doc))) => out.document(&*doc, |_| done),
-                    // Its plan is on the screen already.
-                    Some(Ok(export::Done::Plan(doc))) => out.document(&*doc, |_| String::new()),
-                    Some(Err(e)) => failed(&e, name, out),
-                    None => interrupted(
-                        format!("export stopped: with no MANIFEST.json {target} is not complete"),
-                        format!("delete what it wrote in {target}, then {typed}"),
-                        out,
-                    ),
-                }
-            }
-            IoCmd::Refetch(cmd) => {
-                let run = refetch::Run {
-                    job,
-                    policy: config.kinds.policy(),
-                    now: clock::now(),
-                };
-                let work = Box::pin(cmd.run(run));
-                match interrupt::until(interrupt::ctrl_c(), work).await {
-                    Some(Ok(doc)) => {
-                        out.document(&doc, |style| render::refetch::refetch(&doc, style))
-                    }
-                    Some(Err(e)) => failed(&e, name, out),
-                    None => interrupted(
-                        if cmd.cancel {
-                            "refetch --cancel stopped: no refetch was cancelled".to_owned()
-                        } else {
-                            "refetch stopped: no refetch was started".to_owned()
-                        },
-                        typed,
-                        out,
-                    ),
-                }
-            }
+        let IoCmd::Export(cmd) = cmd;
+        let version = bigbrotr_net::VERSION;
+        let (version, commit) = version.split_once('+').unwrap_or((version, ""));
+        let networks: Vec<String> = config
+            .networks
+            .iter()
+            .map(|network| network.as_str().to_owned())
+            .collect();
+        let run = export::Run {
+            job,
+            version,
+            commit,
+            site: crate::site::HOME,
+            name: config.identity.name.as_deref(),
+            signer: signer.as_ref(),
+            licence: config.identity.licence.as_deref(),
+            networks: &networks,
+            ranks: !config.rank.seeds.is_empty(),
+            now_ms,
+        };
+        let target = cmd.out.display().to_string();
+        let mut done = String::new();
+        let mut said = |said: export::Said<'_>| match said {
+            export::Said::Done { .. } => done = text(&said),
+            _ => out.step(|_| text(&said)),
+        };
+        let work = Box::pin(cmd.run(run, &mut said));
+        match interrupt::until(interrupt::ctrl_c(), work).await {
+            Some(Ok(export::Done::Folder(doc))) => out.document(&*doc, |_| done),
+            // Its plan is on the screen already.
+            Some(Ok(export::Done::Plan(doc))) => out.document(&*doc, |_| String::new()),
+            Some(Err(e)) => failed(&e, out),
+            None => interrupted(
+                format!("export stopped: with no MANIFEST.json {target} is not complete"),
+                format!("delete what it wrote in {target}, then {typed}"),
+                out,
+            ),
         }
     })
 }
@@ -167,10 +135,10 @@ fn text(said: &impl Display) -> String {
     lines.lines().map(|line| inert(line) + "\n").collect()
 }
 
-fn failed(e: &io::Error, name: Name, out: &Out) -> u8 {
+fn failed(e: &io::Error, out: &Out) -> u8 {
     match e {
         io::Error::Job(bigbrotr_jobs::Error::Store(e)) => store_failed(e, out),
-        e => Failure::exit(e.problem(name), e.exit_code()).print(out),
+        e => Failure::exit(e.problem(), e.exit_code()).print(out),
     }
 }
 

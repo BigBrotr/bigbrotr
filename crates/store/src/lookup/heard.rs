@@ -69,7 +69,8 @@ pub async fn heard(
     newest: Option<LiveReading>,
     now_ms: i64,
 ) -> Result<Option<LiveReading>, Error> {
-    let governor = store.postgres_run(Again::Always, governor::read).await?;
+    // On the heap: a page waits for it beside its other reads.
+    let governor = Box::pin(store.postgres_run(Again::Always, governor::read)).await?;
     let run = governor.and_then(|governor| Run::of(&governor.stages));
     Ok(goes_on(socket, newest, run, now_ms))
 }

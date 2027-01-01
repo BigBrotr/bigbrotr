@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use bigbrotr_core::permit::{NoPermit, Permit, PoolKind};
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::reading::{LooksAt, Reason};
+use bigbrotr_core::reading::Reason;
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{Access, EventId, Method, Received};
+use bigbrotr_core::{EventId, Method, Received};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -51,8 +51,6 @@ const FIRST: usize = 500;
 /// One item of the queue.
 pub(super) enum Work {
     Read(Order),
-    /// Stored ids whose body the record wants richer.
-    Fetch(Vec<EventId>),
     Probe(oneshot::Sender<crate::probe::Probed>),
 }
 
@@ -156,8 +154,6 @@ struct Given {
     bad: HashSet<EventId>,
     /// The oldest second of those that came.
     oldest: Option<u64>,
-    /// Why the last question had no answer.
-    broken: Option<Reason>,
     /// Why no question goes out now.
     stopped: Option<Reason>,
 }
@@ -241,7 +237,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         while let Some(work) = self.next().await {
             match work {
                 Work::Read(order) => self.past(order).await,
-                Work::Fetch(ids) => self.fetch(ids).await,
                 Work::Probe(reply) => self.probe(reply).await,
             }
             // The next work reads without a login, however this one ended.
@@ -397,34 +392,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The richer bodies of `ids`, then one `Report::Fetched`; none after a stop.
-    async fn fetch(&mut self, ids: Vec<EventId>) {
-        let mut s = self.ctx.running(Access::Anon, LooksAt::Past);
-        let mut sub = self.sub();
-        let answer = self.by_ids(ids.clone(), None, None, &mut sub, &mut s).await;
-        self.unsubscribe(&sub).await;
-        if self.stopping() {
-            return;
-        }
-        let Found {
-            given, not_given, ..
-        } = answer.found;
-        let unsent = ids.into_iter().collect::<HashSet<EventId>>();
-        let unsent = unsent.into_iter().filter(|id| !given.contains(id));
-        let unsent: Vec<EventId> = unsent.filter(|id| !not_given.contains(id)).collect();
-        let fetched = Report::Fetched {
-            relay: self.ctx.relay,
-            missed: not_given.into_iter().collect(),
-            broken: answer
-                .stopped
-                .or(answer.broken)
-                .filter(|_| !unsent.is_empty()),
-            unsent,
-            rejected: s.rejected,
-        };
-        self.ctx.report(fetched).await;
-    }
-
     /// Asks for `ids` as `by_id` says; what comes goes to collect. `sign`: an event that the relay gave just now. No question
     /// goes out from the clock time `until` on, if there is one.
     async fn by_ids(
@@ -491,7 +458,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             found,
             bad: s.bad.take().unwrap_or_default().into_keys().collect(),
             oldest,
-            broken,
             stopped,
         }
     }

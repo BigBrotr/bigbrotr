@@ -17,6 +17,8 @@ fn counted() -> Standing {
         old: None,
         months: vec![0, 202_611, 202_612],
         closed_months: Vec::new(),
+        cut_months: Vec::new(),
+        taken: String::new(),
     }
 }
 

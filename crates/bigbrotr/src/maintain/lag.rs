@@ -18,11 +18,11 @@ use crate::date::unix_ms;
 use crate::render::form::float;
 
 const DAY_MS: i64 = 86_400_000;
-/// The jobs that bring the statistics forward (`jobs::Job::row`), as the rule `DerivedLag` names them.
+/// The lines of the worker that bring the statistics forward (`worker::Act`), as the rule `DerivedLag` names them.
 const OF_STATISTICS: [(&str, &str); 3] = [
-    ("maintain:statistics", "the daily statistics"),
-    ("maintain:rebuilds", "the rebuilds of the statistics"),
-    ("maintain:monthly", "the monthly statistics"),
+    ("maintain:days", "the daily statistics"),
+    ("maintain:counts", "the counts"),
+    ("maintain:tables", "the rebuilds of the statistics"),
 ];
 pub(crate) const STATS: &str = "stats";
 const COMPACT: &str = "compact";

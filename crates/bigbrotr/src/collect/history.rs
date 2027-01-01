@@ -1,7 +1,7 @@
 //! The runner of history: it asks each relay what is due there (`plan`), one reading at a time, as many relays at once as
 //! there are connections and memory. What a relay was asked is in the record (`presence::looked`), read once at the start
-//! and kept from what the stage tells since. The relay that waits longest goes first. The windows of the operator (`sync`) and
-//! the richer bodies that a job asks (`refetch`) go out from here too.
+//! and kept from what the stage tells since. The relay that waits longest goes first. The windows of the operator (`sync`) go
+//! out from here too.
 
 mod progress;
 
@@ -9,15 +9,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::keep::{Events, Keep};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
-use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::{By, Ended, Order, OwnFault};
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::presence;
+use bigbrotr_store::upkeep::keep;
 use bigbrotr_store::writer::{Acked, LookedAt};
 use bigbrotr_store::{Error, Store};
 use futures_util::StreamExt;
@@ -30,7 +31,6 @@ use super::due::Why;
 use super::flow::{Actors, Shares, read_actors};
 use super::memory::{Account, Charge};
 use super::plan::{Asks, Brought, Came, Of, ReadingPlan, Wants};
-use super::refetch::Refetch;
 use super::rows::Board;
 use super::stages;
 use super::sync::Syncs;
@@ -42,7 +42,7 @@ use progress::Gave;
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The next readings are chosen this long after the end of one.
 const AGAIN: Duration = Duration::from_secs(1);
-/// The first second of history is read again this often: the months that stay move with the calendar.
+/// The first second of history is read again this often: the floor of the rule rises by night, and with a yes.
 const BOTTOM_EVERY: Duration = Duration::from_secs(3_600);
 /// The longest time that a relay keeps its connection while others wait (start value).
 const TURN: Duration = Duration::from_secs(900);
@@ -55,10 +55,8 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 /// What the file says of history.
 #[derive(Clone)]
 pub(super) struct Setup {
-    /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
-    pub(super) since: Option<u64>,
-    /// History asks nothing below the bottom that it sets.
-    pub(super) keep: Keep,
+    /// The rule that the file asks for.
+    pub(super) file: Keep,
     /// `Wants` without its `since`.
     pub(super) wants: Wants,
     /// The `config_log` row of the file, but its time and its bottom.
@@ -68,18 +66,6 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    /// The first second that history asks at `now`; `None`: it asks nothing.
-    pub(super) async fn bottom(
-        &self,
-        store: &Store,
-        now: SystemTime,
-    ) -> Result<Option<u64>, Error> {
-        let Some(since) = self.since else {
-            return Ok(None);
-        };
-        keep::bottom(store, since, &self.keep, now).await.map(Some)
-    }
-
     /// Writes the `config_log` row of a time from which history asks down to `bottom`.
     pub(super) async fn log(
         &self,
@@ -94,6 +80,12 @@ impl Setup {
         };
         store.log_config(&row).await
     }
+}
+
+/// The first second that history asks by the rule in force; `None`: it asks nothing.
+pub(super) async fn bottom(store: &Store) -> Result<Option<u64>, Error> {
+    let rule = keep::read(store).await?;
+    Ok(rule.and_then(|rule| (rule.keep.events != Events::New).then_some(rule.floors.events)))
 }
 
 /// The parts of the role that the runner drives.
@@ -138,7 +130,6 @@ pub(super) struct Runner {
     /// The memory of each reading that runs, and why each one was ordered.
     charges: HashMap<RelayId, Charge>,
     syncs: Syncs,
-    refetch: Refetch,
     gave: HashMap<RelayId, Gave>,
     known_reads: Arc<Semaphore>,
     known_tx: mpsc::UnboundedSender<Known>,
@@ -165,7 +156,6 @@ impl Runner {
             is_loaded: false,
             charges: HashMap::new(),
             syncs: Syncs::default(),
-            refetch: Refetch::default(),
             gave: HashMap::new(),
             known_reads: Arc::new(Semaphore::new(KNOWN_READS)),
             known_tx,
@@ -223,7 +213,6 @@ impl Runner {
         }
         self.bottom().await;
         self.read_syncs().await;
-        self.refetch().await;
         self.plan().await;
         self.tells();
     }
@@ -253,7 +242,6 @@ impl Runner {
             plan.stopped();
         }
         self.charges.remove(&relay);
-        self.refetch.stop_relay(relay);
     }
 
     async fn crew_does(&mut self, done: Done) {
@@ -269,7 +257,7 @@ impl Runner {
         }
         let store = &self.parts.store;
         let read = async {
-            let bottom = self.setup.bottom(store, self.now).await?;
+            let bottom = bottom(store).await?;
             if bottom != self.wants.since {
                 self.setup.log(store, unix_ms(self.now), bottom).await?;
             }
@@ -340,20 +328,6 @@ impl Runner {
                 }
             }
             Toward::Reading(Told::Ended { e, is_new }) => self.ended(&e, is_new),
-            Toward::Fetched {
-                relay,
-                missed,
-                unsent,
-                broken,
-            } => {
-                if let Some(why) = broken {
-                    tracing::debug!(relay_id = relay.0, why = why.word(), "a refetch broke off");
-                }
-                let ended = self.refetch.came(relay, &missed, &unsent);
-                self.end_refetch(&ended).await;
-                self.soon();
-            }
-            Toward::Stored(ids) => self.end_refetch(&ids).await,
         }
     }
 
@@ -401,14 +375,10 @@ impl Runner {
         self.soon();
     }
 
-    /// The ways to `relays` now. The places in use are those of the relays that are read, probed or asked for bodies.
+    /// The ways to `relays` now. The places in use are those of the relays that are read or probed.
     fn ways(&self, relays: impl IntoIterator<Item = RelayId>) -> Ways {
         let mut ways = Ways::new(self.crew.history_pool());
-        let works = self
-            .charges
-            .keys()
-            .chain(self.refetch.asked.keys())
-            .copied();
+        let works = self.charges.keys().copied();
         let works: HashSet<RelayId> = works.chain(self.crew.probing()).collect();
         for relay in works {
             if let Some((reach, host)) = self.crew.reach(relay) {
@@ -554,54 +524,6 @@ impl Runner {
                 by: known.map_or(By::Pages, |known| By::Lists(known.into())),
                 turn: Some(TURN),
             });
-        }
-    }
-
-    /// Asks the ids of a refetch of the relays that can be asked now.
-    async fn refetch(&mut self) {
-        let goes = self.parts.pool.history_goes();
-        self.refetch.history(self.now, goes);
-        match self.parts.store.refetch_rows().await {
-            Ok(rows) => self.refetch.rows(rows),
-            Err(e) => {
-                tracing::warn!(error = %e, "rows of a refetch not read; read again at the next step");
-                return;
-            }
-        }
-        let by_relay = self.refetch.by_relay();
-        let mut ways = self.ways(by_relay.keys().copied());
-        self.parts.board.refetches(by_relay);
-        if !goes {
-            return;
-        }
-        let can = ways.clone();
-        let step = self
-            .refetch
-            .step(|relay| can.can(relay), |relay| ways.take(relay));
-        for (relay, ids) in step.requests {
-            self.refetch.asked.insert(relay, ids.clone());
-            let actors = read_actors(&self.parts.actors);
-            match actors.get(&relay) {
-                Some(actor) => actor.fetch(ids),
-                None => self.refetch.stop_relay(relay),
-            }
-        }
-        if !step.lost.is_empty() {
-            tracing::info!(
-                ids = step.lost.len(),
-                "no relay to ask for these ids of a refetch"
-            );
-            self.end_refetch(&step.lost).await;
-        }
-    }
-
-    /// The rows of `ids` in `refetch` go. A row that stays is asked again: a later step finds it.
-    async fn end_refetch(&self, ids: &[EventId]) {
-        if ids.is_empty() {
-            return;
-        }
-        if let Err(e) = self.parts.store.end_refetch(ids).await {
-            tracing::warn!(error = %e, ids = ids.len(), "rows of a refetch not deleted; asked again");
         }
     }
 }

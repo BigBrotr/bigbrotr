@@ -578,7 +578,7 @@ impl Inputs {
     /// What stops all of history.
     fn stopped(&self) -> Option<Limit> {
         match self.history {
-            Some(governor::History::Disk) => Some(Limit::Disk),
+            Some(governor::History::Disk | governor::History::Size) => Some(Limit::Disk),
             Some(governor::History::Traffic) => Some(Limit::Transfer),
             _ if self.memory_hold => Some(Limit::Memory),
             Some(governor::History::Parts | governor::History::Engine) => Some(Limit::Database),

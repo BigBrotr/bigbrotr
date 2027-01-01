@@ -11,9 +11,9 @@ use std::future::Future;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_jobs::Error;
-use bigbrotr_jobs::stats::run::{self, Counts, InTurns, Job, Session, Slice, place};
+use bigbrotr_jobs::stats::run::{self, Counts, Job, Session, Slice, place};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{Bulk, Disk, Live, Turns};
+use bigbrotr_store::governor::{Bulk, Disk, Full, Live};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
 use tokio_postgres::Client;
@@ -42,7 +42,7 @@ fn job(db: &TempDb) -> Job<'_> {
         // One test opens a session, with the URL of its database.
         postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
-        turns: None,
+        full: Full::Waits,
     }
 }
 
@@ -246,30 +246,24 @@ async fn only_the_days_go_on_past_the_history_guard() {
     .await;
     let pg = collect(&db).await;
     let url = db.postgres_url();
-    let turns = Turns::default();
-    let alone = Job {
+    let person = Job {
         postgres_url: &url,
         ..job(&db)
     };
-    let in_turns = |days| Job {
-        turns: Some(InTurns { of: &turns, days }),
-        ..alone
-    };
-    let session = &Session::open(alone).await.unwrap();
+    let worker = |full| Job { full, ..person };
+    let session = &Session::open(person).await.unwrap();
     let block = async |job: Job<'_>, n: u64| {
         let sql = "INSERT INTO blocks SELECT {n:UInt64}";
         run::statement(job, session, sql, &[("n", n.into())], "block").await
     };
     governor(&pg, Bulk::Days).await;
-    block(in_turns(true), 1).await.unwrap();
-    let ended = block(in_turns(false), 2).await;
+    block(worker(Full::EndsLast), 1).await.unwrap();
+    let ended = block(worker(Full::Ends), 2).await;
     assert!(matches!(ended, Err(Error::HistoryGuard)), "{ended:?}");
-    // The turn is free again.
-    drop(within("the turn", turns.take()).await);
     let marker = "SELECT 'held'";
-    let waited = held_then_started(&db, &pg, Bulk::Days, marker, block(alone, 3)).await;
+    let waited = held_then_started(&db, &pg, Bulk::Days, marker, block(person, 3)).await;
     waited.unwrap();
-    let busy = block(in_turns(true), 4);
+    let busy = block(worker(Full::EndsLast), 4);
     held_then_started(&db, &pg, Bulk::Pause, marker, busy)
         .await
         .unwrap();

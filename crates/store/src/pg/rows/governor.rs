@@ -21,6 +21,8 @@ text_enum! {
         /// One partition has too many active parts.
         Parts = "parts",
         /// History used what has come of the traffic of the day.
+        /// The record is at the size that `[keep]` gives it.
+        Size = "size",
         Traffic = "traffic",
         /// ClickHouse did not answer the last look.
         Engine = "engine",

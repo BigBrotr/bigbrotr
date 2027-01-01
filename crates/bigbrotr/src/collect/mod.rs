@@ -19,7 +19,6 @@ pub(crate) mod metrics;
 mod plan;
 pub(crate) mod reach;
 mod reading;
-mod refetch;
 mod relays;
 mod rows;
 mod share;
@@ -212,8 +211,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     let present = config.kinds.policy().below_since();
     let setup = history::Setup {
-        since,
-        keep: config.keep.clone(),
+        file: config.rule(crate::date::today()),
         wants: Wants {
             since,
             all: KindRuns::wanted(config.kinds.policy()),
@@ -1013,6 +1011,7 @@ async fn start(
     let store = store
         .with_disk(crate::machine::disk_folder().as_deref())
         .await?;
+    crate::keep::take(&store, &setup.file).await?;
     let mut writers = store
         .collect_writers(lock)
         .await?
@@ -1025,7 +1024,7 @@ async fn start(
         tracing::warn!("the last run ended without a stop line");
     }
     repair(writer).await?;
-    let bottom = setup.bottom(&store, (setup.clock)()).await?;
+    let bottom = history::bottom(&store).await?;
     setup.log(&store, now_ms, bottom).await?;
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
@@ -1497,8 +1496,7 @@ mod tests {
     fn setup_of(config: &Config, derived: &config::Derived) -> history::Setup {
         let since = derived.since.first_s();
         history::Setup {
-            since,
-            keep: config.keep.clone(),
+            file: config.rule(crate::date::today()),
             wants: Wants {
                 since,
                 all: KindRuns::wanted(config.kinds.policy()),
@@ -1511,8 +1509,8 @@ mod tests {
         }
     }
 
-    // Property: with `keep` the row of a start holds the bottom that history has, not the older `since` of the file: else every
-    // relay that is read whole would lack the months before. Source of truth: the calendar, the running month and the 4 before.
+    // Property: the row of a start holds the bottom that history has by the rule in force: else every relay that is read whole
+    // would lack the months before. Source of truth: the calendar, the running month and the 4 before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_start_says_the_bottom_that_keep_leaves() {
         const KEEP: &str = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"2024-12-27\"\nkeep = \"4 months\"\n\n[resources]\nmemory = \"8GB\"\n";

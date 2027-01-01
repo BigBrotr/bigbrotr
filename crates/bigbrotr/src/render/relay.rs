@@ -964,13 +964,6 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             or_dash(now.cold_per_relay_bytes, bytes)
         )]],
     );
-    s.row(
-        "wanted",
-        &[vec![format!(
-            "{} ids",
-            or_dash(now.wanted, |ids| n(ids.into()))
-        )]],
-    );
     s.row("written", &[vec![format!("{} UTC", second(now.at_ms))]]);
 }
 

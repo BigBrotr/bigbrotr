@@ -543,9 +543,9 @@ async fn writes_without_collect() {
     record::pg(
         &db,
         "INSERT INTO relay_status (relay_url_id, at, socket, attempts, probed_at, auth_required, \
-           outcome, outcome_at, wanted, last_error, seen_on_no_other) \
+           outcome, outcome_at, last_error, seen_on_no_other) \
          VALUES (7, '2026-01-01Z', 'backoff', 4, '2026-01-01Z', true, 'failed', \
-           '2026-01-01Z', 12, 'timeout', 0.5)",
+           '2026-01-01Z', 'timeout', 0.5)",
     )
     .await;
     let before = row(&db, 7).await;

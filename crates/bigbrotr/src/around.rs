@@ -6,21 +6,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_census::places::gives_places;
-use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level, PubKey, RelayId, clock};
-use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
-use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::Store;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk::{self, PartitionSize, Volume};
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::ops::{large, text_index};
-use bigbrotr_store::partition::{self, OF_STANDING};
 use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
@@ -29,10 +24,10 @@ use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
 use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
-    Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
-    kinds, live_above_the_cap, size, sized_value, whole_gb,
+    Checked, Config, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short, kinds,
+    live_above_the_cap, size, sized_value, whole_gb,
 };
-use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
+use crate::doc::{LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
 use crate::host::tor_proxy;
 use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
@@ -47,8 +42,6 @@ type Urls = Result<Option<(String, String)>, String>;
 pub(crate) struct Around {
     /// The number of relays that collect reads by the registry; `None`: it was not read.
     pub(crate) relays: Option<u64>,
-    /// `None`: `keep` is `"off"`, or the file has an error.
-    pub(crate) keep: Option<KeepPlan>,
     /// `None`: the publication is off, or the file has an error.
     pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
@@ -80,7 +73,6 @@ pub(crate) fn compare(
     // The disk and the parts of the record are in system tables that `reader` has no grant for.
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
-    let keep = keep(checked, urls.clone());
     let search = search(checked, urls.clone());
     let large = large_content(checked, urls.clone());
     let publish = publication::publication(checked, &urls, &env);
@@ -89,7 +81,6 @@ pub(crate) fn compare(
     places(checked);
     Around {
         relays: relays.map(|(active, _)| active),
-        keep,
         publish,
         rank,
         search,
@@ -465,120 +456,6 @@ fn read<T>(from: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         .block_on(from)
 }
 
-/// What `keep` takes from the record of the engines at `urls`, ClickHouse then PostgreSQL, or why they cannot be read.
-/// `None`: it is `"off"`, or the file has an error. A record that was not read is a note.
-fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -> Option<KeepPlan> {
-    let (config, derived) = checked.valid.as_ref()?;
-    if config.keep.limit == Limit::Off {
-        return None;
-    }
-    let steady = match (config.disk_free_min, &derived.estimate) {
-        (DiskFreeMin::Percent(_), _) | (_, Err(_)) => None,
-        (_, Ok(estimate)) => estimate.disk.as_ref().map(|disk| disk.guard),
-    };
-    let of_record = urls.transpose().map(|urls| {
-        let (clickhouse, postgres) = urls?;
-        read(async {
-            let store = Store::connect_once(&clickhouse, &postgres).await;
-            let store = store.map_err(|e| e.problem().title)?;
-            let disk_free_min = config.disk_free_min.of_store();
-            let job = Job {
-                store: &store,
-                postgres_url: &postgres,
-                disk_free_min,
-                turns: None,
-            };
-            let plan = keep::plan(job, &config.keep, clock::now()).await;
-            let plan = plan.map_err(|e| match e {
-                bigbrotr_jobs::Error::Store(e) => e.problem().title,
-                other => other.to_string(),
-            })?;
-            let of_disk =
-                async { Ok((disk::volume(&store).await?, disk::partitions(&store).await?)) };
-            let (volume, partitions) = of_disk
-                .await
-                .map_err(|e: bigbrotr_store::Error| e.problem().title)?;
-            Ok((plan, volume, partitions))
-        })
-    });
-    let mut doc = KeepPlan {
-        written: config.keep.written.clone(),
-        history_guard_bytes: steady,
-        ..KeepPlan::default()
-    };
-    let (plan, volume, partitions) = match of_record {
-        Some(Ok(record)) => record,
-        Some(Err(why)) => {
-            checked.notes.push(format!(
-                "the record is not read: {why}; the months that keep removes are not known here"
-            ));
-            return Some(doc);
-        }
-        None => return Some(doc),
-    };
-    doc.read = true;
-    doc.first_kept = plan.first_kept.map(|month| month.to_string());
-    doc.next = plan.next.map(|next| KeepNext {
-        month: next.month.to_string(),
-        at_ms: next.at_ms,
-        keep: doc.written.clone(),
-    });
-    doc.above_bytes = plan.above;
-    doc.waiting_bytes = plan.waiting;
-    doc.stays_bytes = plan.stays_bytes;
-    if let Limit::Size(size) = config.keep.limit {
-        let guard = steady.unwrap_or_else(|| {
-            let min = config.disk_free_min.of_store().value(volume, &partitions);
-            disk::thresholds(min).history
-        });
-        doc.free_at_size_bytes = Some(free_at(size, volume, &partitions));
-        doc.history_guard_bytes = Some(guard);
-    }
-    for message in doc.warnings() {
-        warn(checked, "collect.keep", "keep-size", message);
-    }
-    Some(doc)
-}
-
-/// The free space once the data that `keep` compares with `size` reaches it: the tables of a run stay beside that data.
-fn free_at(size: u64, volume: Volume, partitions: &[PartitionSize]) -> u64 {
-    let data = disk::table_bytes(partitions);
-    volume.free.saturating_add(data).saturating_sub(size)
-}
-
-impl KeepPlan {
-    /// A size that frees no more, or that stops history before it removes a month.
-    fn warnings(&self) -> Vec<String> {
-        let keep = format!("keep = \"{}\"", self.written);
-        let mut said = Vec::new();
-        if let Some(stays) = self.stays_bytes {
-            said.push(format!(
-                "{keep} is below what is never removed: the {NEWEST} newest months and the {} take {}: no month goes; \
-                 write a larger size or \"off\"",
-                partition::name(OF_STANDING),
-                disk_size(stays)
-            ));
-        } else if let Some(above) = self.above_bytes {
-            said.push(format!(
-                "the data stays {} above {keep} once every month that goes is gone (estimate): write a larger size, \
-                 use a larger disk, or remove every month before one with bigbrotr prune --before <month>",
-                disk_size(above)
-            ));
-        }
-        if let (Some(free), Some(guard)) = (self.free_at_size_bytes, self.history_guard_bytes)
-            && free < guard
-        {
-            said.push(format!(
-                "when the data reaches {keep}, {} of the disk is free, and history stops at {} (estimate): write a \
-                 smaller size",
-                disk_size(free),
-                disk_size(guard)
-            ));
-        }
-        said
-    }
-}
-
 /// What the ranking and its NIP-85 publication do with the seeds of the file, by the runs of the engines at `urls`,
 /// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
 fn rank(
@@ -810,31 +687,4 @@ fn warn(checked: &mut Checked, key: &str, rule: &str, message: String) {
         rule: rule.to_owned(),
         message,
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Property: the free space at a size leaves the tables of a run where they are, because `keep` does not count them: with
-    // 100 GB free and 60 GB of `events`, a size of 80 GB is reached 20 GB later, whatever `rank_follows` holds. Source of
-    // truth: the bytes of a disk, by hand.
-    #[test]
-    fn the_free_space_at_a_size_counts_what_stays() {
-        const GB: u64 = 1_000_000_000;
-        let part = |table: &str, bytes| PartitionSize {
-            table: table.into(),
-            partition: "202601".into(),
-            parts: 1,
-            rows: 1,
-            bytes,
-            record: table == "events",
-        };
-        let volume = Volume {
-            free: 100 * GB,
-            total: 200 * GB,
-        };
-        let parts = [part("events", 60 * GB), part("rank_follows", 30 * GB)];
-        assert_eq!(free_at(80 * GB, volume, &parts), 80 * GB);
-    }
 }

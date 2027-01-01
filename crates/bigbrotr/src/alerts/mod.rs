@@ -281,8 +281,6 @@ pub(crate) struct Inputs {
     pub(crate) hosts: BTreeMap<u32, String>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
-    /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
-    pub(crate) scrub_failed: Option<u64>,
     /// `None` while not read.
     pub(crate) behind: Option<Behind>,
     /// How long the statistics tables that failed have stood so, by the rows of this tick, ms; `None` without a row of
@@ -339,7 +337,6 @@ pub(crate) struct Beside {
     pub(crate) record_parts_broken: Option<u64>,
     /// `Inputs::unsynced`.
     pub(crate) unsynced: (i64, u64),
-    pub(crate) scrub_failed: Option<u64>,
     pub(crate) behind: Option<Behind>,
     pub(crate) growth_per_day: Option<u64>,
 }
@@ -594,6 +591,7 @@ pub(crate) const RULES: &[Rule] = &[
                 History::Goes => return None,
                 History::Disk => "free disk",
                 History::Parts => "the merges of ClickHouse",
+                History::Size => "room under the size in [keep]",
                 History::Traffic => "the traffic of this month",
                 History::Engine => "an answer of ClickHouse",
             };
@@ -952,24 +950,6 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
               a new data folder",
     },
-    Rule {
-        name: "ScrubFailed",
-        severity: Severity::Critical,
-        sends: true,
-        tells: &[],
-        when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
-        condition: |i| {
-            let n = i.scrub_failed.filter(|n| *n > 0)?;
-            Some(format!("{n} events of the scrub sample do not verify"))
-        },
-        hold_s: 0,
-        at_once: None,
-        exists: always,
-        because: &[],
-        read: |i, _| i.scrub_failed.is_some(),
-        says: "record rows are damaged: the disk, memory or a bug",
-        fix: "delete nothing; `bigbrotr scrub --json` over every row, then open an issue with its output",
-    },
     // 5 s is the floor of the limit (docs/spec/flow.md#commit-limit): above it, the p99 of the last commits has
     // raised it.
     Rule {
@@ -1285,7 +1265,6 @@ pub(crate) fn inputs(
         map_broken: beside.map_broken.clone(),
         hosts: beside.hosts.clone(),
         record_parts_broken: beside.record_parts_broken,
-        scrub_failed: beside.scrub_failed,
         behind: beside.behind.clone(),
         failed: maintain
             .and_then(|r| status::field::<Vec<FailedTable>>(r, FAILED))

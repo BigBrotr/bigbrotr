@@ -1,32 +1,15 @@
 //! The text index of the search (docs/spec/config.md#search): each tick takes the engine to the keys of `[search]` with
-//! statements that take no time, and the job `text_index` builds the index of the partitions that hold data.
+//! statements that take no time, and the worker builds the index of the partitions that hold data.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
-use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex, from, place};
+use bigbrotr_store::upkeep::{Turn, Waits};
 use bigbrotr_store::{Error, Store};
-
-/// The time after which a run of the job ends at the next partition, so the other heavy jobs that are due go between two
-/// partitions of a long build (start value).
-const TURN: Duration = Duration::from_secs(60);
-
-/// How a run of the job ended.
-pub(super) enum Built {
-    /// Every partition has the index.
-    Whole,
-    /// Partitions are left.
-    Part,
-    /// The governor gives no go-ahead for the next partition.
-    Held,
-    /// The disk has no room for the next partition.
-    NoRoom,
-}
 
 #[derive(Debug, Default)]
 struct Walk {
@@ -135,43 +118,36 @@ impl Search {
         }))
     }
 
-    /// Builds the index of the next partitions, one at a time, each after a go-ahead of the governor.
-    pub(super) async fn build(&self, store: &Store, min: DiskFreeMin) -> Result<Built, Error> {
+    /// Builds the index of the next partition.
+    pub(super) async fn build(&self, store: &Store) -> Result<Turn, Error> {
         let index = TextIndex::of(store).await?;
-        let began = Instant::now();
-        loop {
-            let built = {
-                let walk = self.walk();
-                if walk.stop.is_some() {
-                    return Ok(Built::Part);
-                }
-                walk.built
-            };
-            let (left, all) = index.left(built).await?;
-            let Some((id, rows)) = left.first() else {
-                index.built().await?;
-                return Ok(Built::Whole);
-            };
-            if began.elapsed() > TURN {
-                return Ok(Built::Part);
+        let built = {
+            let walk = self.walk();
+            if walk.stop.is_some() {
+                return Ok(Turn::Done);
             }
-            if governor::go_ahead(store, min).await != Bulk::MayStart {
-                return Ok(Built::Held);
-            }
-            if let Some(missing) = index.missing(id).await? {
-                tracing::warn!(partition = %id, missing, "no room for the text index of a partition");
-                return Ok(Built::NoRoom);
-            }
-            if let Err(e) = index.build(id).await {
-                // The engine would try it again for ever, and hold back the other mutations of the table.
-                index.end().await?;
-                return Err(e);
-            }
-            let after: u64 = left.iter().map(|(_, rows)| rows).sum::<u64>() - rows;
-            let share = (all.saturating_sub(after) * 100).checked_div(all);
-            let mut walk = self.walk();
-            walk.built = Some(place(id));
-            walk.progress = share.and_then(|s| u8::try_from(s).ok()).unwrap_or(100);
+            walk.built
+        };
+        let (left, all) = index.left(built).await?;
+        let Some((id, rows)) = left.first() else {
+            index.built().await?;
+            tracing::info!("the text index is built");
+            return Ok(Turn::Done);
+        };
+        if let Some(missing) = index.missing(id).await? {
+            tracing::warn!(partition = %id, missing, "no room for the text index of a partition");
+            return Ok(Turn::Waits(Waits::Room(missing)));
         }
+        if let Err(e) = index.build(id).await {
+            // The engine would try it again for ever, and hold back the other mutations of the table.
+            index.end().await?;
+            return Err(e);
+        }
+        let after: u64 = left.iter().map(|(_, rows)| rows).sum::<u64>() - rows;
+        let share = (all.saturating_sub(after) * 100).checked_div(all);
+        let mut walk = self.walk();
+        walk.built = Some(place(id));
+        walk.progress = share.and_then(|s| u8::try_from(s).ok()).unwrap_or(100);
+        Ok(Turn::More)
     }
 }

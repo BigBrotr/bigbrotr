@@ -229,10 +229,9 @@ fn limited(was: Option<u32>, now: Option<u32>) -> Vec<Effect> {
         )],
     };
     said.push(match was {
-        Some(was) if now.is_none_or(|now| now > was) => effect(
-            "events already stored without it stay so. To ask the relays for it:".to_owned(),
-            Some("bigbrotr refetch --kinds 0-65535".to_owned()),
-        ),
+        Some(was) if now.is_none_or(|now| now > was) => {
+            effect("events already stored without it stay so".to_owned(), None)
+        }
         _ => effect("the content that is stored stays".to_owned(), None),
     });
     said
@@ -493,13 +492,7 @@ impl Group {
                     say(format!(
                         "new and imported events of {named} are stored {with}"
                     )),
-                    effect(
-                        format!("rows already stored stay {from}. To make them {to}:"),
-                        Some(format!("bigbrotr refetch --kinds {list}")),
-                    ),
-                    say(format!(
-                        "it asks the relays that served each id; an id that no relay serves any more stays {from}"
-                    )),
+                    say(format!("rows already stored stay {from}")),
                 ]
             }
             _ => {

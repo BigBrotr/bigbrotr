@@ -13,7 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
@@ -27,7 +27,7 @@ use bigbrotr_store::writer::{Block, BlockAck, Brought, Checkpoint, ImportWriter,
 use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use self::lines::{Admission, Batch, Input, Mark};
 use crate::cli::{Class, Failure, Global, Out};
@@ -128,23 +128,26 @@ pub(crate) fn command(args: &ImportArgs, global: &Global, out: &Out) -> u8 {
         now_ms: clock::now_ms(),
     };
     let disk_free_min = config.disk_free_min.of_store();
+    let keep = config.rule(crate::date::today());
     let done = crate::with_store(User::Admin, out, async |store| {
         let folder = crate::machine::disk_folder();
         let store = store.with_disk(folder.as_deref()).await;
         let store = store.map_err(|e| Failure::store(&e))?;
-        let stop = AtomicBool::new(false);
+        let taken = crate::keep::take(&store, &keep).await;
+        taken.map_err(|e| Failure::store(&e))?;
+        let (stop, stops) = watch::channel(false);
         let work = Box::pin(Work::run(
             &store,
             disk_free_min,
             (args, &name),
             inputs,
             admission,
-            &stop,
+            stops,
             out,
         ));
         let asked = async {
             interrupt::ctrl_c().await;
-            stop.store(true, Ordering::Relaxed);
+            stop.send_replace(true);
             out.step(|_| {
                 "stops after the block that it writes; Ctrl-C again: at once\n".to_owned()
             });
@@ -172,7 +175,7 @@ struct Work<'a> {
     writer: ImportWriter,
     counts: Counts,
     rejects: Rejects,
-    stop: &'a AtomicBool,
+    stop: watch::Receiver<bool>,
     args: &'a ImportArgs,
     screen: Screen<'a>,
 }
@@ -184,7 +187,7 @@ impl<'a> Work<'a> {
         (args, name): (&'a ImportArgs, &str),
         inputs: Vec<Input>,
         admission: Admission,
-        stop: &'a AtomicBool,
+        stop: watch::Receiver<bool>,
         out: &'a Out,
     ) -> Result<ImportDoc, Failure> {
         let store_failed = |e| Failure::store(&e);
@@ -303,16 +306,20 @@ impl<'a> Work<'a> {
     /// try is a turn of its own, so the import gives way to each removal, which is the way out of a full disk.
     async fn block(&mut self, file: &str, batch: Batch) -> Result<(), Failure> {
         let store_failed = |e: Error| Failure::store(&e);
-        if self.stop.load(Ordering::Relaxed) {
-            return Err(stopped(self.args));
-        }
-        let mut turn = self.writer.turn().await.map_err(store_failed)?;
-        while governor::go_ahead(self.store, self.disk_free_min).await != Bulk::MayStart {
-            if self.stop.load(Ordering::Relaxed) {
-                return Err(stopped(self.args));
+        let (store, disk_free_min, writer) = (self.store, self.disk_free_min, &mut self.writer);
+        let turn = async {
+            let mut turn = writer.turn().await?;
+            while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
+                turn = turn.later(POLL).await?;
             }
-            turn = turn.later(POLL).await.map_err(store_failed)?;
-        }
+            Ok(turn)
+        };
+        // Until its turn nothing of the block is written, so a stop waits for no removal and for no room.
+        let mut turn = tokio::select! {
+            biased;
+            _ = self.stop.wait_for(|stop| *stop) => return Err(stopped(self.args)),
+            turn = turn => turn.map_err(store_failed)?,
+        };
         let (mut block, mut counts) = (Block::default(), self.counts.clone());
         let mut admitted = 0;
         let own = turn.own();

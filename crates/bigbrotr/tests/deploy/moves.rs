@@ -27,7 +27,7 @@ fn imported(release: &Release) -> String {
         .iter()
         .flat_map(|e| [&e.to_json()[..], b"\n"].concat());
     fs::write(release.dir.join("events.jsonl"), lines.collect::<Vec<u8>>()).unwrap();
-    release.bigbrotr(&["import", "events.jsonl", "--source", "test"]);
+    release.bigbrotr(&["import", "events.jsonl", "--name", "test"]);
     let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let mut ids: Vec<String> = events.iter().map(|e| hex(e.id.0)).collect();
     ids.sort();

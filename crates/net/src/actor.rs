@@ -32,7 +32,7 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, Kinds, LiveLists};
-use bigbrotr_core::reading::{End, LooksAt, Reason};
+use bigbrotr_core::reading::{End, LooksAt};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
@@ -246,21 +246,10 @@ pub enum Report {
     /// A live reading goes on, and this is what it heard until now.
     SoFar(Ended),
     Ended(Ended),
-    /// A copy of a kind at `skip` whose id a NIP-77 set can hold: a body that a fetch asked, of any kind, and in every
-    /// other session one of a kind that relays store, so no ephemeral one. Its signature and its id are not checked:
-    /// collect holds the id as skipped only when it is the SHA-256 of the content, so a NIP-77 session does not fetch
-    /// it again.
+    /// A copy of a kind at `skip` whose id a NIP-77 set can hold: of a kind that relays store, so no ephemeral one. Its
+    /// signature and its id are not checked: collect holds the id as skipped only when it is the SHA-256 of the content, so
+    /// a NIP-77 session does not fetch it again.
     Skipped(Skipped),
-    /// The end of a fetch of richer bodies (`Handle::fetch`); its copies came before. None comes after a stop.
-    Fetched {
-        relay: RelayId,
-        /// The relay answered without them.
-        missed: Vec<EventId>,
-        /// They were not asked, or their answer broke for the reason `broken`.
-        unsent: Vec<EventId>,
-        broken: Option<Reason>,
-        rejected: BTreeMap<String, u32>,
-    },
     /// The relay refused us; `retry_after_s` is its own wait, when it gave one.
     Refused {
         relay: RelayId,
@@ -268,7 +257,7 @@ pub enum Report {
         retry_after_s: Option<u32>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
-    /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
+    /// questions by id). A dial that found no live place on any address (`DialError::Revisit`), or
     /// that met the pause of the host (`DialError::Paused`), tried no connection and gives none.
     Dial(Box<Dial>),
     /// With `Shared::evidence`: the first answer of a live `REQ` that went out at `asked_ms`, decided when its frame is
@@ -582,11 +571,6 @@ impl Handle {
     pub fn read(&self, order: Order) {
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(Work::Read(order));
-    }
-
-    /// Asks stored ids again for a richer body, in the same queue: their copies, then one `Report::Fetched`.
-    pub fn fetch(&self, ids: Vec<EventId>) {
-        let _ = self.work.send(Work::Fetch(ids));
     }
 
     /// The class probe of the relay, in the same queue, on the history socket: three steps, each under the host ceiling.

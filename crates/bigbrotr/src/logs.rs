@@ -196,7 +196,7 @@ fn ts(at: SystemTime) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -222,20 +222,6 @@ pub(crate) mod tests {
         fn make_writer(&'a self) -> Capture {
             self.clone()
         }
-    }
-
-    /// Takes the lines of a role on this thread until the guard goes, and gives those there are.
-    pub(crate) fn capture() -> (tracing::subscriber::DefaultGuard, impl Fn() -> Vec<Value>) {
-        let capture = Capture::default();
-        let subscriber = tracing_subscriber::registry()
-            .with(filter(LevelFilter::INFO, true))
-            .with(JsonLines::new(capture.clone()));
-        let lines = move || {
-            let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-            let lines = text.lines().map(|l| serde_json::from_str(l).unwrap());
-            lines.collect()
-        };
-        (tracing::subscriber::set_default(subscriber), lines)
     }
 
     fn text(level: LevelFilter, role: bool, log: impl FnOnce()) -> String {

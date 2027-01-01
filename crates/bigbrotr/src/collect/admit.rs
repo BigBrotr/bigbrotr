@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::reading::{LooksAt, Reason};
+use bigbrotr_core::reading::LooksAt;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, Method, RelayId, Window};
@@ -26,7 +26,7 @@ use bigbrotr_net::look;
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
-use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
+use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen, known};
 use bigbrotr_store::presence::{self, Copy};
 use bigbrotr_store::writer::{Ack, CheckRow, ColdBytes, Lane, Lanes, RelayCheck};
@@ -74,10 +74,9 @@ const COPIES: usize = 10_000;
 /// The reads of these at once: one takes 0.1 to 2 s, 135 MB and a core of ClickHouse.
 const COPIES_READS: usize = 2;
 
-/// One known read: the ids of the first list whose body is stored, and what `events` holds of the second, the keys of the
-/// bodies that a refetch asked. It answers once the engine answered; the role's read tries again until then.
-pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>;
-type InFlight = Pin<Box<dyn Future<Output = (HashSet<EventId>, Vec<Stored>)> + Send>>;
+/// One known read: the ids of the list whose body is stored. It answers once the engine answered; the role's read tries again until then.
+pub(super) type Read = Arc<dyn Fn(Vec<Key>) -> InFlight + Send + Sync>;
+type InFlight = Pin<Box<dyn Future<Output = HashSet<EventId>> + Send>>;
 
 /// The known read of the ids that a relay announced for a time: those with a stored body. As `Read` else.
 pub(super) type Listed = Arc<dyn Fn(Window, Vec<EventId>) -> Found + Send + Sync>;
@@ -115,23 +114,6 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
 #[derive(Debug)]
 pub(super) enum Toward {
     Reading(Told),
-    /// The end of a request for richer bodies (`Report::Fetched`).
-    Fetched {
-        relay: RelayId,
-        missed: Vec<EventId>,
-        unsent: Vec<EventId>,
-        broken: Option<Reason>,
-    },
-    /// The bodies of such requests that an acknowledged epoch holds, or that no row needs any more.
-    Stored(Vec<EventId>),
-}
-
-/// The body of a refetch on its way to the disk: received at `recv_ms`, and sent after the W `w_ms`.
-struct Refetched {
-    id: EventId,
-    relay: RelayId,
-    recv_ms: i64,
-    w_ms: i64,
 }
 
 /// What the stage works with.
@@ -190,13 +172,11 @@ pub(super) fn reads_of(store: Store) -> Reads {
     let (of_listed, of_had) = (Arc::clone(&store), Arc::clone(&store));
     let failed = "known read failed; read again after the wait";
     Reads {
-        bodies: Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
+        bodies: Arc::new(move |keys: Vec<Key>| {
             let store = Arc::clone(&store);
             Box::pin(async move {
                 let known = || known::stored(&store, &keys);
-                let known = retry(keys.len(), failed, known).await;
-                let levels = || fallback::resolve_levels(&store, &refetched);
-                (known, retry(refetched.len(), failed, levels).await)
+                retry(keys.len(), failed, known).await
             })
         }),
         listed: Arc::new(move |window, ids: Vec<EventId>| {
@@ -422,10 +402,8 @@ type Listing = Pin<Box<dyn Future<Output = (List, Vec<KnownId>)> + Send>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Of {
     Live,
-    /// A reading of the past.
-    Past(u64),
-    /// A body that the runner asked for: the key read says whether it is richer than the stored one (`Stage::raise`).
-    Refetch,
+    /// A reading of the past. `None`: it ended already.
+    Past(Option<u64>),
 }
 
 /// A copy with the permit of its bytes.
@@ -493,8 +471,6 @@ struct Stage {
     waiting: VecDeque<Pending>,
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
     held_bytes: u64,
-    /// The bodies of refetches that no acknowledged epoch is known to hold.
-    refetched: Vec<Refetched>,
     /// Of each reading that runs, the rejects that the day of its relay has already.
     rejected: HashMap<(RelayId, bool), BTreeMap<String, u32>>,
     shares: Shares,
@@ -533,7 +509,6 @@ impl Stage {
             listing: None,
             waiting: VecDeque::new(),
             held_bytes: 0,
-            refetched: Vec::new(),
             rejected: HashMap::new(),
             shares: admission.shares,
             runner: admission.runner,
@@ -620,22 +595,6 @@ impl Stage {
                 self.tally.ended(e.end);
                 self.readings.ended(e);
             }
-            Report::Fetched {
-                relay,
-                missed,
-                unsent,
-                broken,
-                rejected,
-            } => {
-                self.count_rejects(&rejected);
-                self.board.rejected(relay, self.clock.now_ms(), &rejected);
-                self.tell(Toward::Fetched {
-                    relay,
-                    missed,
-                    unsent,
-                    broken,
-                });
-            }
             Report::Dial(d) => {
                 if let (addr::Kind::Live, Ok(o)) = (d.kind, &d.outcome) {
                     self.board.reached(d.relay, o.peer.map(|p| p.ip()));
@@ -697,8 +656,7 @@ impl Stage {
     fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let of = match (permit.kind(), self.readings.of(copy.relay())) {
             (PoolKind::Live, _) => Of::Live,
-            (_, Some(of)) => Of::Past(of),
-            (_, None) => Of::Refetch,
+            (_, of) => Of::Past(of),
         };
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
@@ -712,11 +670,9 @@ impl Stage {
             Of::Live => self.write(p, By::Map),
             Of::Past(_) if !is_unsure => self.write(p, By::Map),
             Of::Past(of) => {
-                self.readings.waits(of);
-                self.queue_or_wait(p);
-                Ok(())
-            }
-            Of::Refetch => {
+                if let Some(of) = of {
+                    self.readings.waits(of);
+                }
                 self.queue_or_wait(p);
                 Ok(())
             }
@@ -726,9 +682,7 @@ impl Stage {
     /// A copy of a stored kind at `skip`: its id enters the map as skipped when it is the SHA-256 of its content, so a relay
     /// that announces it is not asked for it. Its permit drops here.
     fn skipped(&mut self, k: &Skipped) {
-        if write_map(&self.map).skip(&k.event) && self.readings.of(k.relay).is_none() {
-            self.tell(Toward::Stored(vec![k.event.id]));
-        }
+        write_map(&self.map).skip(&k.event);
     }
 
     /// The known read of the next list that the map cannot tell whole.
@@ -799,16 +753,11 @@ impl Stage {
         if self.asked.is_empty() {
             return Ok(None);
         }
-        let keys = |refetch: bool| {
-            let of = self
-                .asked
-                .iter()
-                .filter(|p| (p.of == Of::Refetch) == refetch);
-            of.map(|p| Key::of(p.copy.event())).collect()
-        };
+        let keys = self.asked.iter().map(|p| Key::of(p.copy.event()));
+        let keys = keys.collect();
         self.read_began = Instant::now();
         self.reading = Some(self.tag());
-        Ok(Some((self.reads.bodies)(keys(false), keys(true))))
+        Ok(Some((self.reads.bodies)(keys)))
     }
 
     /// The copies in the queue and those that wait for room take no read when the map tells their id now.
@@ -832,20 +781,15 @@ impl Stage {
     /// The answer of the read in flight: an id with a stored body is a known copy that needed the read; any other
     /// enters the map as new, so of two copies of one id in the batch only the first brings the body and the map answers
     /// the second. Then the others are looked up again: the later copies of a new id are no copies of a known id that
-    /// needed the engine. A body that a refetch asked takes `stored` (`raise`).
-    fn answered(&mut self, (known, stored): (HashSet<EventId>, Vec<Stored>)) -> Result<(), Closed> {
-        let stored: HashMap<EventId, Stored> =
-            stored.into_iter().map(|s| (EventId(s.id), s)).collect();
+    /// needed the engine.
+    fn answered(&mut self, known: HashSet<EventId>) -> Result<(), Closed> {
         let rest = (self.read_began.elapsed() * READ_REST).min(READ_RETRY_MAX);
         self.read_at = Instant::now() + rest;
         self.reading = None;
         for p in std::mem::take(&mut self.asked) {
             let of = p.of;
             self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
-            if of == Of::Refetch {
-                let stored = stored.get(&p.copy.event().id);
-                self.raise(p, stored)?;
-            } else if known.contains(&p.copy.event().id) {
+            if known.contains(&p.copy.event().id) {
                 let seen = write_map(&self.map).stored(&p.copy);
                 self.send_copy(p, seen, None, By::Read)?;
             } else {
@@ -858,41 +802,15 @@ impl Stage {
     }
 
     fn waited(&mut self, of: Of) {
-        if let Of::Past(of) = of {
+        if let Of::Past(Some(of)) = of {
             self.readings.waited(of);
         }
     }
 
-    /// A body that a refetch asked, with what `events` holds of its id: a richer body than the stored one goes with the
-    /// stored insert day, any other says only that the relay has it. An id with no stored body, as after a prune, writes
-    /// nothing: only its row goes. The map gets no entry, as a refetch can ask every id of a kind.
-    fn raise(&mut self, p: Pending, stored: Option<&Stored>) -> Result<(), Closed> {
-        let e = p.copy.event();
-        let seen = read_map(&self.map).lookup(&e.id);
-        let seen = match seen {
-            // In an open epoch, when the read did not find it.
-            known @ Seen::Known { .. } => known,
-            _ if stored.is_some() => Seen::Known { sig8: None },
-            _ => {
-                self.tell(Toward::Stored(vec![e.id]));
-                return Ok(());
-            }
-        };
-        let raised = stored.and_then(|s| s.raised_by(p.copy.level()));
-        self.refetched.push(Refetched {
-            id: e.id,
-            relay: p.copy.relay(),
-            recv_ms: p.copy.recv_ms(),
-            w_ms: self.w_ms,
-        });
-        self.send_copy(p, seen, raised, By::Map)
-    }
-
-    /// A copy that waits for a read: when the map tells its id now, it needs no read and goes on; else it comes back. The
-    /// body of a refetch always needs the read.
+    /// A copy that waits for a read: when the map tells its id now, it needs no read and goes on; else it comes back.
     fn told_now(&mut self, p: Pending) -> Result<Option<Pending>, Closed> {
         let id = p.copy.event().id;
-        if p.of == Of::Refetch || read_map(&self.map).lookup(&id) == Seen::Unsure {
+        if read_map(&self.map).lookup(&id) == Seen::Unsure {
             return Ok(Some(p));
         }
         let of = p.of;
@@ -974,7 +892,8 @@ impl Stage {
         }
         // Before the copy goes: the W that covers it goes after it.
         self.tally.copy(now, p.copy.recv_ms(), how);
-        if let Of::Past(of) = p.of {
+        // Once its reading ended nobody takes a known one either: it goes to the chain, as one of live does.
+        if let Of::Past(Some(of)) = p.of {
             let is_new = seen == Seen::New;
             let came = if is_new {
                 How::New
@@ -1023,8 +942,7 @@ impl Stage {
     /// before the acknowledgement: a row of a relay with no `pinned`, or with a `pinned` after the receive time of the
     /// row, is written too. So a tag below `w_ms` whose copies are written in both lanes is done, and the map may drop its
     /// ids (`Recent::turn`). The epoch number cannot tell this: an id that enters while an epoch is in flight goes into the
-    /// next one, and the stage reads only the newest acknowledgement. The same rule tells the bodies of a refetch, which go
-    /// in the lane of history: their rows in `refetch` go after it.
+    /// next one, and the stage reads only the newest acknowledgement.
     fn confirm(&mut self, lane: Lane, w_ms: i64) {
         let below = u64::try_from(w_ms).unwrap_or(0);
         let cold = self.cold.of(lane).borrow().clone();
@@ -1042,13 +960,6 @@ impl Stage {
         // The half that leaves is freed with no lock on the map.
         let gone = write_map(&self.map).turn(open);
         drop(gone);
-        if lane == Lane::Bulk {
-            let over = |r: &mut Refetched| r.w_ms < w_ms && out(&r.relay, r.recv_ms);
-            let stored: Vec<EventId> = self.refetched.extract_if(.., over).map(|r| r.id).collect();
-            if !stored.is_empty() {
-                self.tell(Toward::Stored(stored));
-            }
-        }
     }
 
     fn tick(&mut self, now: i64) -> Result<(), Closed> {

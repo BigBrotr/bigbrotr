@@ -143,12 +143,7 @@ pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error>
         .collect())
 }
 
-/// `resolve` with the stored level of each key, for the bodies of a refetch (docs/spec/collect.md#refetch).
-pub async fn resolve_levels(store: &Store, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    stored(store.clickhouse(), keys).await
-}
-
-/// `read` with the stored level of each key: an import and a refetch write a body again only at a richer level
+/// `read` with the stored level of each key: an import writes a body again only at a richer level
 /// (docs/spec/data.md#import).
 pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
     rows(ch, keys, STORED).await

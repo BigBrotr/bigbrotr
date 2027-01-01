@@ -8,16 +8,16 @@ mod common;
 
 use std::sync::Arc;
 
+use bigbrotr_core::Window;
 use bigbrotr_core::url::canonical;
-use bigbrotr_net::actor::Report;
 use bigbrotr_net::addr::{Kind, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, dial};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fetch, HttpUrl, NIP11};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::validate::{Validation, attempt};
 use bigbrotr_net::{BadContact, user_agent};
-use bigbrotr_replay::fixtures::synthetic;
-use common::actor::{Spawn, config, replay};
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
+use common::actor::{Record, Spawn, config, replay};
 use common::{At, LOOPBACK};
 
 const CONTACT: &str = "mailto:ops@example.org";
@@ -57,8 +57,12 @@ async fn every_request() {
         let mut spawn = Spawn::of(&net, 0);
         spawn.guard = guard;
         let mut run = spawn.start();
-        run.actor.fetch(corpus.iter().map(|e| e.id).collect());
-        while !matches!(run.next().await, Report::Fetched { .. }) {}
+        let mut record = Record::default();
+        let all = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 1,
+        };
+        run.read(record.order(all, false), &mut record).await;
 
         let version = bigbrotr_net::VERSION;
         assert!(version.starts_with(env!("CARGO_PKG_VERSION")));

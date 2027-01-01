@@ -12,6 +12,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_jobs::stats::counts::{self, Count, Done, From, RESULTS};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::Full;
 use bigbrotr_store::partition::partition;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
@@ -793,6 +794,16 @@ async fn beside_collect<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
     }
 }
 
+/// The rule of what is kept took the events from `from` to before `to`, but those of the kinds of partition 2.
+async fn cut(db: &TempDb, from: u64, to: u64) {
+    let kinds = "[(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)]";
+    let sql = format!(
+        "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) \
+         VALUES ({from}, {to}, {kinds}, 0, now64(3), 'rule', now64(3))"
+    );
+    ch(db, &sql).await;
+}
+
 /// What a person and the census do in the morning of `day`, before the count: the removals and the map.
 async fn morning(db: &TempDb, world: &World, day: u16) {
     for (n, (_, taken)) in world
@@ -809,12 +820,12 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
             Taken::Partition(part) => format!("_partition_id = '{part}'"),
         };
         let (what, arg) = match taken {
-            Taken::Partition(part) => ("months", format!("[{part}]")),
+            Taken::Partition(_) => ("id", "gone".to_owned()),
             _ => ("id", String::new()),
         };
         let key = "created_at, id, relay_url_id, change_number, method, with_auth, import_id";
         // A whole partition goes without a look at its copies.
-        let kept = if what == "months" { "0" } else { "1" };
+        let kept = if arg == "gone" { "0" } else { "1" };
         ch(
             db,
             &format!(
@@ -833,6 +844,10 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
             ),
         )
         .await;
+        if let Taken::Partition(part) = taken {
+            let time = Partition::new(*part).unwrap().seconds();
+            cut(db, *time.start(), time.end() + 1).await;
+        }
     }
     for (url, relay, version, _) in world.map.iter().filter(|m| m.3 == day) {
         ch(db, &format!("INSERT INTO relay_of_url VALUES ({url}, {relay}, {version}, now64(3), 'alias-test')")).await;
@@ -923,7 +938,7 @@ fn job<'a>(db: &'a TempDb, url: &'a str) -> Job<'a> {
         store: db.store(),
         postgres_url: url,
         disk_free_min: DiskFreeMin::Bytes(1),
-        turns: None,
+        full: Full::Waits,
     }
 }
 
@@ -1263,6 +1278,80 @@ async fn a_wrong_number_is_told_and_mended() {
         found.into_iter().filter(|(key, _)| !of(key.0)).collect()
     };
     assert_eq!(lasts(says(&db).await), lasts(world.results(&acts)));
+}
+
+// Property: what the rule of what is kept took stays in the numbers: a month that lost a part is never counted from nothing,
+// and the others are; and with a wider rule the same events come in again and are not counted twice. Source of truth: the
+// results before the rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_month_that_lost_a_part_keeps_its_numbers() {
+    let mut world = World::default();
+    let seconds = |month| *Partition::new(month).unwrap().seconds().start();
+    // All of them within the 30 days of the first night.
+    let middle = seconds(202_612) + 5 * DAY;
+    let (before, first) = (seconds(202_611) + 19 * DAY, seconds(202_612));
+    let events = [(before, 1), (first, 1), (middle, 1), (first, 9735)];
+    for (n, (created_at, kind)) in (0..).zip(events) {
+        let tags = [
+            ["e", ID],
+            ["p", ID],
+            ["bolt11", "lnbc210n1rest"],
+            ["description", PAID],
+        ];
+        world.events.push(Event {
+            id: [n; 32],
+            created_at,
+            kind,
+            tags: tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
+            ..Event::default()
+        });
+        world.rows.push(Row {
+            event: usize::from(n),
+            url: 1,
+            change: 0,
+            method: "live",
+            with_auth: false,
+            import: 0,
+            day: D,
+        });
+    }
+    let db = database().await;
+    arrives(&db, &world, D).await;
+    run(&db, after(D, 0)).await.unwrap();
+    let right = says(&db).await;
+    cut(&db, seconds(202_612), middle).await;
+    for table in ["copy_changes", "events"] {
+        ch(
+            &db,
+            &format!(
+                "DELETE FROM {table} WHERE created_at < {middle} AND created_at >= {}",
+                seconds(202_612)
+            ),
+        )
+        .await;
+    }
+    let mut months = Vec::new();
+    for day in D + 1..D + 30 {
+        arrives(&db, &World::default(), day).await;
+        while let Some(done) = run(&db, after(day, 0)).await {
+            months.extend(matches!(done.count, Count::Month(_)).then_some(done.count));
+        }
+    }
+    let again = D + 30;
+    world.rows.iter_mut().for_each(|row| row.day = again);
+    world.rows.retain(|row| [1, 3].contains(&row.event));
+    arrives(&db, &world, again).await;
+    run(&db, after(again, 0)).await.unwrap();
+    assert!(months.contains(&Count::Month(202_611)), "{months:?}");
+    assert!(!months.contains(&Count::Month(202_612)), "{months:?}");
+    let of = |results: Results| -> Results {
+        let of_30_days = |t: &str| t.ends_with("30_days");
+        results
+            .into_iter()
+            .filter(|((t, _), _)| !of_30_days(t))
+            .collect()
+    };
+    assert_eq!(of(says(&db).await), of(right));
 }
 
 // Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next

@@ -42,11 +42,11 @@ impl Piece {
         }
     }
 
-    /// The job that tries it again, of maintain but for `Pass`.
+    /// The line of the worker of maintain that tries it again, and for `Pass` the job of the census.
     fn job(self) -> &'static str {
         match self {
-            Piece::Day => "statistics",
-            Piece::Rebuild => "rebuilds",
+            Piece::Day => "days",
+            Piece::Rebuild => "tables",
             Piece::Run => "rank",
             Piece::Pass => DISCOVERY,
         }
@@ -216,7 +216,7 @@ mod tests {
     fn a_table_with_two_failures() {
         let two = [(Piece::Day, noted(10, 50)), (Piece::Rebuild, noted(20, 60))];
         let Standing { job, table } = of("current", &two);
-        assert_eq!(job, "rebuilds");
+        assert_eq!(job, "tables");
         assert_eq!((table.since_ms, table.tried_ms), (10, 60));
         assert_eq!(table.reason, "reason of 60");
     }

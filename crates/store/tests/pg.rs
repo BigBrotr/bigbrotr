@@ -11,13 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, RelayId, unix_ms};
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::{LaneLabel, StoreMetrics};
 use bigbrotr_store::pg::Probe;
-use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::testkit::TempDb;
@@ -47,26 +46,6 @@ async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
 
 fn key(relay: RelayId) -> i32 {
     i32::try_from(relay.0).unwrap()
-}
-
-/// Every row of `refetch`, by SQL of this test: the job, the first byte of the id and the relays.
-async fn refetch_of(db: &TempDb) -> Vec<(i64, u8, Vec<i32>)> {
-    let sql = "SELECT job, get_byte(id, 0), relays FROM refetch ORDER BY job, id";
-    let rows = db.postgres().query(sql, &[]).await.unwrap();
-    rows.iter()
-        .map(|r| {
-            let first: i32 = r.get(1);
-            (r.get(0), u8::try_from(first).unwrap(), r.get(2))
-        })
-        .collect()
-}
-
-/// The row of the id `n` with `relays`.
-fn asks(n: u8, relays: &[i32]) -> refetch::Row {
-    refetch::Row {
-        id: [n; 32],
-        relays: relays.to_vec(),
-    }
 }
 
 /// Waits until a backend of this database other than the test's own waits on a lock, a door call that the open
@@ -806,10 +785,6 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     assert_eq!(store.probes(&[a]).await.unwrap()[0].probe, probe);
     end_backends(&db).await;
-    assert_eq!(store.refetch_rows().await.unwrap(), []);
-    end_backends(&db).await;
-    assert_eq!(store.end_refetch(&[EventId([1; 32])]).await.unwrap(), 0);
-    end_backends(&db).await;
     assert!(!store.collect_locked().await.unwrap());
     end_backends(&db).await;
     assert_eq!(store.chain_inserts_running().await.unwrap(), 0);
@@ -1261,7 +1236,6 @@ async fn lock_never_taken_again_and_postgres_down() {
     ));
     db.allow_connections(true).await;
     assert_eq!(store.relays().await.unwrap().len(), 1);
-    assert_eq!(store.refetch_rows().await.unwrap(), []);
     c.snapshot(10).await.unwrap();
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
@@ -1443,51 +1417,6 @@ async fn governor_row_carries_the_commit_limit() {
     limit(Lane::Live).set(5.0);
     g.tick(db.store(), t(DAY_START + 10)).await.unwrap();
     assert_eq!(store_part().await["commit_limit_ms"], 21_042);
-}
-
-// Property: `refetch` keeps one row an id of a job, with its relays in the order given. A read gives every row, the
-// oldest job first; an ended id leaves in every job, an unknown one and one named twice change nothing; the end of a job
-// takes its rows alone. An id twice in one job is an error that writes nothing, and a row written by hand whose id is no
-// event id is not read. Source of truth: the rows by SQL of this test.
-#[tokio::test]
-async fn refetch_rows_by_job() {
-    let db = TempDb::postgres_only().await;
-    let (pg, store) = (db.postgres(), db.store());
-    assert_eq!(store.refetch_rows().await.unwrap(), []);
-    let later = [asks(3, &[7]), asks(1, &[9, 2, 5])];
-    assert_eq!(refetch::insert(pg, 12, &later).await.unwrap(), 2);
-    let first = [asks(2, &[4, 1]), asks(1, &[8])];
-    assert_eq!(refetch::insert(pg, 5, &first).await.unwrap(), 2);
-    let rows = [
-        (5, 1, vec![8]),
-        (5, 2, vec![4, 1]),
-        (12, 1, vec![9, 2, 5]),
-        (12, 3, vec![7]),
-    ];
-    assert_eq!(refetch_of(&db).await, rows);
-    let again = refetch::insert(pg, 5, &[asks(6, &[1]), asks(2, &[1])]).await;
-    assert!(again.is_err());
-    assert_eq!(refetch_of(&db).await, rows);
-    pg.execute("INSERT INTO refetch VALUES (5, '\\x0909', ARRAY[1])", &[])
-        .await
-        .unwrap();
-    let read = [
-        asks(1, &[8]),
-        asks(2, &[4, 1]),
-        asks(1, &[9, 2, 5]),
-        asks(3, &[7]),
-    ];
-    assert_eq!(store.refetch_rows().await.unwrap(), read);
-    let of_job = [
-        refetch::count_job(pg, 5).await,
-        refetch::count_job(pg, 7).await,
-    ];
-    assert_eq!(of_job.map(Result::unwrap), [3, 0]);
-
-    let ended = [1, 1, 4].map(|n| EventId([n; 32]));
-    assert_eq!(store.end_refetch(&ended).await.unwrap(), 2);
-    assert_eq!(refetch::delete_job(pg, 5).await.unwrap(), 2);
-    assert_eq!(refetch_of(&db).await, [(12, 3, vec![7])]);
 }
 
 /// How the relays stand is there again after a restart, with every time to the millisecond; a later check replaces it, and
