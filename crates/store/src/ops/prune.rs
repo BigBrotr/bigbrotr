@@ -22,7 +22,6 @@ mod lists;
 mod marked;
 mod past;
 mod room;
-pub mod statistics;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -40,7 +39,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::keys::Select;
-use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, bulk};
 use crate::calendar::date;
@@ -433,10 +431,6 @@ pub struct PruneDoc {
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
-    /// The statistics tables that never count some of what goes now, when the plan removes whole months: they are not
-    /// built, as before their first rebuild and after a restore, or lack an insert day that has ended. Empty for another
-    /// form.
-    pub not_counted_by: Vec<String>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
@@ -605,24 +599,14 @@ async fn act(
             return Err(stopped.error(&action));
         }
         let held = HeldDoc::read(store).await?;
-        let not_counted_by = not_counted_by(store, &plans).await?;
-        return Ok(action.doc(plans, held, not_counted_by, true, Vec::new(), None));
+        return Ok(action.doc(plans, held, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
     super::unmigrated(store).await?;
-    let is_of_months = matches!(action, Action::Before { .. });
-    let alone = match is_of_months {
-        true => Some(statistics::alone(store).await?),
-        false => None,
-    };
-    let finished = finish_earlier(store, &lock, hooks.bound, is_of_months).await?;
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
     let mut plans = action.plans(store).await?;
-    let not_counted_by = not_counted_by(store, &plans).await?;
     let stopped = carry_out(store, &lock, &mut plans, &mut hooks).await?;
-    if let Some(alone) = alone {
-        alone.release().await?;
-    }
     lock.release().await?;
     if let Some(stopped) = stopped {
         return Err(stopped.error(&action));
@@ -633,17 +617,7 @@ async fn act(
         Some(disk::volume(store).await?.free)
     };
     let held = HeldDoc::read(store).await?;
-    Ok(action.doc(plans, held, not_counted_by, false, finished, free))
-}
-
-/// The statistics tables that never count some of what `plans` remove.
-async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
-    let forms = plans.iter().filter_map(|plan| plan.form.as_ref());
-    if forms.flat_map(Form::months).next().is_none() {
-        return Ok(Vec::new());
-    }
-    let lacking = statistics::lacking(store, clock::now()).await?;
-    Ok(lacking.into_iter().map(str::to_owned).collect())
+    Ok(action.doc(plans, held, false, finished, free))
 }
 
 /// What `keep` removed.
@@ -692,7 +666,7 @@ async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> R
     }
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
-    let finished = finish_earlier(store, &lock, hooks.bound, true).await?;
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
     let mut plans = [Plan::keep(store, month).await?];
     // A drop runs under every guard, so it never stops for room.
     carry_out(store, &lock, &mut plans, &mut hooks).await?;
@@ -746,10 +720,9 @@ async fn finish_earlier(
     store: &Store,
     lock: &Lock,
     bound: Option<Duration>,
-    is_alone: bool,
 ) -> Result<Vec<u64>, Error> {
     let mut hooks = Hooks { bound, halt: None };
-    finish_locked(store, lock, is_alone, &mut hooks).await
+    finish_locked(store, lock, &mut hooks).await
 }
 
 /// The first plan that writes a row, with its place in the list.
@@ -801,13 +774,11 @@ async fn carry_out(
             // Under its lock: the run can have gone on since the plan.
             *undo = Undo::of(store, undo.import).await?;
         }
-        // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
-        let seen = statistics::copy(store, lock, form.months(), &Seen::new()).await?;
         let pause = Pause::of(store, lock, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
         plan.id = Some(run.id);
-        let ended = steps(store, lock, pause, &mut run, &seen, hooks).await;
+        let ended = steps(store, lock, pause, &mut run, hooks).await;
         plan.rows = run.rows;
         match ended {
             Ok(Some(rebuilds)) => plan.rebuilds = rebuilds,
@@ -1101,7 +1072,6 @@ impl Action {
         &self,
         plans: Vec<Plan>,
         held: Option<HeldDoc>,
-        not_counted_by: Vec<String>,
         dry_run: bool,
         finished: Vec<u64>,
         free_bytes: Option<u64>,
@@ -1134,7 +1104,6 @@ impl Action {
             rows: plans.iter().map(|p| p.rows).sum(),
             bytes: plans.iter().map(|p| p.bytes).sum(),
             held,
-            not_counted_by,
             id: None,
             finished,
             rebuilds,
@@ -1440,19 +1409,17 @@ pub async fn finish_running_with(
     // A user that may not drop changes nothing, the pause and the fence token included.
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
-    let finished = finish_locked(store, &lock, false, &mut hooks).await?;
+    let finished = finish_locked(store, &lock, &mut hooks).await?;
     lock.release().await?;
     Ok(finished)
 }
 
 /// Under the lock, the `running` rows are actions that stopped: none runs now. A row whose steps remove events runs
 /// inside a pause of its own, which its end proves and frees; at the bound of its wait the error returns with the row
-/// as it was (docs/spec/collect.md#prune-pause, steps 3 and 4). `is_alone`: the caller has the lock of the day job, or who
-/// has it stands still (`statistics::alone`).
+/// as it was (docs/spec/collect.md#prune-pause, steps 3 and 4).
 async fn finish_locked(
     store: &Store,
     lock: &Lock,
-    is_alone: bool,
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
@@ -1483,19 +1450,6 @@ async fn finish_locked(
             },
             None => None,
         };
-        let takes_statistics = run.step < 3 && !run.form.months().is_empty();
-        let alone = if is_alone || !takes_statistics {
-            None
-        } else if let Some(alone) = statistics::alone_now(store).await? {
-            Some(alone)
-        } else {
-            tracing::warn!(
-                id = run.id,
-                step = run.step,
-                "a prune waits for the statistics, which count a day or are rebuilt now: its row stays running"
-            );
-            continue;
-        };
         // A rewrite that comes here has room, or no partition left: then its end, which writes its row, must not hold up the
         // removal that frees the disk.
         disk::take_refusal_off(store).await?;
@@ -1513,11 +1467,7 @@ async fn finish_locked(
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        let ended = steps(store, lock, pause, &mut run, &Seen::new(), hooks).await;
-        if let Some(alone) = alone {
-            alone.release().await?;
-        }
-        match ended {
+        match steps(store, lock, pause, &mut run, hooks).await {
             Ok(_) => finished.push(run.id),
             Err(Stop::NoRoom(reason)) => {
                 tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
@@ -1588,8 +1538,7 @@ impl Pause {
             }
             return Ok(None);
         }
-        // `PruneStands` reads when this session last answered: what the prune waited for until now, as a day of the
-        // statistics, held up nobody.
+        // `PruneStands` reads when this session last answered: what the prune waited for until now held up nobody.
         lock.prove().await?;
         Pause::take(store, bound.unwrap_or(STOP_WAIT), form)
             .await
@@ -1852,11 +1801,6 @@ impl Form {
         }
     }
 
-    /// The `created_at` months whose events go, whose statistics rows stay.
-    fn whole_months(&self) -> &[u32] {
-        self.months()
-    }
-
     /// The events of the run `id` that lose rows of `lists` and `ids`, and what; `None` when every event keeps its tags.
     fn loses(&self, id: u64) -> Option<(lists::Of, lists::Lost)> {
         use lists::{Lost, Of};
@@ -2082,17 +2026,16 @@ impl Run {
 /// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
 /// of a form that has some, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
 /// poorer rows); step 3 removes the events (`--to`: the richer rows; `--marked`: nothing, as the lowered row wins). A
-/// form that removes events runs them inside `pause`, which the end proves before the row `done`. `seen`: what the copies
-/// of the statistics rows are of. Returns the rebuild jobs queued; `None` where a `Kill` of `hooks` stopped it.
+/// form that removes events runs them inside `pause`, which the end proves before the row `done`. Returns the rebuild
+/// jobs queued; `None` where a `Kill` of `hooks` stopped it.
 async fn steps(
     store: &Store,
     lock: &Lock,
     pause: Option<Pause>,
     run: &mut Run,
-    seen: &Seen,
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Option<Vec<String>>, Stop> {
-    let months = match remove(store, lock, run, seen, hooks).await {
+    let months = match remove(store, lock, run, hooks).await {
         Ok(Some(months)) => months,
         // A kill frees the pause with its session; an action that stopped has no step that runs now.
         stopped => {
@@ -2141,16 +2084,10 @@ async fn remove(
     store: &Store,
     lock: &Lock,
     run: &mut Run,
-    seen: &Seen,
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Option<Vec<u32>>, Stop> {
     if hooks.halted(|&s| run.step >= s).await {
         return Ok(None);
-    }
-    if run.step < 3 {
-        // A day of the day job, or a rebuild, that ended since the copy changed the rows: under a disk guard, or while the
-        // action stood still.
-        statistics::copy(store, lock, run.form.months(), seen).await?;
     }
     if let Some(import) = run.form.import() {
         import::cut_off(store, lock, run.id, import).await?;

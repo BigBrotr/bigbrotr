@@ -4,7 +4,7 @@
 use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, named_kinds};
 use bigbrotr_store::ops::{LOCATORS, OpsReport};
 
-use super::form::{count, counted, disk_size, few, minute, span};
+use super::form::{count, counted, disk_size, minute, span};
 use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
@@ -211,29 +211,9 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             ]);
         }
         keeps.push(vec![
-            "the statistics, which count what was observed".to_owned(),
+            "the statistics, each until it is counted again".to_owned(),
         ]);
         s.row("keeps", &keeps);
-    }
-    if !doc.not_counted_by.is_empty() {
-        let n = number(doc.not_counted_by.len());
-        let tables = counted(style, n, "statistics table is", "statistics tables are");
-        s.row(
-            "wait",
-            &[
-                vec![format!(
-                    "{tables} behind or not built {}",
-                    style.attention()
-                )],
-                vec![inert(&few(
-                    doc.not_counted_by.iter().map(String::as_str),
-                    3,
-                ))],
-                vec![
-                    "what they lack goes now, uncounted: let maintain finish them first".to_owned(),
-                ],
-            ],
-        );
     }
     // History asks for none of these months again.
     if let Some(since) = &doc.since {

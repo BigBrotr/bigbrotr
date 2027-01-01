@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::url::canonical;
@@ -35,7 +35,6 @@ use bigbrotr_store::{Error, Store};
 mod counts;
 mod lists;
 mod marked;
-mod statistics;
 
 use super::doctor::{DAY_MS, within};
 use super::{COPY, SEAL_MS, W_MS, another_store, copy, end_session, random_rows, read, record};
@@ -1654,40 +1653,6 @@ async fn pauses_collect() {
     assert_eq!(code, 0, "{doc:?}");
     let inv = doc.invariants.unwrap();
     assert_eq!((inv.copies_without_event, inv.events_without_copy), (0, 0));
-}
-
-// Property: what a prune waited for before it has collect wait is no silence of the pause: with a day of the statistics that
-// held it, `PruneStands` counts from the end of that wait. Source of truth: the clock of PostgreSQL before the day ends here,
-// and the time that `role_status` gives of the prune.
-#[tokio::test]
-async fn a_wait_before_the_pause_is_no_silence() {
-    let (db, _, _) = setup().await;
-    let pg = db.postgres();
-    let collect = another_store(&db).await;
-    let writes = collect.collect_lock().await.unwrap();
-    let day = "SELECT pg_advisory_lock(hashtext('day_pass'))";
-    pg.execute(day, &[]).await.unwrap();
-    let token = fence_token(&db).await;
-    let store = another_store(&db).await;
-    let run = tokio::spawn(async move { prune_m(&store).await });
-    let waits = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 \
-                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-    within("the prune waits for the day", async {
-        while pg.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {}
-    })
-    .await;
-    let now: SystemTime = {
-        let row = pg.query_one("SELECT clock_timestamp()", &[]).await;
-        row.unwrap().get(0)
-    };
-    let ends = "SELECT pg_advisory_unlock(hashtext('day_pass'))";
-    pg.execute(ends, &[]).await.unwrap();
-    until_paused(&db, &token).await;
-    let (_, sessions) = db.store().roles_alive().await.unwrap();
-    let moved = sessions.live["prune_pause"].unwrap();
-    assert!(moved > now, "{moved:?} is before {now:?}");
-    drop(writes);
-    run.await.unwrap().unwrap();
 }
 
 // Property (race): with the collect lock free, a `copy_changes` INSERT of 2024-11 with the chain id that still runs after

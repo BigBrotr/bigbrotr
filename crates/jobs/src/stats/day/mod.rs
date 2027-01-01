@@ -26,9 +26,6 @@ use step::{Place, STEPS, Step};
 
 /// The job lock of the working tables, which a rebuild takes too.
 pub(crate) const LOCK: &str = "day_pass";
-/// Held while days are counted, by the day job before `LOCK` and by a rebuild that has `LOCK`: a removal past the history
-/// guard waits for it, and holds it beside a rebuild, so no day starts there (`prune::statistics::beside`).
-pub(super) const JOB: &str = "day_job";
 
 /// The tables that the job fills by insert days.
 pub fn tables_of_insert_days() -> Vec<&'static str> {
@@ -123,20 +120,6 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     Ok(tables.next_day().is_some())
 }
 
-/// Whether a next run brings one of the tables `names` a day at `now`. Not one whose last run failed, which can fail each
-/// time.
-pub async fn brings(job: Job<'_>, now: SystemTime, names: &[&str]) -> Result<bool, Error> {
-    let session = Session::open(job).await?;
-    let tables = tables(job, &session, now, &[]).await?;
-    for (table, at) in &tables.at {
-        let comes = at.next().is_some() && names.contains(table);
-        if comes && !failed::is_failed(&session, table).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Brings the tables and the checks forward by one pass, up to the last closed insert day at `now`, within `limits`, and
 /// by one more after a pass that left a table out; `Report::waits`: another run goes on. `None`: another run or a rebuild
 /// holds the working tables, and nothing changed. A step that fails is in the report, and the other tables go on; an
@@ -148,14 +131,13 @@ pub async fn run(
 ) -> Result<Option<Report>, Error> {
     let limits = limits.into();
     let session = Session::open(job).await?;
-    if !session.try_lock(JOB).await? || !session.try_lock(LOCK).await? {
+    if !session.try_lock(LOCK).await? {
         return Ok(None);
     }
     let report = days(job, &session, now, limits, &[]).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
-    session.unlock(JOB).await?;
     Ok(Some(report))
 }
 

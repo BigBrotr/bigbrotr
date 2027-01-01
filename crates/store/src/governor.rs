@@ -334,13 +334,8 @@ pub async fn after_live(store: &Store) {
     }
 }
 
-/// The go-ahead of the last tick, with no tick here: of collect, or of the job that asks for its own go-ahead now. The
-/// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
-pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
-    let row = told_row(store).await?;
-    Ok(go_ahead_at(row.as_ref(), clock::now()))
-}
-
+/// The last tick, of collect or of the job that asks for its own go-ahead now. The tick of a prune tells nothing: the
+/// engine refusal can be above the value that the others go by.
 async fn told_row(store: &Store) -> Result<Option<row::Governor>, Error> {
     let row = store.postgres_run(Again::Always, row::read).await?;
     Ok(row.filter(|row| row.stages["store"]["of_refusal"] != true))

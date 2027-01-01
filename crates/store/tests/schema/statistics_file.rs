@@ -69,11 +69,6 @@ async fn counted(db: &TempDb) {
     db.postgres().batch_execute(sql).await.unwrap();
 }
 
-/// The end of the copy of a removed month of `table`.
-fn copy_of(table: &str) -> String {
-    format!("INSERT INTO prune_stats (tbl, month, at, rows) VALUES ('{table}', 202211, 1, 1)")
-}
-
 /// The rows of each table that has some, without the ledger of the views and the copy of the states.
 async fn rows(db: &TempDb) -> Vec<(String, u64)> {
     db.clickhouse()
@@ -222,8 +217,8 @@ async fn a_first_run_that_stopped_leaves_no_table() {
 }
 
 // Property: a table with no mark, as an installation from before the marks has them all, is of nobody knows which build:
-// each is made new and counted again, also when the run stops between, and none is empty and `ok`. The numbers of a
-// removed month hold their columns there too. Source of truth: the rows of `derived` and `job`.
+// each is made new and counted again, also when the run stops between, and none is empty and `ok`. Source of truth: the
+// rows of `derived` and `job`.
 #[tokio::test]
 async fn a_table_with_no_mark_is_counted_again() {
     let db = TempDb::unmigrated().await;
@@ -235,11 +230,6 @@ async fn a_table_with_no_mark_is_counted_again() {
     for table in &marked {
         ch(&db, &format!("ALTER TABLE {table} MODIFY COMMENT ''")).await;
     }
-    ch(&db, &copy_of("current")).await;
-    let more = with("current", ") ENGINE", ", more UInt8\n) ENGINE");
-    let e = run(db.store(), &more).await.unwrap_err();
-    assert!(e.to_string().contains("current (2022-11)"), "{e}");
-
     // The tables go in the order of their names, and the engine refuses this one.
     let deletion = statement("deletion");
     let stops = STATISTICS.replacen(deletion, &deletion.replace("Int32", "NoType"), 1);
@@ -257,39 +247,9 @@ async fn a_table_with_no_mark_is_counted_again() {
     assert_eq!(left, []);
 }
 
-// Property (race): the numbers of a month that a prune copied while `migrate` waited for its lock are not lost. Source of
-// truth: the lock of a prune and the row that it leaves, both made here by hand.
-#[tokio::test]
-async fn a_month_removed_while_migrate_waits_is_seen() {
-    let db = TempDb::unmigrated().await;
-    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    counted(&db).await;
-    let (held, before) = (rows(&db).await, states(&db).await);
-    let more = with("current", ") ENGINE", ", more UInt8\n) ENGINE");
-    let pg = db.postgres();
-    let lock = "pg_advisory_lock(hashtext('prune')::bigint)";
-    pg.batch_execute(&format!("SELECT {lock}")).await.unwrap();
-    let prune = async {
-        let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
-                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
-        while pg.query_one(sql, &[]).await.unwrap().get::<_, i64>(0) == 0 {
-            tokio::task::yield_now().await;
-        }
-        ch(&db, &copy_of("current")).await;
-        let unlock = lock.replace("lock(", "unlock(");
-        pg.batch_execute(&format!("SELECT {unlock}")).await.unwrap();
-    };
-    let (ran, ()) = tokio::join!(run(db.store(), &more), prune);
-    let e = ran.unwrap_err();
-    assert!(e.to_string().contains("current (2022-11)"), "{e}");
-    let mut after = rows(&db).await;
-    after.retain(|(name, _)| name != "prune_stats");
-    assert_eq!((after, states(&db).await), (held, before));
-}
-
 // Property: a rebuild or a prune that a person started, which holds no schema lock, holds the tables off: `migrate` says
 // so and changes nothing, and goes on when it has ended. Source of truth: the locks of these commands
-// (docs/spec/statistics.md#rebuild, docs/spec/data.md#prune-stats), held here by their names.
+// (docs/spec/statistics.md#rebuild), held here by their names.
 #[tokio::test]
 async fn a_count_by_hand_holds_the_tables_off() {
     let db = TempDb::unmigrated().await;
@@ -298,7 +258,7 @@ async fn a_count_by_hand_holds_the_tables_off() {
     let (held, before) = (rows(&db).await, states(&db).await);
     let other = with("current", KEY.0, KEY.1);
     let pg = db.postgres();
-    for lock in ["prune", "day_job", "day_pass"] {
+    for lock in ["prune", "day_pass"] {
         let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('{lock}')::bigint)");
         pg.batch_execute(&of("lock")).await.unwrap();
         let e = run(db.store(), &other).await.unwrap_err();
@@ -339,49 +299,6 @@ async fn a_table_that_is_no_more_goes_with_its_state() {
     let wanted = [state("deletion", "ok", 20796)];
     assert_eq!(after, wanted);
     assert_eq!(jobs, [""; 0]);
-}
-
-// Property: while the record holds the numbers of a removed month as rows of a table, a build with other columns of that
-// table, and one without it, is refused before anything changed, with the table, the month and the two ways; one with
-// another key is not, for the rows fit it. Also of a table that this build keeps no months of. Source of truth: the tables
-// of the system before, and the rows of `prune_stats`.
-#[tokio::test]
-async fn the_numbers_of_a_removed_month_hold_their_columns() {
-    let db = TempDb::unmigrated().await;
-    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
-    counted(&db).await;
-    ch(&db, &copy_of("current")).await;
-    let (held, before) = (rows(&db).await, states(&db).await);
-    for other in [
-        with("current", ") ENGINE", ", more UInt8\n) ENGINE"),
-        without("current"),
-    ] {
-        let e = run(db.store(), &other).await.unwrap_err();
-        assert!(matches!(e, Error::MigrateRefused { .. }), "{e}");
-        let said = e.to_string();
-        assert!(said.contains("current (2022-11)"), "{said}");
-        assert!(said.ends_with("nothing was changed"), "{said}");
-        let fix = e.problem().fix;
-        assert!(
-            fix[0].contains("the compose.yaml that ran before"),
-            "{fix:?}"
-        );
-        assert_eq!(
-            (rows(&db).await, states(&db).await),
-            (held.clone(), before.clone())
-        );
-        assert_eq!(
-            migrations::migrate(db.store(), Mode::Check).await.unwrap(),
-            []
-        );
-    }
-    ch(&db, &copy_of("author_kind")).await;
-    let e = run(db.store(), &without("author_kind")).await.unwrap_err();
-    assert!(e.to_string().contains("author_kind (2022-11)"), "{e}");
-    let doc = run(db.store(), &with("current", KEY.0, KEY.1))
-        .await
-        .unwrap();
-    assert_eq!(doc.statistics, FileState::Applied);
 }
 
 // Property: a copy of one of these tables that a person made is theirs, though the engine gives it the comment of the

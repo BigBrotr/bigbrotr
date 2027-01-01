@@ -645,8 +645,6 @@ pub struct MaintainStatus {
     /// The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them;
     /// empty when every one is made, null while maintain has not read them.
     pub failed: Option<Vec<FailedTable>>,
-    /// `prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.
-    pub statistics_held_by: Option<String>,
     /// What `bigbrotr refetch` asks again of the relays; null when none waits or runs and none has ended.
     pub refetch: Option<Refetches>,
 }

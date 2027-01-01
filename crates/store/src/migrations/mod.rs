@@ -45,7 +45,6 @@ pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use self::statistics::Change;
 pub use self::statistics::STATISTICS;
-pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
 pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
@@ -325,12 +324,11 @@ impl Todo<'_> {
             .collect()
     }
 
-    /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed. A new
-    /// database has none, nor the tables that say it.
-    async fn check(&mut self, store: &Store) -> Result<(), Error> {
+    /// Reads which tables are counted again. A new database has none, nor the tables that say it.
+    async fn read_counted_again(&mut self, store: &Store) -> Result<(), Error> {
         let is_new = self.files.iter().any(|(_, m)| m.version == 1);
-        if let Some((file, change)) = self.statistics.as_ref().filter(|_| !is_new) {
-            self.counted_again = statistics::check(store, file, change).await?;
+        if let Some((_, change)) = self.statistics.as_ref().filter(|_| !is_new) {
+            self.counted_again = statistics::counted_again(store, change).await?;
         }
         Ok(())
     }
@@ -381,7 +379,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     let mut todo = pending(store, o.files, On::Lock(store.postgres()))
         .await?
         .todo;
-    todo.check(store).await?;
+    todo.read_counted_again(store).await?;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))

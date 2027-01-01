@@ -84,14 +84,6 @@ async fn refusal_of(store: &Store, table: &str, total: u64) -> Result<u64, Error
     Ok(row.and_then(|row| row.disk_free_min()).unwrap_or(0))
 }
 
-/// The engine refusal of `events` as the floor of the disk guards.
-pub(super) async fn floor(store: &Store) -> Result<DiskFreeMin, Error> {
-    let total = disk::volume(store).await?.total;
-    Ok(DiskFreeMin::Refusal(
-        refusal_of(store, "events", total).await?,
-    ))
-}
-
 /// The bytes on disk of each active partition of `table`.
 async fn sizes(store: &Store, table: &str) -> Result<Vec<(u32, u64)>, Error> {
     let parts = super::parts(store, &[table]).await?;

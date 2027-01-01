@@ -44,7 +44,7 @@ use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
 use crate::pg::rows::{backup_proof, job, live_journal, repeats};
-use crate::{Error, Store, ch_error, disk, interrupt, migrations, pg_error};
+use crate::{Error, Store, ch_error, disk, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -465,7 +465,7 @@ pub enum Point {
     Listed(&'static str),
     /// After a `BACKUP` of a partition of this table, before the parts of its piece are read.
     Copied(&'static str),
-    /// After the second read of the partitions, before the copy of `OF_REMOVALS`.
+    /// After the second read of the partitions, before the copy of `REMOVALS`.
     Checked,
     /// After the expiry removed a backup.
     Removed,
@@ -1145,7 +1145,6 @@ async fn backup(
         .fetch_all()
         .await
         .map_err(ch_error("read the ClickHouse ledger"))?;
-    let statistics = migrations::kept_columns(ch).await?;
     let named: BTreeSet<&str> = entries.iter().map(|e| e.piece.as_str()).collect();
     let pieces_shared = entries
         .iter()
@@ -1168,7 +1167,6 @@ async fn backup(
         schema_files: manifest::SchemaFiles {
             clickhouse: ch_files,
             postgres: pg_files,
-            statistics,
         },
         epoch: cut,
         tables: entries.clone(),
@@ -1431,13 +1429,12 @@ const RECORD_PARTS: &str = "FROM system.parts \
          SELECT name FROM system.tables WHERE database = currentDatabase() \
          AND (storage_policy = 'record' AND NOT endsWith(name, '_next') OR name = 'schema_migrations'))";
 
-/// What a removal of months writes before it takes the first row (docs/spec/data.md#prune-stats): copied last, as it is
-/// after the second read of the partitions. So a backup without the month has its row of `prune_log` and the copy of its
-/// statistics. The row first: a removal writes it after the copy.
-const OF_REMOVALS: [&str; 2] = ["prune_log", "prune_stats"];
+/// The table copied last, as it is after the second read of the partitions: a removal writes its row before it takes the
+/// first event, so a backup that lacks a month has the row that says so.
+const REMOVALS: &str = "prune_log";
 
-/// The tables of the record that hold a part, in the order of the copy (`ORDER`), then `OF_REMOVALS`: a removal can write
-/// their first row while the run copies.
+/// The tables of the record that hold a part, in the order of the copy (`ORDER`), then `REMOVALS`: a removal can write its
+/// first row while the run copies.
 async fn tables_in_order(ch: &Client) -> Result<Vec<String>, Error> {
     let mut tables: Vec<String> = ch
         .query(&format!(
@@ -1446,9 +1443,9 @@ async fn tables_in_order(ch: &Client) -> Result<Vec<String>, Error> {
         .fetch_all()
         .await
         .map_err(ch_error("read the tables of system.parts"))?;
-    tables.retain(|table| !OF_REMOVALS.contains(&table.as_str()));
+    tables.retain(|table| table != REMOVALS);
     tables.sort_by_key(|table| ORDER.iter().position(|t| t == table).unwrap_or(ORDER.len()));
-    tables.extend(OF_REMOVALS.map(str::to_owned));
+    tables.push(REMOVALS.to_owned());
     Ok(tables)
 }
 
@@ -1490,7 +1487,7 @@ fn content<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 /// a merge or mutation of one, is still active. A drop takes every part, and a part written after it has a higher block
 /// number (measured: 1 to 3 before, 6 after), so a partition that was dropped and got a row again leaves this manifest
 /// too; the next run copies it as a base. A drop after the second read leaves a named piece that holds its rows.
-/// `OF_REMOVALS` come after that read.
+/// `REMOVALS` comes after that read.
 async fn copy_clickhouse(
     store: &Store,
     target: &Target,
@@ -1534,7 +1531,7 @@ async fn copy_clickhouse(
     let mut written = 0;
     let mut lowest = BTreeMap::new();
     for table in tables_in_order(ch).await? {
-        if table == OF_REMOVALS[0] {
+        if table == REMOVALS {
             lowest = lowest_blocks(ch).await?;
             going.hooks.reached(|&at| at == Point::Checked).await;
         }
@@ -1650,7 +1647,7 @@ async fn copy_clickhouse(
 
     let stays = |table: &str, partition: &str| {
         let key = (table.to_owned(), partition.to_owned());
-        OF_REMOVALS.contains(&table)
+        table == REMOVALS
             || matches!((lowest.get(&key), tops.get(&key)), (Some(low), Some(top)) if low <= top)
     };
     entries.retain(|e| stays(&e.table, &e.partition));

@@ -17,7 +17,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
-use bigbrotr_jobs::io::keep::{self, Keep, Round};
+use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::run::{self as block, InTurns, Session};
@@ -1437,27 +1437,11 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     let late_ms = (now_ms - with.quiet_ms).rem_euclid(DAY_MS);
     let late = u64::try_from(late_ms).ok().filter(|_| late_ms < AGAIN_MS);
     let at = now - Duration::from_millis(late.unwrap_or(0));
-    let round = match keep::round(with.job(&with.store), &with.keep, at).await? {
-        Round::Taken => return Ok(End::Again(TAKEN_MS)),
-        Round::Waits(tables) => {
-            tracing::info!(
-                ?tables,
-                "the removal of a month waits: the statistics do not hold all of it yet"
-            );
-            return Ok(End::Again(TAKEN_MS));
-        }
-        Round::Done(done) => done,
+    let Some(round) = keep::round(with.job(&with.store), &with.keep, at).await? else {
+        return Ok(End::Again(TAKEN_MS));
     };
     if let Some((month, _)) = round.removed {
         tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
-        if !round.not_counted_by.is_empty() {
-            tracing::warn!(
-                %month,
-                tables = ?round.not_counted_by,
-                "the disk is too full to wait for the statistics: these tables were behind or not built, and never count \
-                 all of the month"
-            );
-        }
     }
     if let Some(next) = round.plan.next.filter(|_| round.plan.asked) {
         tracing::info!(month = %next.month, at_ms = next.at_ms, "the removal of a month is announced");

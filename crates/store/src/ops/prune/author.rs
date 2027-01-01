@@ -38,23 +38,6 @@ fn column(table: &str) -> Option<&'static str> {
     of.map(|(_, column)| *column)
 }
 
-/// The rows of `table` in a copy of removed months that no removal of an author took since, as SQL: `rows` gives them as
-/// tuples `r` of `columns`, each with the time `at` of its copy.
-pub(super) fn since_removal(table: &str, columns: &[(String, String)], rows: &str) -> String {
-    let author = column(table).and_then(|name| columns.iter().position(|(of, _)| of == name));
-    let Some(place) = author else {
-        return format!("SELECT untuple(r) FROM ({rows})");
-    };
-    format!(
-        "SELECT untuple(c.r) FROM ({rows}) AS c LEFT JOIN ( \
-           SELECT unhex(JSONExtractString(arg)) AS author, \
-                  max(toUnixTimestamp64Milli(updated)) AS ended \
-           FROM prune_log FINAL WHERE what = 'author' GROUP BY author) AS gone \
-         ON gone.author = tupleElement(c.r, {}) WHERE c.at > gone.ended",
-        place + 1
-    )
-}
-
 /// Takes `author`, whom a run removes, out of every table.
 pub(super) async fn leave(store: &Store, lock: &Lock, author: PubKey) -> Result<(), Error> {
     let author = [hex::encode(author.0)];

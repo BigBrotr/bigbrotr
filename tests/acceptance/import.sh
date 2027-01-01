@@ -237,7 +237,7 @@ ch "$b" "SELECT lower(hex(id)), lower(hex(sig)) FROM bigbrotr.events FINAL" > "$
   || acc_fail "an event of B has no row with its id and signature in the files"
 # An import writes events, sightings and rows of the registry. The logs and kind_lists are written by maintain and migrate.
 other=$(ch "$b" "SELECT name FROM system.tables WHERE database = 'bigbrotr' AND storage_policy = 'record' AND name NOT IN ('events', 'sightings', 'imports',
-                   'relays', 'hosts', 'relay_state_log', 'relay_of_url', 'config_log', 'kind_lists', 'headline_log', 'deletion_log', 'rank_runs', 'prune_log', 'prune_kept', 'prune_stats')")
+                   'relays', 'hosts', 'relay_state_log', 'relay_of_url', 'config_log', 'kind_lists', 'headline_log', 'deletion_log', 'rank_runs', 'prune_log', 'prune_kept')")
 echo "$other" | grep -qx sessions || acc_fail "B has no record table sessions: nothing shows that the import wrote no other table"
 for t in $other; do check "$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\`")" == 0 "rows that the import wrote into $t"; done
 

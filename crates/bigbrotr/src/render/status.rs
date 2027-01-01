@@ -805,13 +805,10 @@ fn refetches(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     lines
 }
 
-/// The work of maintain that waits for a removal of whole months, or until the disk has more free space than a guard
-/// (docs/spec/data.md#prune-stats, docs/spec/flow.md#days).
+/// The work of maintain that waits until the disk has more free space than a guard.
 fn held_back(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
-    let prune = m.statistics_held_by.as_deref() == Some(PRUNE);
-    let prune = prune.then(|| vec!["daily statistics wait for a prune".to_owned()]);
     let Some(d) = &doc.disk else {
-        return prune.into_iter().collect();
+        return Vec::new();
     };
     let wait = |guard: u64, work: &str| {
         // Where the guard ends: 1/15 of the refusal above it (docs/spec/flow.md#disk).
@@ -821,8 +818,8 @@ fn held_back(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     };
     let ranking = if m.rank.is_some() { "ranking, " } else { "" };
     let others = format!("{ranking}monthly statistics, rebuilds and compaction wait");
-    let days = prune.or_else(|| wait(d.collection_guard_bytes, "daily statistics wait"));
-    days.into_iter()
+    wait(d.collection_guard_bytes, "daily statistics wait")
+        .into_iter()
         .chain(wait(d.history_guard_bytes, &others))
         .collect()
 }

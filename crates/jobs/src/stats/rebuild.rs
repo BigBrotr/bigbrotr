@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::clock;
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::doctor::Day;
-use bigbrotr_store::ops::prune::statistics;
 use bigbrotr_store::partition;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::richer::{self as richer_rows, Richer};
 
 use crate::Error;
 use crate::stats::day::pass::Wanted;
-use crate::stats::day::step::{self, Place, Rows, STEPS, Step, WRITE_RELAYS};
+use crate::stats::day::step::{self, Place, Rows, STEPS, Step};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::failed::{self, Piece};
 use crate::stats::run::place::{self, Next};
@@ -134,15 +134,14 @@ pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> R
 }
 
 /// The last prune action that took events or copies of the lists of `step`: a day writes only the authors with a new
-/// version, so the versions that a prune took stay in the table until its rebuild (docs/spec/statistics.md#lists). A
-/// table that keeps the lists of a removed month needs none after such a removal. `None`: it is no table of lists.
+/// version, so the versions that a prune took stay in the table until its rebuild. `None`: it is no table of lists.
 async fn last_prune(job: Job<'_>, step: &Step) -> Result<Option<u64>, Error> {
     const FILE: &str = "last_prune";
     let Some(kinds) = step.lists() else {
         return Ok(None);
     };
-    let keeps = step.table == WRITE_RELAYS;
-    let params = [("kinds", kinds.into()), ("keeps", keeps.into())];
+    let standing = STANDING.map(|kind| kind.0);
+    let params = [("kinds", kinds.into()), ("standing", standing[..].into())];
     let last: Vec<u64> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
     Ok(Some(last.first().copied().unwrap_or(0)))
 }
@@ -274,19 +273,12 @@ impl Rebuild<'_> {
     }
 
     /// Counts the days that have closed meanwhile for the tables that the run does not write: it holds the lock of the day
-    /// job to its end. Not while a removal goes on beside the run, which has the other lock of the day job. A failure
-    /// there ends no rebuild, nor does the history guard: the day ends there, for the removal that frees the space waits
-    /// for its lock.
+    /// job to its end. They go on past the history guard, as in the job of a day. A failure there ends no rebuild.
     async fn days_beside(&self, report: &mut Report) {
-        match self.session.try_lock(day::JOB).await {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(error) => return report.beside.push(error),
-        }
         let alone = Turns::default();
         let of = self.job.turns.map_or(&alone, |turns| turns.of);
         let job = Job {
-            turns: Some(InTurns { of, days: false }),
+            turns: Some(InTurns { of, days: true }),
             ..self.job
         };
         let now = self.now + self.start.elapsed();
@@ -296,11 +288,7 @@ impl Rebuild<'_> {
             Ok(days) => days.failed.into_iter().map(|f| f.error).collect(),
             Err(error) => vec![error],
         };
-        let freed = self.session.unlock(day::JOB).await;
-        let failed = (health.err().into_iter()).chain(days).chain(freed.err());
-        report
-            .beside
-            .extend(failed.filter(|e| !matches!(e, Error::HistoryGuard)));
+        report.beside.extend(health.err().into_iter().chain(days));
     }
 
     /// Step 1: the table is `rebuilding`.
@@ -394,8 +382,7 @@ impl Rebuild<'_> {
         Ok(filled)
     }
 
-    /// Makes a table of lists by its step, from every row of the record, and for `write_relay_span` with the lists of the
-    /// removed months, which stand in their copies.
+    /// Makes a table of lists by its step, from every row of the record.
     async fn by_step(&self, step: &'static Step) -> Result<(), Error> {
         let last_prune = last_prune(self.job, step).await?;
         let rows = Rows {
@@ -407,9 +394,6 @@ impl Rebuild<'_> {
         let next = loop {
             let gone = self.gone().await?;
             let next = step::new(self.job, step).await?;
-            if step.table == WRITE_RELAYS {
-                self.back(step.table, &gone).await?;
-            }
             step::fill(self.job, self.session, step, rows).await?;
             // As in `by_month`.
             if self.gone().await? == gone {
@@ -422,19 +406,6 @@ impl Rebuild<'_> {
             self.session.set_position(&name, &prune.into()).await?;
         }
         Ok(())
-    }
-
-    /// Puts the rows of the removed months `gone` of `table` into `<table>_next`, from their copies in the record. A month
-    /// that went while the table was not built has none.
-    async fn back(&self, table: &str, gone: &[u32]) -> Result<(), Error> {
-        let mut copies = statistics::copies(self.job.store, table).await?;
-        copies.retain(|copy| gone.contains(&copy.month));
-        if copies.is_empty() {
-            return Ok(());
-        }
-        let into = format!("{table}_next");
-        let back = statistics::back(self.job.store, table, &into, &copies).await?;
-        run::statement(self.job, self.session, &back, &[], &format!("{table}.copy")).await
     }
 
     /// The new table is in the place of the old one, and its checkpoint says so.

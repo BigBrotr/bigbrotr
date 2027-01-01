@@ -142,7 +142,6 @@
       "waiting": [],
       "waits_for_space": null,
       "failed": [],
-      "statistics_held_by": null,
       "refetch": null
     }
   },

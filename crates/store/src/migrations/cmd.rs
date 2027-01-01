@@ -202,7 +202,7 @@ fn state(waited: bool, now: FileState) -> FileState {
 /// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let mut pending = super::waiting(store, o.files, super::On::Any).await?;
-    pending.todo.check(store).await?;
+    pending.todo.read_counted_again(store).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
     // Before the first PostgreSQL file there is no `governor` table.
     let governed = !pending

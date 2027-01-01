@@ -148,7 +148,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Lists,
     },
     Step {
-        table: WRITE_RELAYS,
+        table: "write_relay_span",
         pass: &[EVENTS, NEW],
         tags: Tags::Only(lists::RELAYS),
         place: Place::Attach,
@@ -162,10 +162,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Summed("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, insert_day)"),
     },
 ];
-
-/// The one table that keeps the rows of a month that a removal took from the record: a list holds in the months after it
-/// too (docs/spec/data.md#prune-stats).
-pub(in crate::stats) const WRITE_RELAYS: &str = "write_relay_span";
 
 /// Runs `step` for the insert days `days`, whose working tables have the rows of `cells`, and writes its checkpoint with the last
 /// one. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
