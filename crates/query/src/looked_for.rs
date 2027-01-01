@@ -47,6 +47,7 @@ impl Query {
             (answer.pubkeys, answer.relays, answer.kinds) = (none(), none(), none());
             answer.hashtags = none();
             answer.events = Some(List {
+                approximate: false,
                 total: Some(0),
                 first: 1,
                 rows: Vec::new(),

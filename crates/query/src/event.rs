@@ -106,6 +106,7 @@ impl EventAsked {
             .collect();
         let end = start + rows.len();
         List {
+            approximate: false,
             total: Some(total.unwrap_or(whole(had))),
             first: whole(start) + 1,
             next: (end < had && !rows.is_empty()).then(|| format!("{list}-{end}")),
@@ -287,6 +288,7 @@ impl Query {
                 tags,
             };
             e.versions = Some(List {
+                approximate: false,
                 total: shown.total,
                 first: shown.first,
                 rows: shown.rows.into_iter().map(version).collect(),
@@ -330,6 +332,7 @@ impl Query {
             follows_back: back.as_ref().and_then(|back| back.get(*key).copied()),
         };
         List {
+            approximate: false,
             total: page.total,
             first: page.first,
             rows: page.rows.iter().map(follow).collect(),

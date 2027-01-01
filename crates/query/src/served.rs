@@ -167,8 +167,8 @@ impl Query {
     /// How many they are; of many the number of the lists, which has the events too that are not served.
     pub async fn served_count(&self, f: &Filter, budget: Budget) -> Result<ServedCount, ReadError> {
         let reader = Reader::new(self, Sought::Event, budget);
-        let about = |counts: Vec<(u64, u64)>| ServedCount {
-            count: counts.iter().map(|(_, n)| n).sum(),
+        let about = |count: u64| ServedCount {
+            count,
             is_about: true,
         };
         let parts = Parts::of(f, &self.signers_for(f).await?);
@@ -186,14 +186,14 @@ impl Query {
             });
         }
         if f.is_all() {
-            let counts = reader.count(f, By::All).await?;
-            if counts.iter().map(|(_, n)| n).sum::<u64>() > whole(COUNTED) {
-                return Ok(about(counts));
+            let count = reader.count(f, By::All).await?.sum();
+            if count > whole(COUNTED) {
+                return Ok(about(count));
             }
         }
         let ids = Box::pin(reader.served_ids(f, &parts, COUNTED)).await?;
         if ids.len() > COUNTED {
-            return Ok(about(reader.count(f, By::All).await?));
+            return Ok(about(reader.count(f, By::All).await?.sum()));
         }
         Ok(ServedCount {
             count: whole(ids.len()),

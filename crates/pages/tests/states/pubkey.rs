@@ -480,6 +480,7 @@ fn uncounted_pubkeys() -> Pubkeys {
 
 fn all_events() -> Events {
     Events {
+        known_approximate: false,
         as_of: NOW,
         asked: Asked::default(),
         names: names(),
@@ -502,10 +503,12 @@ fn no_events() -> Events {
         events: list(0, vec![]),
         without: vec![
             Without {
+                approximate: false,
                 choice: "since",
                 events: 12,
             },
             Without {
+                approximate: false,
                 choice: "kind",
                 events: 3,
             },

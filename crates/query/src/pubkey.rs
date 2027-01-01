@@ -171,6 +171,7 @@ impl Query {
             None => None,
         };
         let on = on.map(|list| List {
+            approximate: false,
             rows: list
                 .rows
                 .into_iter()
@@ -383,6 +384,7 @@ impl Query {
                 .as_ref()
                 .map(|back| whole(named.iter().filter(|key| back.contains(*key)).count())),
             list: List {
+                approximate: false,
                 total: rows.total,
                 first: rows.first,
                 next: rows.next,

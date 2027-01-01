@@ -245,6 +245,8 @@ pub struct Counts {
     pub total: u64,
     /// What the first column adds up to with all rows; its rows are parts of it. `None` when they are not.
     pub whole: Option<u64>,
+    /// The numbers can be too high by some events that are stored twice for a while.
+    pub approximate: bool,
     /// The number of the first row that stands here, from 1.
     pub first: u64,
     pub next: Option<String>,
@@ -261,6 +263,7 @@ impl Counts {
                 .map(|(thing, n)| (thing, vec![n.into()]))
                 .collect(),
             whole: Some(all),
+            approximate: false,
             first: 1,
             next: None,
         }
@@ -273,6 +276,7 @@ impl Counts {
             rows,
             total,
             whole: None,
+            approximate: false,
             first: 1,
             next: None,
         }
@@ -390,6 +394,9 @@ impl Serialize for Counts {
         map.serialize_entry("total", &self.total)?;
         if let Some(whole) = self.whole {
             map.serialize_entry("whole", &whole)?;
+        }
+        if self.approximate {
+            map.serialize_entry("approximate", &true)?;
         }
         map.serialize_entry("first", &self.first)?;
         map.serialize_entry("rows", &rows)?;
@@ -714,6 +721,7 @@ described! {
         "properties": {
             "total": {"type": "integer", "description": "Of the whole list."},
             "whole": {"type": "integer", "description": "What the first number adds up to with all rows."},
+            "approximate": {"type": "boolean", "description": "The numbers can be too high by some events that are stored twice for a while; left out where they are exact."},
             "first": {"type": "integer", "description": "The number of the first row that stands here, from 1."},
             "rows": {"type": "array", "items": {"type": "object", "properties": {}}},
             "next": {

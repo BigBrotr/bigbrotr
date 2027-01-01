@@ -134,6 +134,7 @@ impl Pages {
         let before = whole(self.part(list).0);
         let end = before + whole(rows.len());
         List {
+            approximate: false,
             total: Some(total),
             first: before + 1,
             next: (end < total && !rows.is_empty()).then(|| format!("{list}-{end}")),

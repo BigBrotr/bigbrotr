@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use bigbrotr_core::policy::{KindClass, STANDING};
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, PubKey};
+use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_pages::event::{Method, Signed};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::partition::{only, partition};
@@ -221,27 +221,25 @@ impl Reader<'_> {
                 ));
             }
         }
-        let keys = format!(
-            "SELECT DISTINCT created_at, kind, pk4, id4 FROM bigbrotr.lists \
-             WHERE pk4 = unhex('{}') AND ({}) ORDER BY created_at LIMIT {MOST}",
-            pubkey.get(..8).unwrap_or_default(),
-            lists.join(" OR ")
-        );
-        let before = self.query.look(Locator::Lists).await?;
-        let keys: Vec<Key> = self.rows("keys of the requests", &keys).await?;
-        self.query.missed(&before).await?;
-        if keys.is_empty() {
-            return Ok(Vec::new());
-        }
+        // the whole pubkey stands before the limit, so nobody else can fill it
         let sql = format!(
             "SELECT lower(hex(id)), created_at, substringUTF8(content, 1, {START}) FROM (\
-               SELECT id, kind, pubkey, created_at, tags, content FROM bigbrotr.events WHERE {} \
+               SELECT id, kind, created_at, tags, content FROM bigbrotr.events \
+               WHERE {} AND (({}) OR ({})) AND (created_at, toFixedString(substring(id, 1, 4), 4)) IN (\
+                 SELECT created_at, id4 FROM bigbrotr.lists WHERE pk4 = unhex('{}') AND ({})) \
                ORDER BY ver DESC LIMIT 1 BY id) \
-             WHERE pubkey = unhex('{pubkey}') AND ({}) ORDER BY created_at, id",
-            at_keys(&keys),
+             WHERE {} ORDER BY created_at, id LIMIT {MOST}",
+            only(partition(Kind(DELETION), 0)),
+            of_key(DELETION, pubkey),
+            of_key(VANISH, pubkey),
+            pubkey.get(..8).unwrap_or_default(),
+            lists.join(" OR "),
             says.join(" OR "),
         );
-        self.rows("requests to delete", &sql).await
+        let before = self.query.look(Locator::Lists).await?;
+        let requests = self.rows("requests to delete", &sql).await?;
+        self.query.missed(&before).await?;
+        Ok(requests)
     }
 
     /// The relays that the newest list of `pubkey` names for writing (NIP-65), in canonical form.
@@ -379,8 +377,11 @@ impl Reader<'_> {
         let replies: Vec<Answer> = self.rows("replies", &sql).await?;
         self.query.missed(&before).await?;
         let total = replies.first().map_or(0, |reply| reply.total);
-        let start = |id: &&str| <[u8; 8]>::try_from(hex::decode(id.get(..16)?).ok()?).ok();
-        let mut keys = self.keys_of(above.iter().filter_map(start)).await?;
+        let whole_id = |id: &&str| Some(EventId(hex::decode(id).ok()?.try_into().ok()?));
+        let above_ids: Vec<EventId> = above.iter().filter_map(whole_id).collect();
+        let before = self.query.look(Locator::Ids).await?;
+        let mut keys = self.keys_of(&above_ids).await?;
+        self.query.missed(&before).await?;
         keys.extend(replies.iter().map(|reply| Key {
             created_at: reply.created_at,
             kind: reply.kind,

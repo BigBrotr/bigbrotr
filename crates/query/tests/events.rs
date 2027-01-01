@@ -258,7 +258,7 @@ async fn pages(q: &Query, asked: &[(&'static str, String)], limit: u16) -> Vec<S
     panic!("{asked:?}: no end")
 }
 
-/// The 24 filters: each kind of list alone, two and three together, a short one beside a long one, and none.
+/// The 28 filters: each kind of list alone, two and three together, a short one beside a long one, and none.
 fn filters(all: &[Ev]) -> Vec<Vec<(&'static str, String)>> {
     let id = |i: usize| hex::encode(all[i].event.id.0);
     let (from, to) = (T0 + 1_000, T0 + 1_800);
@@ -294,6 +294,10 @@ fn filters(all: &[Ev]) -> Vec<Vec<(&'static str, String)>> {
         of(&[("tag", "d="), ("kind", "30023")]),
         time(&[("tag", "t=ferry"), ("author", A1), ("kind", "1,7")]),
         of(&[("tag", "t=nowhere")]),
+        of(&[("tag", "t")]),
+        time(&[("tag", "p"), ("author", A2)]),
+        of(&[("tag", "T"), ("tag", "t=ferry")]),
+        of(&[("tag", "d"), ("relay", "one.example")]),
         of(&[("id", &id(3)), ("id", &id(2_350)), ("id", &"ab".repeat(32))]),
         of(&[("id", &id(3)), ("relay", "one.example")]),
         of(&[("relay", "one.example")]),

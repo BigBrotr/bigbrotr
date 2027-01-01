@@ -24,6 +24,9 @@ pub struct Events {
     pub names: Names,
     /// Of the whole record, whatever was asked.
     pub known: Option<u64>,
+    /// `known` can be too high by some events that are stored twice for a while; left out where it is exact.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub known_approximate: bool,
     /// When the newest one came.
     pub newest_ms: Option<i64>,
     pub events: List<Row>,
@@ -39,6 +42,9 @@ pub struct Events {
 pub struct Without {
     pub choice: &'static str,
     pub events: u64,
+    /// `events` can be too high by some events that are stored twice for a while; left out where it is exact.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

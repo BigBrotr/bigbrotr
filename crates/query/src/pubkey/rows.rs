@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bigbrotr_core::PubKey;
+use bigbrotr_core::{PubKey, clock};
 use bigbrotr_pages::shape::{Counts, EVENTS, Thing};
 use bigbrotr_store::versions::can_be_newest;
 use clickhouse::Row;
@@ -13,6 +13,7 @@ use super::copies::Held;
 use super::{DIRECT, FOLLOWS, REPORT, Request, VANISH, ZAP};
 use crate::ReadError;
 use crate::reader::Reader;
+use crate::relay::standing::seconds;
 
 /// So many hashtags, and so many clients.
 const TAGS: u64 = 10;
@@ -171,14 +172,14 @@ impl Reader<'_> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }
+        let now = seconds(clock::now_ms());
         let of = keys
             .iter()
             .map(|key| format!("unhex('{}')", key.hex.split_at(16).0));
         let sql = format!(
             "SELECT lower(hex(value)) AS pubkey, \
                     toUInt32(toYYYYMM(toDateTime(least(created_at, 4294967295), 'UTC'))) AS month, count() AS events, \
-                    countIf(created_at > toUnixTimestamp(now()) - 30 * {DAY} AND created_at <= toUnixTimestamp(now())) \
-                      AS in_30_days \
+                    countIf(created_at > {now} - 30 * {DAY} AND created_at <= {now}) AS in_30_days \
              FROM (SELECT DISTINCT value, created_at, kind, id4 FROM bigbrotr.lists \
                    WHERE name = '.' AND value IN ({})) GROUP BY value, month",
             Vec::from_iter(of).join(", ")

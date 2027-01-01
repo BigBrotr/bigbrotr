@@ -26,8 +26,10 @@ use crate::search::Question;
 
 /// So many keys go in one statement: its text stays under the 256 KiB of `max_query_size`.
 const AT_ONCE: usize = 2_000;
-/// The newest events of an address that are looked at: some of them can be of a pubkey that starts as this one.
+/// The rows of an address that are looked at first, and how many times as many then: each can be of another pubkey that
+/// starts as the right one, or of a version that is written ahead.
 const NEWEST: usize = 100;
+const MORE: usize = 16;
 /// What an event counts for beside its texts, and a value of a tag beside its own.
 const EVENT: usize = 300;
 const VALUE: usize = 8;
@@ -196,6 +198,16 @@ impl Version for Mark {
     }
 }
 
+/// A row of the list of a `d`: its value in hex, and the key.
+#[derive(Row, Deserialize)]
+struct OfAddress {
+    d: String,
+    created_at: u64,
+    kind: u16,
+    pk4: [u8; 4],
+    id4: [u8; 4],
+}
+
 /// Some events at their keys. `is_cut`: they have all the bytes that they may have, and there can be more behind them.
 pub(crate) struct Read<T> {
     pub(crate) events: Vec<T>,
@@ -245,6 +257,9 @@ impl Conditions {
         all.extend(f.since.map(|since| format!("created_at >= {since}")));
         all.extend(f.until.map(|until| format!("created_at <= {until}")));
         all.extend(f.tags.iter().map(|(name, values)| {
+            if values.is_empty() {
+                return format!("arrayExists(t -> t[1] = '{name}' AND length(t) >= 2, tags)");
+            }
             let values: Vec<String> = values.iter().map(text).collect();
             format!(
                 "arrayExists(t -> t[1] = '{name}' AND t[2] IN ({}), tags)",
@@ -375,7 +390,7 @@ impl Reader<'_> {
             start
         };
         let before = self.query.look(Locator::Ids).await?;
-        let keys = self.keys_of(ids.iter().map(start)).await?;
+        let keys = self.keys_of(ids).await?;
         let had: HashSet<[u8; 4]> = keys.iter().map(|key| key.id4).collect();
         let lacks: Vec<[u8; 8]> = ids
             .iter()
@@ -443,24 +458,17 @@ impl Reader<'_> {
         self,
         addresses: &[Address],
     ) -> Result<HashMap<Address, (u64, Reverse<EventId>)>, ReadError> {
-        let (mut of_key, mut of_d) = (Vec::new(), Vec::new());
-        for (kind, pubkey, d) in addresses {
-            let (start, key) = (hex::encode(&pubkey.0[..4]), hex::encode(pubkey.0));
-            if Kind(*kind).class() == Some(KindClass::Addressable) {
-                of_d.push(format!(
-                    "(unhex('{}'), {kind}, unhex('{start}'))",
-                    hex::encode(d)
-                ));
-            } else {
-                of_key.push(format!("({kind}, unhex('{start}'), unhex('{key}'))"));
-            }
-        }
+        let (mut of_d, of_key): (Vec<&Address>, Vec<&Address>) = addresses
+            .iter()
+            .partition(|(kind, ..)| Kind(*kind).class() == Some(KindClass::Addressable));
+        let of_key: Vec<String> = of_key
+            .iter()
+            .map(|(kind, pubkey, _)| {
+                let (start, key) = (hex::encode(&pubkey.0[..4]), hex::encode(pubkey.0));
+                format!("({kind}, unhex('{start}'), unhex('{key}'))")
+            })
+            .collect();
         let mut newest = HashMap::new();
-        let mut keep = |kind, pubkey, d, at: u64, id: EventId| {
-            let place = (at, Reverse(id));
-            let held = newest.entry((kind, pubkey, d)).or_insert(place);
-            *held = (*held).max(place);
-        };
         if !of_key.is_empty() {
             // of an event that came twice the row that a merge keeps says when it came
             let sql = format!(
@@ -471,28 +479,78 @@ impl Reader<'_> {
             );
             let rows: Vec<Mark> = self.rows("newest versions", &sql).await?;
             for row in rows {
-                keep(row.kind, row.pubkey, String::new(), row.created_at, row.id);
+                let of = (row.kind, row.pubkey, String::new());
+                newest.insert(of, (row.created_at, Reverse(row.id)));
             }
         }
-        if !of_d.is_empty() {
-            let sql = format!(
-                "SELECT created_at, kind, pk4, id4 FROM (SELECT DISTINCT value, created_at, kind, pk4, id4 \
-                   FROM bigbrotr.lists WHERE name = 'd' AND (value, kind, pk4) IN ({})) \
-                 ORDER BY created_at DESC LIMIT {NEWEST} BY value, kind, pk4",
-                of_d.join(", ")
+        let mut most = NEWEST;
+        while !of_d.is_empty() {
+            let asked = of_d.iter().map(|(kind, pubkey, d)| {
+                let start = hex::encode(&pubkey.0[..4]);
+                format!("(unhex('{}'), {kind}, unhex('{start}'))", hex::encode(d))
+            });
+            let rows = format!(
+                "name = 'd' AND (value, kind, pk4) IN ({})",
+                among(asked.collect::<BTreeSet<_>>().iter())
             );
-            let keys: Vec<Key> = self.rows("keys of the versions", &sql).await?;
+            // the list of the pubkey has 8 bytes of it, which nobody can make again: it takes three times as long, so it
+            // is asked only for an address that the first rows do not settle
+            let of_pubkey = match most {
+                NEWEST => String::new(),
+                _ => {
+                    format!(
+                        " AND (created_at, kind, pk4, id4) IN (SELECT created_at, kind, pk4, id4 FROM bigbrotr.lists \
+                       WHERE name = '.' AND value IN ({}) AND created_at IN (SELECT created_at FROM bigbrotr.lists WHERE {rows}))",
+                        among(of_d.iter().map(|(_, pubkey, _)| format!(
+                            "unhex('{}')",
+                            hex::encode(&pubkey.0[..8])
+                        )))
+                    )
+                }
+            };
+            let sql = format!(
+                "SELECT lower(hex(value)) AS d, created_at, kind, pk4, id4 FROM (SELECT DISTINCT value, created_at, kind, pk4, id4 \
+                   FROM bigbrotr.lists WHERE {rows}{of_pubkey}) \
+                 ORDER BY created_at DESC, id4 LIMIT {most} BY value, kind, pk4"
+            );
+            let found: Vec<OfAddress> = self.rows("keys of the versions", &sql).await?;
+            let mut rows: HashMap<(String, u16, [u8; 4]), usize> = HashMap::new();
+            let mut keys = BTreeSet::new();
+            for row in found {
+                let OfAddress {
+                    d,
+                    created_at,
+                    kind,
+                    pk4,
+                    id4,
+                } = row;
+                *rows.entry((d, kind, pk4)).or_default() += 1;
+                keys.insert(Key {
+                    created_at,
+                    kind,
+                    pk4,
+                    id4,
+                });
+            }
+            // an address whose rows are not all here
+            let is_cut = |(kind, pubkey, d): &&Address| {
+                let mut start = [0; 4];
+                start.copy_from_slice(&pubkey.0[..4]);
+                rows.get(&(hex::encode(d), *kind, start)) == Some(&most)
+            };
+            of_d.retain(is_cut);
+            let keys: Vec<Key> = keys.into_iter().collect();
             let competes = Conditions::competes();
             let events = self.events::<Mark>(&keys, &competes, u64::MAX).await?;
             for event in events.events {
-                keep(
-                    event.kind,
-                    event.pubkey,
-                    event.d,
-                    event.created_at,
-                    event.id,
-                );
+                let place = (event.created_at, Reverse(event.id));
+                let held = newest.entry((event.kind, event.pubkey, event.d));
+                let held = held.or_insert(place);
+                *held = (*held).max(place);
             }
+            // its newest one is before all that are not here
+            of_d.retain(|of| !newest.contains_key(*of));
+            most *= MORE;
         }
         Ok(newest)
     }

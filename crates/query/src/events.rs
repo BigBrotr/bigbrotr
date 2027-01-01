@@ -166,9 +166,10 @@ fn thing(by: By, n: u64) -> Thing {
 }
 
 /// How many events `f` has, where a part of the time of the request is enough to say it.
-async fn number(db: Reader<'_>, f: &Filter) -> Option<u64> {
+async fn number(db: Reader<'_>, f: &Filter) -> Option<(u64, bool)> {
     let counts = db.part(|db| async move { db.count(f, By::All).await });
-    Some(counts.await?.iter().map(|(_, n)| n).sum())
+    let counts = counts.await?;
+    Some((counts.sum(), counts.is_about))
 }
 
 impl Query {
@@ -208,12 +209,16 @@ impl Query {
         match (by, after) {
             (Some((by, count)), _) => {
                 let counts = db.count(&f, by).await?;
-                let all = counts.iter().map(|(_, n)| n).sum();
+                let (all, approximate) = (counts.sum(), counts.is_about);
                 let rows = counts
+                    .each
                     .into_iter()
                     .map(|(of, n)| (thing(by, of), n))
                     .collect();
-                counted = Some(Counts::parts(count, rows, all));
+                counted = Some(Counts {
+                    approximate,
+                    ..Counts::parts(count, rows, all)
+                });
             }
             (None, After::Written(after)) => {
                 is_first = after.is_none();
@@ -234,13 +239,15 @@ impl Query {
         }
         let n = before + whole(events.len());
         let total = match &counted {
-            Some(counted) => counted.whole,
+            Some(counted) => counted.whole.map(|whole| (whole, counted.approximate)),
             // the end of a list says it too
-            None if next.is_none() => Some(n),
+            None if next.is_none() => Some((n, false)),
             // no list has them: a reader who wants this number asks for the count
             None if f.words.is_some() || f.relay.is_some() || !f.ids.is_empty() => None,
             // rows of events that wait for the end of a removal
-            None => number(db, &f).await.map(|all| all.max(n)),
+            None => number(db, &f)
+                .await
+                .map(|(all, is_about)| (all.max(n), is_about)),
         };
         let without = match is_first && events.is_empty() && next.is_none() {
             true => self.without(db, &asked).await,
@@ -255,10 +262,12 @@ impl Query {
             as_of: now,
             asked,
             names: names.unwrap_or_else(Names::new),
-            known,
+            known: known.map(|(all, _)| all),
+            known_approximate: known.is_some_and(|(_, is_about)| is_about),
             newest_ms: newest_ms.and_then(|ms| i64::try_from(ms).ok()),
             events: List {
-                total,
+                total: total.map(|(all, _)| all),
+                approximate: total.is_some_and(|(_, is_about)| is_about),
                 first: before + 1,
                 rows: self.event_rows(db, events, with_relays).await,
                 next: next.map(|next| format!("{n}-{next}")),
@@ -320,9 +329,12 @@ impl Query {
             let Ok(f) = filter(asked, Some(choice)) else {
                 continue;
             };
-            let events = number(db, &f).await.unwrap_or(0);
-            if events > 0 {
-                without.push(Without { choice, events });
+            if let Some((events @ 1.., approximate)) = number(db, &f).await {
+                without.push(Without {
+                    choice,
+                    events,
+                    approximate,
+                });
             }
         }
         without

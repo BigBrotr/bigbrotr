@@ -24,6 +24,7 @@ pub struct Filter {
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
     /// Tags of one letter, each with its values.
+    /// By letter; no values: any value.
     pub tags: BTreeMap<char, Vec<String>>,
     /// `created_at`, seconds; both are included.
     pub since: Option<u64>,
@@ -70,7 +71,7 @@ impl Filter {
                             _ => return Err("it has a value of another type".to_owned()),
                         };
                         match letter {
-                            Some(letter) => f.tag(letter, text),
+                            Some(letter) => f.tag(letter).map(|values| values.push(text)),
                             None => f.set(name.trim_end_matches('s'), &text, 0),
                         }
                     })
@@ -127,9 +128,12 @@ impl Filter {
                 self.kinds.push(kind);
             }
             "tag" => {
-                let of = value.split_once('=');
-                let (letter, value) = of.ok_or_else(|| is("a tag, as t=ferry"))?;
-                self.tag(letter, value.to_owned())?;
+                let (letter, value) = match value.split_once('=') {
+                    Some((letter, value)) => (letter, Some(value)),
+                    None => (value, None),
+                };
+                let values = self.tag(letter)?;
+                values.extend(value.map(str::to_owned));
             }
             "since" => self.since = Some(time(End::First)?.resolve(Axis::CreatedAt, now_ms)),
             "until" => self.until = Some(time(End::Last)?.resolve(Axis::CreatedAt, now_ms)),
@@ -150,12 +154,11 @@ impl Filter {
         Ok(())
     }
 
-    fn tag(&mut self, letter: &str, value: String) -> Result<(), String> {
+    fn tag(&mut self, letter: &str) -> Result<&mut Vec<String>, String> {
         let mut letters = letter.chars();
         match (letters.next(), letters.next()) {
             (Some(letter), None) if letter.is_ascii_alphabetic() => {
-                self.tags.entry(letter).or_default().push(value);
-                Ok(())
+                Ok(self.tags.entry(letter).or_default())
             }
             _ => Err("a tag has a name of one letter".to_owned()),
         }
@@ -199,7 +202,7 @@ impl Filter {
         let has = |(letter, values): (&char, &Vec<String>)| {
             event.tags.iter().any(|tag| {
                 matches!(tag.as_slice(), [name, value, ..]
-                    if name.chars().eq([*letter]) && values.binary_search(value).is_ok())
+                    if name.chars().eq([*letter]) && among(values, value))
             })
         };
         among(&self.ids, &event.id)

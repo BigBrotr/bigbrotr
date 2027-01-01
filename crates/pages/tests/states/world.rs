@@ -43,6 +43,7 @@ pub(crate) fn list<T>(total: u64, rows: Vec<T>) -> List<T> {
     let shown = u64::try_from(rows.len()).unwrap();
     let next = (total > shown).then(|| format!("c{shown}"));
     List {
+        approximate: false,
         total: Some(total),
         first: 1,
         rows,

@@ -38,6 +38,7 @@ fn first<T>(total: u64, rows: Vec<T>) -> Option<List<T>> {
     let shown = rows.len().to_string();
     let next = (total > u64::try_from(rows.len()).unwrap()).then_some(shown);
     Some(List {
+        approximate: false,
         total: Some(total),
         first: 1,
         rows,

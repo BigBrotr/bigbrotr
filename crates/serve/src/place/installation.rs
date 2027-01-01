@@ -80,6 +80,7 @@ impl Served for Installation {
             });
             let rows: Vec<Token> = tokens.collect();
             operator.tokens = List {
+                approximate: false,
                 total: u64::try_from(rows.len()).ok(),
                 first: 1,
                 rows,

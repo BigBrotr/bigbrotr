@@ -169,10 +169,10 @@ impl Reader<'_> {
         // a page whose texts are too many for it, or for the engine, gives its first half
         let mut n = rows.len();
         let read = loop {
-            let keys = keys[..n].iter().copied();
-            let keys: Vec<Key> = keys
-                .filter(|key| there.as_ref().is_none_or(|there| there.contains(key)))
-                .collect();
+            let mut keys = keys[..n].to_vec();
+            if let Some(there) = &there {
+                there.keys(&mut keys);
+            }
             match self.events::<Stored>(&keys, &of, bytes).await {
                 Err(ReadError::QueryTooBroad { cause, .. }) if n > 1 && cause != TooBroad::Time => {
                 }
@@ -182,7 +182,8 @@ impl Reader<'_> {
             n /= 2;
         };
         let mut by_start: HashMap<&[u8], Vec<&Stored>> = HashMap::new();
-        for event in &read.events {
+        let is_there = |event: &&Stored| there.as_ref().is_none_or(|there| there.has(*event));
+        for event in read.events.iter().filter(is_there) {
             by_start.entry(&event.id.0[..8]).or_default().push(event);
         }
         let events = rows[..n].iter().flat_map(|row| {

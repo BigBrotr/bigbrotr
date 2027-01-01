@@ -41,6 +41,13 @@ pub struct Tag {
     pub over_time: Option<OverTime>,
 }
 
+/// The events of a tag, by the `filter` of its name or of its name and value. None for a name of more than a letter: the
+/// relays give no events by it, and no list has them (NIP-01).
+fn of_events(tag: &str, filter: String) -> Option<To> {
+    let is_letter = matches!(tag.as_bytes(), [letter] if letter.is_ascii_alphabetic());
+    is_letter.then(|| To::from(Place::Events).with("tag", filter))
+}
+
 /// What a reader can choose of a tag.
 pub const CHOICES: [Choice; 1] = [AS_OF];
 
@@ -49,7 +56,6 @@ pub fn page(t: &Tag) -> Page {
         names: &t.names,
         now: t.as_of,
     };
-    let of_this = |place: Place| To::from(place).with("tag", t.tag.clone());
     let (what, nip) = tag_meaning(&t.tag);
     let mut facts = vec![
         Fact::of("Events", t.events, |events| {
@@ -87,10 +93,11 @@ pub fn page(t: &Tag) -> Page {
     } else {
         format!("{}. ", say::capital(what))
     };
+    let latest = of_events(&t.tag, t.tag.clone()).map(|to| text("Latest events").to(to));
     Page {
         to: t.asked.to(Place::Tag(t.tag.clone())),
         title: text(format!("Tag {}", t.tag)).into(),
-        about: vec![text(what), text("Latest events").to(of_this(Place::Events))],
+        about: [Some(text(what)), latest].into_iter().flatten().collect(),
         as_of: AsOf::Now,
         rows: vec![
             vec![
@@ -137,8 +144,7 @@ pub fn value_page(v: &Value) -> Page {
         now: v.as_of,
     };
     let here = || Place::TagValue(v.tag.clone(), v.value.clone());
-    let filter = format!("{}={}", v.tag, v.value);
-    let of_this = |place: Place| To::from(place).with("tag", filter.clone());
+    let all = of_events(&v.tag, format!("{}={}", v.tag, v.value));
     let since = v.first_event.and_then(say::date);
     let since = since.map(|day| quiet(format!("since {}", say::day(day))));
     let mut facts = vec![
@@ -171,9 +177,9 @@ pub fn value_page(v: &Value) -> Page {
         v.latest.as_ref(),
         |list| vec![Part::Table(events::table(at, &list.rows, true))],
     );
-    let latest = match &v.latest {
-        Some(list) => latest.all(list.rows.len(), list.total, of_this(Place::Events)),
-        None => latest,
+    let latest = match (&v.latest, all) {
+        (Some(list), Some(all)) => latest.all(list.rows.len(), list.total, all),
+        _ => latest,
     };
     let kinds = at.counts("kinds", "Kinds", "Kind", &v.kinds);
     let together = at.counts("together-with", "Together with", "Value", &v.together_with);

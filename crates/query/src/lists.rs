@@ -28,6 +28,10 @@ use crate::{Budget, Query, ReadError};
 
 /// A list with so many rows or fewer is read whole.
 const SHORT: u64 = 100_000;
+/// A list with more rows is not counted event by event. An event whose rows were written twice has both until a merge, and
+/// only `FINAL` counts it once: 960 ms for a list of 24 million rows, which it reads whole, where the index alone gives the
+/// number of rows in 4 ms.
+const EXACT: u64 = 5_000_000;
 /// The first step back in time, in seconds, and how much longer each next one is.
 const STEP: u64 = 3_600;
 const LONGER: u64 = 16;
@@ -49,7 +53,47 @@ pub(crate) struct Key {
 #[derive(Row, Deserialize)]
 struct Copied {
     created_at: u64,
-    id8: [u8; 8],
+    id: EventId,
+}
+
+/// What a relay has of some events: their time and their whole id. A key has the start of an id alone, and a stranger can
+/// make an event with the same start and the same time.
+pub(crate) struct There(HashSet<(u64, EventId)>);
+
+impl There {
+    /// Those of `keys` whose event can be there.
+    pub(crate) fn keys(&self, keys: &mut Vec<Key>) {
+        let starts: HashSet<(u64, [u8; 4])> =
+            self.0.iter().map(|(at, id)| (*at, start(id))).collect();
+        keys.retain(|key| starts.contains(&(key.created_at, key.id4)));
+    }
+
+    pub(crate) fn has(&self, event: &impl Version) -> bool {
+        self.0.contains(&(event.key().created_at, event.id()))
+    }
+}
+
+/// The keys of one step of a walk.
+struct Step {
+    keys: Vec<Key>,
+    /// The last one, when there are more.
+    last: Option<(u64, [u8; 4])>,
+    /// For the keys that come from a relay.
+    there: Option<There>,
+}
+
+/// The number of some events, by what `By` says, in its order.
+#[derive(Debug)]
+pub(crate) struct Numbers {
+    pub(crate) each: Vec<(u64, u64)>,
+    /// They are rows of a list: an event whose rows were written twice can count twice.
+    pub(crate) is_about: bool,
+}
+
+impl Numbers {
+    pub(crate) fn sum(&self) -> u64 {
+        self.each.iter().map(|(_, n)| n).sum()
+    }
 }
 
 /// The columns of `Key`.
@@ -175,6 +219,8 @@ struct Named {
     condition: String,
     /// Its rows stand in the order of time.
     is_one: bool,
+    /// All values of a tag.
+    is_any: bool,
 }
 
 impl Named {
@@ -187,7 +233,13 @@ impl Named {
             name,
             condition: format!("name = '{name}'{values_are}"),
             is_one: values.len() == 1,
+            is_any: values.is_empty() && name != ':',
         }
+    }
+
+    fn kinds(f: &Filter) -> Named {
+        let kinds = f.kinds.iter().map(|kind| format!("'{kind}'"));
+        Named::new(':', &kinds.collect::<Vec<_>>())
     }
 
     /// Each event of `f` stands in every one of these. Kinds stand beside another list, in its rows.
@@ -205,8 +257,7 @@ impl Named {
             lists.push(Named::new('.', &starts.collect::<Vec<_>>()));
         }
         if lists.is_empty() {
-            let kinds = f.kinds.iter().map(|kind| format!("'{kind}'"));
-            lists.push(Named::new(':', &kinds.collect::<Vec<_>>()));
+            lists.push(Named::kinds(f));
         }
         lists
     }
@@ -321,11 +372,16 @@ impl Reader<'_> {
             if let Some(relay) = self.relay_of(f).await? {
                 let keys: Vec<Key> = events.iter().map(Version::key).collect();
                 let there = self.found_there(&relay, &keys).await?;
-                events.retain(|event| there.contains(&event.key()));
+                events.retain(|event| there.has(event));
             }
             return Ok(cut(events, limit, full));
         }
-        let before = self.query.look(Locator::Lists).await?;
+        // the copies of a relay lead to their events by the ids
+        let index = match is_relay_alone(f) {
+            true => Locator::Ids,
+            false => Locator::Lists,
+        };
+        let before = self.query.look(index).await?;
         before.complete()?;
         let (lead, relay, mut steps) = self.lead(f, words.is_some()).await?;
         let now = now_s();
@@ -338,17 +394,23 @@ impl Reader<'_> {
         let mut most = limit + 2;
         loop {
             let stretch = steps.stretch(now, to, at);
-            let (mut keys, cut_at) = self.keys(&lead, f, words.as_ref(), stretch, most).await?;
+            let Step {
+                mut keys,
+                last: cut_at,
+                mut there,
+            } = self.keys(&lead, f, words.as_ref(), stretch, most).await?;
             // the keys behind the last one can share its start: they begin the next step
             keys.retain(|key| Some((key.created_at, key.id4)) != cut_at);
             if let (Some(relay), Lead::Lists(_) | Lead::Words) = (&relay, &lead) {
-                let there = self.found_there(relay, &keys).await?;
-                keys.retain(|key| there.contains(key));
+                let found = self.found_there(relay, &keys).await?;
+                found.keys(&mut keys);
+                there = Some(found);
             }
             let read = self.events(&keys, &of, bytes).await?;
             let full = read.ends();
             bytes = bytes.saturating_sub(read.bytes);
-            events.extend(read.events);
+            let is_there = |event: &T| there.as_ref().is_none_or(|there| there.has(event));
+            events.extend(read.events.into_iter().filter(is_there));
             if full.is_some() {
                 self.query.missed(&before).await?;
                 return Ok(cut(events, limit, full));
@@ -398,13 +460,18 @@ impl Reader<'_> {
             since: f.since.unwrap_or(0),
         };
         let has_list = !f.tags.is_empty() || !f.authors.is_empty();
-        if let Some(relay) = relay.as_ref().filter(|_| !has_list && !has_words) {
+        if let Some(relay) = relay.as_ref().filter(|_| is_relay_alone(f)) {
             return Ok((Lead::Relay(relay.clone()), None, steps(Some(STEP))));
         }
         let mut lists = Named::of(f);
+        if lists.iter().all(|list| list.is_any) {
+            lists.push(Named::kinds(f));
+        }
         let mut length = None;
         if has_list && (has_words || lists.len() > 1) {
-            let by_length = self.shortest_first(lists).await?;
+            let mut by_length = self.shortest_first(lists, "1").await?;
+            // all values of a tag are in no order of time: of a long one the event itself says whether it has the tag
+            by_length.retain(|(length, list)| !list.is_any || *length <= SHORT);
             length = by_length.first().map(|(length, _)| *length);
             lists = by_length.into_iter().map(|(_, list)| list).collect();
         }
@@ -423,11 +490,15 @@ impl Reader<'_> {
         ))
     }
 
-    /// The lists with their numbers of rows, which the index knows.
-    async fn shortest_first(self, lists: Vec<Named>) -> Result<Vec<(u64, Named)>, ReadError> {
+    /// The lists with their numbers of rows at `time`, which the index knows.
+    async fn shortest_first(
+        self,
+        lists: Vec<Named>,
+        time: &str,
+    ) -> Result<Vec<(u64, Named)>, ReadError> {
         let each = lists.iter().map(|list| {
             format!(
-                "ifNull((SELECT count() FROM bigbrotr.lists WHERE {}), 0)",
+                "ifNull((SELECT count() FROM bigbrotr.lists WHERE {} AND {time}), 0)",
                 list.condition
             )
         });
@@ -439,7 +510,7 @@ impl Reader<'_> {
         Ok(lists)
     }
 
-    /// The newest `most` keys of `f` in a stretch of time, and the last one when there are more.
+    /// The newest `most` keys of `f` in a stretch of time.
     async fn keys(
         self,
         lead: &Lead,
@@ -447,7 +518,7 @@ impl Reader<'_> {
         words: Option<&Question>,
         stretch: Stretch,
         most: usize,
-    ) -> Result<(Vec<Key>, Option<(u64, [u8; 4])>), ReadError> {
+    ) -> Result<Step, ReadError> {
         let time = stretch.condition();
         let sql = match lead {
             Lead::Lists(lists) => format!(
@@ -466,41 +537,47 @@ impl Reader<'_> {
         let keys: Vec<Key> = self.rows("keys of the events", &sql).await?;
         let last = keys.last().filter(|_| keys.len() == most);
         let last = last.map(|last| (last.created_at, last.id4));
-        Ok((keys, last))
+        Ok(Step {
+            keys,
+            last,
+            there: None,
+        })
     }
 
-    /// The same of the copies on `relay`, and the last one when there are more.
+    /// The same of the copies on `relay`.
     async fn keys_on(
         self,
         relay: &str,
         f: &Filter,
         stretch: Stretch,
         most: usize,
-    ) -> Result<(Vec<Key>, Option<(u64, [u8; 4])>), ReadError> {
+    ) -> Result<Step, ReadError> {
         let kinds = beside_kinds(f);
         let time = stretch.condition().replace("id4", "substring(id, 1, 4)");
         let sql = format!(
-            "SELECT DISTINCT created_at, toFixedString(substring(id, 1, 8), 8) AS id8 FROM bigbrotr.copy_changes \
-             WHERE {relay} AND {time}{kinds} ORDER BY created_at DESC, id8 LIMIT {most}"
+            "SELECT DISTINCT created_at, id FROM bigbrotr.copy_changes \
+             WHERE {relay} AND {time}{kinds} ORDER BY created_at DESC, id LIMIT {most}"
         );
         let copies: Vec<Copied> = self.rows("copies on the relay", &sql).await?;
         let last = copies.last().filter(|_| copies.len() == most);
-        let last = last.map(|copy| {
-            let [a, b, c, d, ..] = copy.id8;
-            (copy.created_at, [a, b, c, d])
-        });
-        let keys = self.keys_of(copies.iter().map(|copy| copy.id8)).await?;
-        Ok((keys, last))
+        let last = last.map(|copy| (copy.created_at, start(&copy.id)));
+        let keys = self.keys_of(copies.iter().map(|copy| &copy.id)).await?;
+        let there = copies.into_iter().map(|copy| (copy.created_at, copy.id));
+        Ok(Step {
+            keys,
+            last,
+            there: Some(There(there.collect())),
+        })
     }
 
-    /// The keys of the events whose ids start so.
+    /// The keys of some ids, and of others that start as one of them. The caller looks whether the index has all.
     pub(crate) async fn keys_of(
         self,
-        starts: impl IntoIterator<Item = [u8; 8]>,
+        ids: impl IntoIterator<Item = &EventId>,
     ) -> Result<Vec<Key>, ReadError> {
-        let starts = starts
+        let starts = ids
             .into_iter()
-            .map(|id8| format!("unhex('{}')", hex::encode(id8)));
+            .map(|id| format!("unhex('{}')", hex::encode(&id.0[..8])));
         let starts: BTreeSet<String> = starts.collect();
         if starts.is_empty() {
             return Ok(Vec::new());
@@ -513,34 +590,23 @@ impl Reader<'_> {
         self.rows("places of the events", &sql).await
     }
 
-    /// Those of `keys` whose event was found on `relay`.
-    pub(crate) async fn found_there(
-        self,
-        relay: &str,
-        keys: &[Key],
-    ) -> Result<HashSet<Key>, ReadError> {
+    /// What was found on `relay` at `keys`.
+    pub(crate) async fn found_there(self, relay: &str, keys: &[Key]) -> Result<There, ReadError> {
         if keys.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(There(HashSet::new()));
         }
         let of = keys
             .iter()
             .map(|key| format!("({}, unhex('{}'))", key.created_at, hex::encode(key.id4)));
         let sql = format!(
-            "SELECT DISTINCT created_at, toFixedString(substring(id, 1, 8), 8) AS id8 FROM bigbrotr.copy_changes \
+            "SELECT DISTINCT created_at, id FROM bigbrotr.copy_changes \
              WHERE {} AND {relay} AND (created_at, toFixedString(substring(id, 1, 4), 4)) IN ({})",
             stored::at_times(keys.iter().map(|key| (key.kind, key.created_at))),
             of.collect::<Vec<_>>().join(", ")
         );
         let there: Vec<Copied> = self.rows("copies on the relay", &sql).await?;
-        let there = there.iter().map(|copy| {
-            let [a, b, c, d, ..] = copy.id8;
-            (copy.created_at, [a, b, c, d])
-        });
-        let there: HashSet<(u64, [u8; 4])> = there.collect();
-        let keys = keys.iter().copied();
-        Ok(keys
-            .filter(|key| there.contains(&(key.created_at, key.id4)))
-            .collect())
+        let there = there.into_iter().map(|copy| (copy.created_at, copy.id));
+        Ok(There(there.collect()))
     }
 
     /// The copies of the relay of `f`, as a condition of `copy_changes`.
@@ -562,9 +628,9 @@ impl Reader<'_> {
         )))
     }
 
-    /// How many events `f` has, by `by`, in its order. The lists say it and no event is read, so an event whose pubkey starts
-    /// as an asked one is in it. Words, a relay and ids are in no list: they are counted in the record.
-    pub(crate) async fn count(self, f: &Filter, by: By) -> Result<Vec<(u64, u64)>, ReadError> {
+    /// How many events `f` has, by `by`. The lists say it and no event is read, so a pubkey is known there by its first 8
+    /// bytes, which nobody can make again. Words, a relay and ids are in no list: they are counted in the record.
+    pub(crate) async fn count(self, f: &Filter, by: By) -> Result<Numbers, ReadError> {
         if !f.ids.is_empty() {
             let page = Page {
                 after: None,
@@ -576,7 +642,10 @@ impl Reader<'_> {
             for event in found.events {
                 *counts.entry(by.of(&event)).or_default() += 1;
             }
-            return Ok(counts.into_iter().collect());
+            return Ok(Numbers {
+                each: counts.into_iter().collect(),
+                is_about: false,
+            });
         }
         let time = Stretch {
             from: f.since.unwrap_or(0),
@@ -584,12 +653,18 @@ impl Reader<'_> {
             at: None,
         };
         let time = time.condition();
-        let before = self.query.look(Locator::Lists).await?;
-        let lists = match f.words {
-            Some(_) => Vec::new(),
-            None => self.shortest_first(Named::of(f)).await?,
+        let has_lists = f.words.is_none() && !is_relay_alone(f);
+        let before = match has_lists {
+            true => Some(self.query.look(Locator::Lists).await?),
+            false => None,
         };
+        let lists = match has_lists {
+            true => self.shortest_first(Named::of(f), &time).await?,
+            false => Vec::new(),
+        };
+        let length = lists.first().map_or(0, |(length, _)| *length);
         let lists: Vec<Named> = lists.into_iter().map(|(_, list)| list).collect();
+        let mut is_about = false;
         let (number, rows) = match (f.words.as_deref(), self.relay_of(f).await?) {
             (Some(words), relay) => {
                 let words = Question::parse(words)?;
@@ -611,12 +686,11 @@ impl Reader<'_> {
             (None, Some(relay)) => {
                 let kinds = beside_kinds(f);
                 let of = format!("bigbrotr.copy_changes WHERE {relay} AND {time}{kinds}");
-                let is_listed = !f.tags.is_empty() || !f.authors.is_empty();
-                let of = match is_listed {
+                let of = match has_lists {
                     true => format!(
-                        "{of} AND (created_at, toFixedString(substring(id, 1, 4), 4)) IN \
-                         (SELECT created_at, id4 FROM bigbrotr.lists WHERE {})",
-                        rows_of(&lists, f, &time)
+                        "{of} AND (created_at, kind, toFixedString(substring(id, 1, 4), 4)) IN \
+                         (SELECT created_at, kind, id4 FROM bigbrotr.lists WHERE {})",
+                        counted_rows(&lists, f, &time)
                     ),
                     false => of,
                 };
@@ -627,10 +701,14 @@ impl Reader<'_> {
                 let is_twice = lists
                     .first()
                     .is_some_and(|list| !list.is_one && ![':', '.'].contains(&list.name));
-                let of = format!("bigbrotr.lists WHERE {}", rows_of(&lists, f, &time));
-                let of = match is_twice {
-                    true => format!("(SELECT DISTINCT {KEY} FROM {of})"),
-                    false => of,
+                is_about = !is_twice && length > EXACT;
+                let rows = counted_rows(&lists, f, &time);
+                let of = match (is_twice, is_about) {
+                    (true, _) => {
+                        format!("(SELECT DISTINCT {KEY} FROM bigbrotr.lists WHERE {rows})")
+                    }
+                    (_, true) => format!("bigbrotr.lists WHERE {rows}"),
+                    _ => format!("bigbrotr.lists FINAL WHERE {rows}"),
                 };
                 ("count()", of)
             }
@@ -639,14 +717,32 @@ impl Reader<'_> {
             "SELECT toUInt64({}) AS of, {number} FROM {rows} GROUP BY of ORDER BY of",
             by.of_a_key()
         );
-        let counts = self.rows("count of the events", &sql).await?;
-        self.query.missed(&before).await?;
-        Ok(counts)
+        let each = self.rows("count of the events", &sql).await?;
+        if let Some(before) = before {
+            self.query.missed(&before).await?;
+        }
+        Ok(Numbers { each, is_about })
     }
 }
 
-/// The condition of the rows of the first list whose events stand in the others too.
+/// Whether only the copies of a relay lead to the events of `f`.
+fn is_relay_alone(f: &Filter) -> bool {
+    f.relay.is_some() && f.tags.is_empty() && f.authors.is_empty() && f.words.is_none()
+}
+
+/// The condition of the rows of the first list whose events stand in the others too. Of a pubkey the rows have 4 bytes: who
+/// reads the events compares the rest there.
 fn rows_of(lists: &[Named], f: &Filter, time: &str) -> String {
+    let others = |list: &&Named| ![':', '.'].contains(&list.name);
+    joined(lists, others, f, time)
+}
+
+/// The same for who reads no event: the list of the pubkey is asked too.
+fn counted_rows(lists: &[Named], f: &Filter, time: &str) -> String {
+    joined(lists, |_| true, f, time)
+}
+
+fn joined(lists: &[Named], is_asked: impl Fn(&&Named) -> bool, f: &Filter, time: &str) -> String {
     let Some((lead, others)) = lists.split_first() else {
         return "0".to_owned();
     };
@@ -661,8 +757,7 @@ fn rows_of(lists: &[Named], f: &Filter, time: &str) -> String {
         beside_authors(f)
     };
     let lead = format!("{} AND {time}{kinds}{authors}", lead.condition);
-    // the pubkeys stand in the rows of the lead
-    let others = others.iter().filter(|list| list.name != '.').map(|list| {
+    let others = others.iter().filter(is_asked).map(|list| {
         format!(
             " AND ({KEY}) IN (SELECT {KEY} FROM bigbrotr.lists WHERE {} AND {time} \
              AND created_at IN (SELECT created_at FROM bigbrotr.lists WHERE {lead}))",
