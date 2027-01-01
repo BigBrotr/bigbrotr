@@ -128,7 +128,8 @@ fn slices_hold_every_hour() {
         part: 0,
         parts: 1,
     };
-    let cases: [(&[(u64, u64)], Vec<Slice>); 5] = [
+    type Hours = &'static [(u64, u64)];
+    let cases: [(Hours, Vec<Slice>); 5] = [
         (&[], vec![]),
         (&[(0, 10)], vec![one(0, 3_599)]),
         (

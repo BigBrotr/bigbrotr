@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::Kind;
 use bigbrotr_core::time::Partition;
 use bigbrotr_jobs::stats::counts::{self, Done, RESULTS};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::partition::partition;
 use bigbrotr_store::testkit::TempDb;
 
 /// Table and key, and the sums.
@@ -70,13 +72,19 @@ struct Event {
     kind: u16,
 }
 
+impl Event {
+    fn part(&self) -> u32 {
+        partition(Kind(self.kind), self.created_at)
+    }
+}
+
 #[derive(Default)]
 struct World {
     events: Vec<Event>,
     rows: Vec<Row>,
     /// URL, relay, version, and the day when it comes.
     map: Vec<(u32, u32, u32, u16)>,
-    /// The event, or the import, that a removal takes on a day.
+    /// What a removal takes on the morning of a day.
     removals: Vec<(u16, Taken)>,
     /// The only event of the first day is gone before the first count.
     early: bool,
@@ -86,13 +94,16 @@ struct World {
 enum Taken {
     Event(usize),
     Import(u16),
+    /// A whole partition of the record: nobody can count it again, so what was counted of it stands.
+    Partition(u32),
 }
 
 impl Taken {
-    fn takes(self, row: &Row) -> bool {
+    fn takes(self, row: &Row, event: &Event) -> bool {
         match self {
             Taken::Event(event) => row.event == event,
             Taken::Import(import) => row.import == import,
+            Taken::Partition(part) => event.part() == part,
         }
     }
 }
@@ -128,6 +139,7 @@ impl World {
         for _ in 0..dice.below(4) {
             let taken = match dice.below(3) {
                 0 => Taken::Import(1),
+                1 if dice.one_in(2) => Taken::Partition(dice.of(&[0, 202_611, 202_612])),
                 _ => Taken::Event(usize::try_from(dice.below(40)).unwrap()),
             };
             let day = D + 2 + u16::try_from(dice.below(u64::from(DAYS) - 3)).unwrap();
@@ -211,12 +223,10 @@ impl World {
         }
     }
 
-    /// The results over the rows up to `day`, by the map and without what the removals took up to the `morning` of the count.
-    fn results(&self, day: u16, morning: u16) -> Results {
-        let relay_of = |url: u32| {
-            let rows = self.map.iter().filter(|m| m.0 == url && m.3 <= morning);
-            rows.max_by_key(|m| m.2).map_or(url, |m| m.1)
-        };
+    /// The results over the rows up to the day, by the map and without what the removals took up to the morning, of the last
+    /// of `nights`: each has the day that it counted and its morning. An event of a partition that went whole is as the last
+    /// night before that saw it.
+    fn results(&self, nights: &[(u16, u16)]) -> Results {
         let mut found = Results::new();
         let mut add = |table, key: String, sums: &[i64]| {
             let row = found
@@ -225,6 +235,18 @@ impl World {
             row.iter_mut().zip(sums).for_each(|(sum, n)| *sum += n);
         };
         for (n, event) in self.events.iter().enumerate() {
+            let gone = self
+                .removals
+                .iter()
+                .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
+            let before_it = |(_, morning): &&(u16, u16)| gone.is_none_or(|(on, _)| morning < on);
+            let Some(&(day, morning)) = nights.iter().rev().find(before_it) else {
+                continue;
+            };
+            let relay_of = |url: u32| {
+                let rows = self.map.iter().filter(|m| m.0 == url && m.3 <= morning);
+                rows.max_by_key(|m| m.2).map_or(url, |m| m.1)
+            };
             let rows: Vec<&Row> = self
                 .rows
                 .iter()
@@ -299,8 +321,9 @@ impl World {
     /// Whether the row is of a day up to `day` and in the record on the `morning`. A removal takes what is there when it
     /// runs, before the rows of its day, so the same event can come again.
     fn is_there(&self, row: &Row, day: u16, morning: u16) -> bool {
-        let taken =
-            (self.removals.iter()).any(|(on, t)| *on <= morning && row.day < *on && t.takes(row));
+        let event = &self.events[row.event];
+        let taken = (self.removals.iter())
+            .any(|(on, t)| *on <= morning && row.day < *on && t.takes(row, event));
         row.url != FILE && row.day <= day && !taken
     }
 }
@@ -342,13 +365,20 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
                 format!("id = unhex('{}')", hex::encode(world.events[*event].id))
             }
             Taken::Import(import) => format!("import_id = {import}"),
+            Taken::Partition(part) => format!("_partition_id = '{part}'"),
+        };
+        let (what, arg) = match taken {
+            Taken::Partition(part) => ("months", format!("[{part}]")),
+            _ => ("id", String::new()),
         };
         let key = "created_at, id, relay_url_id, change_number, method, with_auth, import_id";
+        // A whole partition goes without a look at its copies.
+        let kept = if what == "months" { "0" } else { "1" };
         ch(
             db,
             &format!(
                 "INSERT INTO removed_copies (removal, {key}, insert_day, kind) \
-                 SELECT {n} + 1, {key}, insert_day, kind FROM copy_changes WHERE {which}"
+                 SELECT {n} + 1, {key}, insert_day, kind FROM copy_changes WHERE {which} AND {kept}"
             ),
         )
         .await;
@@ -356,7 +386,7 @@ async fn morning(db: &TempDb, world: &World, day: u16) {
         ch(
             db,
             &format!(
-                "INSERT INTO prune_log (id, at, what, arg, state, step, updated) VALUES ({n} + 1, now64(3), 'id', '', 'done', 3, now64(3))"
+                "INSERT INTO prune_log (id, at, what, arg, state, step, updated) VALUES ({n} + 1, now64(3), '{what}', '{arg}', 'done', 3, now64(3))"
             ),
         )
         .await;
@@ -481,6 +511,7 @@ async fn live(seed: u64, step: Option<u64>) {
     let world = World::new(&mut dice);
     let db = database().await;
     let (mut number, mut want, mut seconds, mut months) = (0, Results::new(), 0, 0);
+    let mut nights = Vec::new();
     for day in D..D + DAYS {
         arrives(&db, &world, day).await;
         morning(&db, &world, day + 1).await;
@@ -502,7 +533,10 @@ async fn live(seed: u64, step: Option<u64>) {
                 && newest != number
             {
                 (number, kills) = (newest, 0);
-                want = world.results(counted, day + 1);
+                if month.is_none() {
+                    nights.push((counted, day + 1));
+                }
+                want = world.results(&nights);
                 months += u32::from(month.is_some());
                 assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
             }
