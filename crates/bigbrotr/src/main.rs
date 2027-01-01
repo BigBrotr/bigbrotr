@@ -1069,7 +1069,6 @@ mod tests {
                 reason: text(),
                 fix: text(),
             },
-            Error::ProvenanceOffRow { rows: 1 },
             Error::LocatorRows {
                 table: "by_time",
                 lacks: 1,

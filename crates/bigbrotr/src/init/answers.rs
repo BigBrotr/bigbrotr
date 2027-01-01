@@ -40,7 +40,6 @@ pub(super) struct Answers {
     pub(super) encrypted: Option<Level>,
     /// `--content-max`; `None`: every content.
     pub(super) content_max: Option<u32>,
-    pub(super) provenance: bool,
     /// `[search] kinds`; `None`: no search.
     pub(super) search: Option<SearchKinds>,
     pub(super) since: Since,
@@ -63,7 +62,6 @@ impl Default for Answers {
             kinds: Vec::new(),
             encrypted: None,
             content_max: None,
-            provenance: true,
             search: Some(SearchKinds::Text),
             since: Since::All,
             memory: None,
@@ -201,7 +199,6 @@ impl Answers {
         };
         let mut answers = Answers {
             store: args.store.map_or(Level::Full, Into::into),
-            provenance: args.provenance.is_none(),
             ..Answers::default()
         };
         if let Some(text) = &args.relays {
@@ -358,9 +355,6 @@ impl Answers {
             Level::Skip
         };
         let _ = writeln!(text, "default = \"{}\"", level_name(default));
-        if !self.provenance {
-            text.push_str("provenance = \"off\"\n");
-        }
         if self.content_max.is_some() {
             let _ = writeln!(text, "content_max = \"{}\"", content_max(self.content_max));
         }
@@ -426,9 +420,6 @@ impl Answers {
         }
         if self.content_max.is_some() {
             flag("--content-max", &content_max(self.content_max));
-        }
-        if !self.provenance {
-            flag("--provenance", "off");
         }
         if self.search != Some(SearchKinds::Text) {
             flag("--search", &self.search_name());

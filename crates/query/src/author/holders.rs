@@ -15,7 +15,6 @@ use serde::Deserialize;
 
 use super::Author;
 use crate::presence::DELETION;
-use crate::provenance::{Days, is_in};
 
 /// The requests of `deletions`: the newest (start value).
 const REQUESTS: usize = 20;
@@ -69,25 +68,17 @@ impl Author<'_> {
             return Ok(Err(MissingWord::NotYet));
         };
         let reads = self.rest.extra(async |rest| {
-            let off: Vec<Days> = self.q.unrecorded_days(rest).await?;
-            let is_off = match off.is_empty() {
-                true => "false".to_owned(),
-                false => is_in("min(insert_day)", &off),
-            };
             let sql = include_str!("../../sql/author_relays.sql")
                 .replace("{P}", &self.key)
                 .replace("{T}", &day.to_string())
-                .replace("{N}", &CHECKED_EVENTS.to_string())
-                .replace("{OFF}", &is_off);
+                .replace("{N}", &CHECKED_EVENTS.to_string());
             self.q
                 .read::<Held>(&sql, "relays per event of the author", rest)
                 .await
         });
         let held = reads.await?.map(|rows| per_event(&rows));
         Ok(held.and_then(|held| {
-            if held.events > 0 && held.not_recorded == held.events {
-                Err(MissingWord::NotRecorded)
-            } else if held.events == 0 && self.q.never_collects(&[]) {
+            if held.events == 0 && self.q.never_collects(&[]) {
                 Err(MissingWord::NotCollected)
             } else {
                 Ok(held)

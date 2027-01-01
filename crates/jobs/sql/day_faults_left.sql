@@ -1,7 +1,7 @@
 -- The faults among day_faults per insert day of {d1} to {d2}, for one slice {a} to {b} with the ids {i} to {j}
 -- (docs/spec/data.md#write-chain): a key whose first change is on the day and that has no body on any day, and a body
--- of the day that has no change on any day and that no prune kept (prune_kept). The record is read by the keys of the
--- rows.
+-- of the day that has no change on any day and that no restore left without one (prune_kept). The record is read by the
+-- keys of the rows.
 WITH
   asked AS (
     SELECT created_at, id, has_body, insert_day FROM day_faults

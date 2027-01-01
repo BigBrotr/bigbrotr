@@ -31,8 +31,8 @@ use std::num::NonZeroU64;
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventRelaysDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord,
-    Provenance, ReadingsDoc, RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc,
+    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord, ReadingsDoc,
+    RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -272,10 +272,6 @@ async fn seen_in(
     head: &Head,
     first: Option<(&[PresenceWord], usize)>,
 ) -> Result<(Seen, FirstRelays), LookupError> {
-    if head.doc.provenance == Provenance::Off {
-        let seen = Seen::without(MissingWord::NotRecorded);
-        return Ok((seen, FirstRelays::default()));
-    }
     let reads = Reads::of(door).await?;
     let (seen, first) = reads.seen(&head.doc.event, head.at_ms, first).await?;
     if seen.sightings.is_none() {
@@ -294,11 +290,7 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     let d = event::d_tag(&body).to_owned();
     let mut doc = reads.bare(body, None).await?;
     (doc.versions, doc.marks.replaced) = reads.versions_of_event(&doc.event, &d).await?;
-    let word = match doc.provenance {
-        Provenance::Off => MissingWord::NotRecorded,
-        Provenance::All => MissingWord::NotScanned,
-    };
-    Seen::without(word).fill(&mut doc);
+    Seen::not_scanned().fill(&mut doc);
     Ok(Found {
         doc,
         plan: Plan::Scan,

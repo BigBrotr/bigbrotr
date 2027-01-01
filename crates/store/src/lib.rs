@@ -208,9 +208,6 @@ pub enum Error {
     /// A reading says that a copy on `relay` vanished where it did not look: a bug of the code that made it. No row of its
     /// epoch is written.
     Unproved { relay: u32 },
-    /// An epoch of a writer with provenance `off` holds rows of single relays, or the chain of such a writer got one: a
-    /// bug of the code that pushed them. No row of the epoch is written.
-    ProvenanceOffRow { rows: u64 },
     /// ClickHouse took the rows of `table` for the stored bodies of a cut epoch or block, and `lacks` of them have none
     /// there: the epoch stays in its journal and the block keeps its number (docs/spec/data.md#unclean-stop).
     LocatorRows { table: &'static str, lacks: u64 },
@@ -361,10 +358,6 @@ impl fmt::Display for Error {
                 "a reading of relay {relay} says that an event vanished where it did not look: a bug; nothing of it was \
                  written"
             ),
-            Error::ProvenanceOffRow { rows } => write!(
-                f,
-                "an epoch holds {rows} rows of single relays with provenance off: a bug; nothing of it was written"
-            ),
             Error::LocatorRows { table, lacks } => write!(
                 f,
                 "{lacks} stored bodies of a cut epoch or block have no row in {table} after its insert; it stays open"
@@ -428,7 +421,6 @@ impl std::error::Error for Error {
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
             | Error::Unproved { .. }
-            | Error::ProvenanceOffRow { .. }
             | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }

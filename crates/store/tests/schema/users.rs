@@ -301,7 +301,7 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
 async fn collect_runs_doctor() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
+    ch.query("INSERT INTO config_log (at, config_hash, levels) VALUES (1, repeat('a', 32), '{}')")
         .execute()
         .await
         .unwrap();
@@ -378,7 +378,7 @@ async fn collect_runs_governor() {
             "INSERT INTO flood SELECT number FROM numbers({BLOCKS}) SETTINGS max_block_size = 1, \
              max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
         ),
-        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')"
+        "INSERT INTO config_log (at, config_hash, levels) VALUES (1, repeat('a', 32), '{}')"
             .to_owned(),
     ] {
         ch.query(&sql).execute().await.unwrap();

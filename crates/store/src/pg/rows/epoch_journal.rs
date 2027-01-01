@@ -25,8 +25,8 @@ pub const PART: usize = 5_000;
 pub const AT_ONCE: usize = 5;
 
 /// A body row of the epoch with one relay where it appeared: the `events` key of the body, the values of the
-/// `copy_changes` row, and the `level` at which the body arrives. A body with no relay in the epoch (provenance
-/// `off`) has one entry with `NO_RELAY`.
+/// `copy_changes` row, and the `level` at which the body arrives. A body whose copies were all known
+/// before has one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub kind: u16,

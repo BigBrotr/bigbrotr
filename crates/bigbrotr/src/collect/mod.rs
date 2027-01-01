@@ -36,7 +36,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::doc::{CollectRelays, ProblemType, Provenance};
+use bigbrotr_core::doc::{CollectRelays, ProblemType};
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
@@ -205,7 +205,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         }),
         traffic,
         auth: config.auth,
-        provenance: config.provenance,
     };
     let present = config.kinds.policy().below_since();
     let setup = history::Setup {
@@ -392,7 +391,6 @@ impl Inputs<'_> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
         let (pools, governed, (bandwidth, key), (share, sizes)) = self.pools.clone();
         let share = share::Share::new(share, sizes, pools);
-        let provenance = self.listed.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
         let begun = async {
@@ -468,15 +466,12 @@ impl Inputs<'_> {
         let acks_rx = Lanes::each(|lane| acks.of(lane).subscribe());
         // The inputs of the chains: the hot months, the pools, and the wall clock.
         let (told, acked) = mpsc::unbounded_channel();
-        // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
-        //.
         let writers = writers.map(|w| {
             w.with_inputs(chain::Inputs {
                 hot: Hot::Recent,
                 pool: share.pool.clone(),
                 ..chain::Inputs::default()
             })
-            .with_provenance(self.setup.logged.provenance)
         });
         let chain_out = flow::ChainOut::of(&writers);
         let (to_chains, items) = chain::queues(&writers);
@@ -491,7 +486,7 @@ impl Inputs<'_> {
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let admission = admit::Admission {
-            reads: admit::reads_of(of_stage, self.setup.logged.provenance),
+            reads: admit::reads_of(of_stage),
             metrics: handles.admission.clone(),
             queue_max: fallback::BATCH,
             map: Arc::clone(&share.map),
@@ -501,7 +496,6 @@ impl Inputs<'_> {
             board: board.clone(),
             tally: tally.clone(),
             evidence: Some(evidence),
-            provenance,
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };
@@ -1203,11 +1197,6 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     if let Some(most) = config.kinds.content_max {
         levels.insert(CONTENT_MAX.to_owned(), most.into());
     }
-    let provenance = if config.provenance {
-        Provenance::All
-    } else {
-        Provenance::Off
-    };
     let relays = match &config.relays {
         Relays::Discovered => serde_json::json!("discovered"),
         Relays::Listed(list) => {
@@ -1224,7 +1213,6 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         ("kinds", serde_json::json!(table)),
         ("max_event_size", config.max_event_size.into()),
         ("networks", networks.into()),
-        ("provenance", serde_json::json!(provenance)),
         ("relays", relays),
         ("since", config.since.to_string().into()),
     ]
@@ -1232,7 +1220,6 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     ConfigStart {
         at_ms: 0,
         config_hash: Sha256::digest(serde_json::json!(collect).to_string()).into(),
-        provenance,
         levels: serde_json::json!(levels),
         since: since.unwrap_or(u64::MAX),
         networks: config.networks.clone(),
@@ -1249,7 +1236,7 @@ async fn joined(task: JoinHandle<()>) {
 }
 
 /// The end of the chain: its error (`CollectLocked` when another process holds the collect lock, `CollectFenced`,
-/// `ProvenanceOffRow`, or the error of the clean-stop mark at its normal end: `chain::run`); a panic goes on.
+/// or the error of the clean-stop mark at its normal end: `chain::run`); a panic goes on.
 fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error> {
     match ended {
         Ok(end) => end,
@@ -1258,8 +1245,8 @@ fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error>
     }
 }
 
-/// The chain ended before the stage: while rows can still come, only its own error ends it (`CollectLocked`,
-/// `CollectFenced` or `ProvenanceOffRow`: `chain::run`), so an end with none is taken as `CollectLocked`.
+/// The chain ended before the stage: while rows can still come, only its own error ends it (`CollectLocked`
+/// or `CollectFenced`: `chain::run`), so an end with none is taken as `CollectLocked`.
 fn lost(ended: Result<Result<(), Error>, JoinError>) -> Ended {
     chain_ended(ended)
         .err()
@@ -1346,19 +1333,11 @@ mod tests {
         assert!(first.elapsed() >= ENGINES_WAIT);
     }
 
-    /// The chains of collect on the writers of `db` with `provenance`, and the sender of its rows, which the stage
-    /// holds.
-    async fn chain_of(
-        db: &TempDb,
-        provenance: Provenance,
-    ) -> (chain::Rows, JoinHandle<Result<(), Error>>) {
+    /// The chains of collect on the writers of `db`, and the sender of its rows, which the stage holds.
+    async fn chain_of(db: &TempDb) -> (chain::Rows, JoinHandle<Result<(), Error>>) {
         let store = db.store();
         let lock = store.collect_lock().await.unwrap();
-        let writers = store
-            .collect_writers(lock)
-            .await
-            .unwrap()
-            .map(|w| w.with_provenance(provenance));
+        let writers = store.collect_writers(lock).await.unwrap();
         let chains = testkit::chains(writers);
         (chains.rows, chains.run)
     }
@@ -1378,7 +1357,7 @@ mod tests {
         db: &TempDb,
         how: Result<Stopped, flow::Pause>,
     ) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let (items, chain) = chain_of(db, Provenance::All).await;
+        let (items, chain) = chain_of(db).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
         chain_end(&chain).await;
@@ -1485,12 +1464,8 @@ mod tests {
         let known = known_reads(&ch, &pg, &metrics);
         let known = known.await.unwrap();
         let ids = [bigbrotr_core::EventId([1; 32])];
-        let read = bigbrotr_store::dedupe::known::known_ids(
-            &known,
-            Provenance::All,
-            bigbrotr_core::Window::EMPTY,
-            &ids,
-        );
+        let read =
+            bigbrotr_store::dedupe::known::known_ids(&known, bigbrotr_core::Window::EMPTY, &ids);
         assert!(read.await.unwrap().is_empty());
         assert_eq!(held.len(), Places::HISTORY_READS.most);
     }
@@ -1590,7 +1565,6 @@ mod tests {
                 seeds: Arc::default(),
                 traffic: LiveTraffic::default(),
                 auth: false,
-                provenance: true,
             },
             setup: setup_of(&config, &derived),
             tally: tally.clone(),
@@ -1632,7 +1606,7 @@ mod tests {
         assert_eq!(after.since_ms, before.since_ms, "the start of the process");
     }
 
-    // Property: the `config_log` row of a start names the provenance of the file and the level of each kind rule, and
+    // Property: the `config_log` row of a start names the level of each kind rule, and
     // its hash is that of the `[collect]` table with every key at its value or default: the same for two files that
     // differ only in order, comments and keys written at their default, another when one value changes. Hostile: one
     // rule as a bare key in one file and a quoted key in the other. `since` is the first second that the window asks:
@@ -1641,19 +1615,18 @@ mod tests {
     // docs/spec/config.md#collect.
     #[test]
     fn config_log_row_is_normalized() {
-        let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\nprovenance = \"off\"\n\
+        let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\n\
                      since = \"3 days\"\ncontent_max = \"16KiB\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
                      regular = \"lean\"\n\n[resources]\nmemory = \"8GB\"\n";
         let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\ncontent_max = \"16384B\"\n\
-                    default = \"full\"\nnetworks = [\"clearnet\"]\nmax_event_size = \"512KiB\"\nprovenance = \"off\"\n\
+                    default = \"full\"\nnetworks = [\"clearnet\"]\nmax_event_size = \"512KiB\"\n\
                     relays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]  # two\n\n[collect.kinds]\n\
                     regular = \"lean\"\nencrypted = \"lean\"\n7 = \"full\"\n\"30000-30099\" = \"meta\"\n";
         let text = "{\"content_max\":16384,\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
-                    \"regular\":\"lean\"},\"max_event_size\":524288,\"networks\":[\"clearnet\"],\"provenance\":\"off\",\
+                    \"regular\":\"lean\"},\"max_event_size\":524288,\"networks\":[\"clearnet\"],\
                     \"relays\":[\"wss://relay.damus.io\",\"wss://nos.lol\"],\"since\":\"3 days\"}";
         let row = logged_of("short", short);
         assert_eq!(row.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
-        assert_eq!(row.provenance, Provenance::Off);
         assert_eq!(row.networks, [bigbrotr_core::url::Network::Clearnet]);
         assert_eq!(
             row.levels.to_string(),
@@ -1661,8 +1634,7 @@ mod tests {
              \"regular\":\"lean\"}"
         );
         assert_eq!(logged_of("long", long), row);
-        let all = logged_of("all", &short.replace("\"off\"", "\"all\""));
-        assert_eq!(all.provenance, Provenance::All);
+        let all = logged_of("all", &short.replace("3 days", "4 days"));
         assert_eq!(all.levels, row.levels);
         assert_ne!(all.config_hash, row.config_hash);
         // A path made of a public key is in the text as `/…`, so no list of keys finds it back from the hash.

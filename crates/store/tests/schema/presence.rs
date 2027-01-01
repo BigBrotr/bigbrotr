@@ -389,11 +389,10 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
             format!(
                 "SELECT concat(url, ' ', toString(relay_url_id), ' ', looks_at, ' ', toString(outcome), ' ', ifNull(reason, '-'), ' ', \
                  ifNull(toString(toInt64(read_back_to) - {C1}), '-'), ' ', toString((toUnixTimestamp64Milli(ended_at) - {S0}) / {HOUR})) \
-                 FROM bb.readings WHERE relay_url_id IN (7, 11, 19) ORDER BY relay_url_id"
+                 FROM bb.readings WHERE relay_url_id IN (7, 19) ORDER BY relay_url_id"
             ),
             lines(&[
                 "wss://refused.example 7 past refused auth-required 500 3",
-                "wss://off.example 11 past complete - -1000 121",
                 "wss://heard.example 19 live interrupted connection-lost - 1",
             ]),
         ),
@@ -409,10 +408,8 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         // Nothing of the seconds after it began.
         (coverage("wss://early.example", false), vec![stretch(FROM, C1 - 9, every, 1)]),
         (coverage("wss://unserved.example", false), around),
-        (coverage("wss://off.example", false), Vec::new()),
         (coverage("wss://login.example", true), Vec::new()),
         (coverage("wss://nowhere.example", false), Vec::new()),
-        ("SELECT toString(off) FROM bigbrotr.off_days".to_owned(), lines(&["20793"])),
         // The prune ended before the second reading began, which so says all again.
         (
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
@@ -637,14 +634,13 @@ async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
             Level::Skip
         }],
     };
-    let november = Action::Provenance {
+    let november = Action::Before {
         month: Month::parse("2024-11").unwrap(),
         since: History::LiveOnly,
-        copies: Some(true),
     };
     let id = |name| Action::Id(EventId(bytes(&id_of(name))));
     let forms: [(Action, &str, &[&str]); 7] = [
-        (november, "provenance", &["before_2020", "october"]),
+        (november, "months", &["before_2020", "october"]),
         (kind(7, Some("2025-01"), None), "kind", &["kind_7_december"]),
         (kind(9, None, None), "kind", &["kind_9"]),
         (

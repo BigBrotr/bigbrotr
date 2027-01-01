@@ -80,8 +80,8 @@ fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str]
 
 const LOCK: &str = "counts";
 const WORKING: [&str; 3] = ["touched", "changed", "pubkeys_changed"];
-/// What removes a month whole, or the copies of it: its numbers stay as they are, for nobody can count them again.
-const CLOSES: &[&str] = &["months", "keep", "provenance"];
+/// What removes a month whole: its numbers stay as they are, for nobody can count them again.
+const CLOSES: &[&str] = &["months", "keep"];
 /// Every so many days a month is counted from nothing.
 const MONTH_EVERY: u16 = 7;
 /// So many days after its end, the days of a month have one number, that of its last day.

@@ -48,7 +48,6 @@
       "from_ms": 1788480000000,
       "to_ms": 1796774400000,
       "config_hash": "a1a1a1a1a1a1",
-      "provenance": "all",
       "levels": {
         "default": "full"
       }
@@ -57,7 +56,6 @@
       "from_ms": 1796774400000,
       "to_ms": null,
       "config_hash": "b2b2b2b2b2b2",
-      "provenance": "all",
       "levels": {
         "1984": "meta",
         "7": "lean",

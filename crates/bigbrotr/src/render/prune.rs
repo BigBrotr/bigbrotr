@@ -56,7 +56,7 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         return s.end();
     }
     match doc.what.as_str() {
-        "months" | "provenance" => drop_plan(&mut s, doc, style),
+        "months" => drop_plan(&mut s, doc, style),
         "import" => import_plan(&mut s, doc, style),
         "author" if keeps_out(doc) => keep_out_plan(&mut s, doc),
         _ => match &doc.marked {
@@ -68,7 +68,7 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         s.row("backup", &held(doc, style));
     }
     // The forms that remove events (docs/spec/collect.md#prune-pause).
-    if doc.what != "provenance" && doc.to.is_none() {
+    if doc.to.is_none() {
         let waits = [
             "stands still until the prune ends: no relay is read;",
             "then it asks the relays for the gap",
@@ -125,7 +125,7 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
         return s.end();
     };
     match doc.what.as_str() {
-        "months" | "provenance" => dropped(&mut s, doc, free, style),
+        "months" => dropped(&mut s, doc, free, style),
         "import" => undone(&mut s, doc, style),
         "author" if keeps_out(doc) => {
             let first = "what the author dated up to this removal stays away";
@@ -179,7 +179,6 @@ fn nothing(doc: &PruneDoc) -> String {
     }
     match (doc.what.as_str(), &doc.to, &doc.author, &doc.event) {
         ("months", ..) => format!("nothing to drop before {before}"),
-        ("provenance", ..) => format!("no copies to drop before {before}"),
         ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {}", inert(id)),
         (_, Some(to), ..) => format!(
             "nothing to rewrite: no row of {} above {}",
@@ -190,17 +189,13 @@ fn nothing(doc: &PruneDoc) -> String {
     }
 }
 
-/// `--before` and `--provenance`: whole months go, and their space comes back at once.
+/// `--before`: whole months go, and their space comes back at once.
 fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
-    let tables = match doc.what.as_str() {
-        "provenance" => "their copies; the events stay",
-        _ => "their events, copies and indexes",
-    };
     s.row(
         "plan",
         &[
             vec![format!("drop {}", months(doc, style))],
-            vec![tables.to_owned()],
+            vec!["their events, copies and indexes".to_owned()],
         ],
     );
     s.row(
@@ -267,8 +262,6 @@ fn dropped(s: &mut Screen<'_>, doc: &PruneDoc, free: u64, style: &Style) {
     let rows = counted(style, doc.rows, "row", "rows");
     let what = if doc.months.is_empty() {
         "the samples".to_owned()
-    } else if doc.what == "provenance" {
-        format!("the copies of {}", months(doc, style))
     } else {
         months(doc, style)
     };
@@ -291,7 +284,6 @@ fn import_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     let ImportDoc {
         import_id: run,
         copies,
-        events_kept: kept,
         start_over,
         ..
     } = import;
@@ -312,15 +304,6 @@ fn import_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             counted(style, events, "event", "events")
         )],
     ];
-    if *kept > 0 {
-        lines.push(vec![format!(
-            "{} stay: collect can have received them with no trace,",
-            counted(style, *kept, "event", "events")
-        )]);
-        lines.push(vec![
-            "as provenance was off or pruned since they came".to_owned(),
-        ]);
-    }
     lines.push(vec![
         "the relays that it added to the registry stay".to_owned(),
     ]);

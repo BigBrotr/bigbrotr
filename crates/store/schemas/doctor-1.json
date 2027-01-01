@@ -73,9 +73,9 @@
       "description": "A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.",
       "$ref": "#/$defs/Engines"
     },
-    "events_kept_by_prune": {
-      "title": "Events kept by prune",
-      "description": "The events with no copy that `prune --import` kept, as collect can have received them with no trace: `events_without_copy` counts none of them. Absent when there is none, and while a migration is pending.",
+    "events_left_by_restore": {
+      "title": "Events left by restore",
+      "description": "The events that a restore left without a copy, as the backup had lost it: `events_without_copy` counts none of them. Absent when there is none, and while a migration is pending.",
       "type": [
         "integer",
         "null"
@@ -784,11 +784,6 @@
       "description": "Why a value is missing. An open list.",
       "oneOf": [
         {
-          "description": "Provenance off.",
-          "type": "string",
-          "const": "not_recorded"
-        },
-        {
           "description": "The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.",
           "type": "string",
           "const": "not_collected"
@@ -939,7 +934,7 @@
         },
         "months": {
           "title": "Months",
-          "description": "The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the other forms.",
+          "description": "The months of a drop (`months`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the other forms.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -957,7 +952,7 @@
         },
         "what": {
           "title": "What",
-          "description": "The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or `import`.",
+          "description": "The form: the `what` of its row, `months` (`--before`), `keep`, `kind`, `level`, `author`, `id` or `import`.",
           "type": "string"
         }
       },

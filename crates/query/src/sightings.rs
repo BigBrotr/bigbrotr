@@ -67,7 +67,7 @@ async fn first_day(limited: &impl Limited, ends: Instant) -> Result<Sightings, E
         return Ok(found);
     }
     Ok(match (rows, imports) {
-        // 0 is a number only of a record that keeps its sightings, and the scan did not say that it does
+        // the scan did not answer, so 0 is not its word
         (0, _) => Sightings::none(MissingWord::NotRead),
         (_, 0) => Sightings::at_most(rows, now),
         // only a read of each row knows those that name no relay
@@ -89,14 +89,14 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
     let sql = format!(
         "WITH (SELECT max(done_insert_day) FROM derived_state FINAL WHERE tbl = 'seen_day') AS counted, \
            (SELECT max(done_insert_day) FROM derived_state FINAL WHERE tbl = 'relay_span') AS held, least(counted, held) AS day \
-         SELECT assumeNotNull(toUInt16(day)), assumeNotNull(held > counted), n.events, n.pairs, r.* \
-         FROM (SELECT sum(events) AS events, sum(events_on_relays) AS pairs FROM seen_day FINAL WHERE insert_day <= day) AS n \
+         SELECT assumeNotNull(toUInt16(day)), assumeNotNull(held > counted), n.pairs, r.* \
+         FROM (SELECT sum(events_on_relays) AS pairs FROM seen_day FINAL WHERE insert_day <= day) AS n \
          CROSS JOIN (SELECT {} FROM relay_span) AS r",
         arrivals("relay", "first_seen", "last_seen")
     );
-    type Row = (u16, u8, u64, u64, u64, Option<i64>, Option<i64>);
+    type Row = (u16, u8, u64, u64, Option<i64>, Option<i64>);
     let row: Row = limited(&sql, WITHIN, ROWS).fetch_one().await?;
-    let (day, ahead, events, count, relays, first, last) = row;
+    let (day, ahead, count, relays, first, last) = row;
     if day == 0 {
         return Ok(None);
     }
@@ -104,9 +104,10 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
     if ahead == 1 {
         return Ok(Some(Sightings::count_alone(count, as_of)));
     }
-    let found = counted(events > 0, count, (relays, first, last));
-    let as_of = found.count.map(|_| as_of);
-    Ok(Some(Sightings { as_of, ..found }))
+    Ok(Some(Sightings {
+        as_of: Some(as_of),
+        ..counted(count, (relays, first, last))
+    }))
 }
 
 /// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
@@ -114,7 +115,7 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
 /// and census have no `dictGet`, and a visitor may not read the dictionary as a table.
 async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
     let sql = format!(
-        "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
+        "SELECT count(), {} FROM ( \
            SELECT if(c.relay_id = 0, s.relay_url_id, c.relay_id) AS canon, minOrNullIf(s.first_seen, s.src = 0) AS at \
            FROM sightings AS s \
            LEFT ANY JOIN (SELECT relay_url_id, argMax(relay_id, version) AS relay_id FROM relay_of_url GROUP BY relay_url_id) AS c \
@@ -124,20 +125,17 @@ async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
         arrivals("canon", "at", "at")
     );
     let now = clock::now_ms();
-    type Row = (u64, u64, u64, Option<i64>, Option<i64>);
+    type Row = (u64, u64, Option<i64>, Option<i64>);
     let row: Row = limited(&sql, SCAN, Some(FIRST_DAY)).fetch_one().await?;
-    let (events, count, relays, first, last) = row;
-    let found = counted(events > 0, count, (relays, first, last));
-    let so_far_ms = found.count.map(|_| now);
-    Ok(Sightings { so_far_ms, ..found })
+    let (count, relays, first, last) = row;
+    Ok(Sightings {
+        so_far_ms: Some(now),
+        ..counted(count, (relays, first, last))
+    })
 }
 
-/// The document of `count` sightings, with no cut yet; `events`: the record has one.
-fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arrivals) -> Sightings {
-    if events && count == 0 {
-        // Events on no relay: their provenance was never recorded.
-        return Sightings::none(MissingWord::NotRecorded);
-    }
+/// The document of `count` sightings, with no cut yet.
+fn counted(count: u64, (relays, first_seen_ms, last_seen_ms): Arrivals) -> Sightings {
     Sightings {
         count: Some(count),
         count_at_most: None,

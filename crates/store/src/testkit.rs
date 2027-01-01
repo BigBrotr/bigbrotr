@@ -16,7 +16,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, RelayId};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
@@ -774,9 +773,7 @@ impl TempDb {
             id: EventId(b.id),
         };
         let keys: Vec<Key> = bodies.into_iter().map(key).collect();
-        let known = stored(&self.store, Provenance::All, &keys)
-            .await
-            .expect("the known read");
+        let known = stored(&self.store, &keys).await.expect("the known read");
         let lacks: Vec<&Key> = keys.iter().filter(|k| !known.contains(&k.id)).collect();
         assert!(lacks.is_empty(), "the known read leaves out {lacks:?}");
         let alone = ch
@@ -1263,20 +1260,13 @@ pub fn heard(relay: RelayId, started_ms: i64, ended_ms: i64) -> ReadingRows {
 
 /// An open epoch with this number, as the chain of a lane makes it.
 pub fn epoch(number: u64) -> Epoch {
-    Epoch::new(number, Provenance::All)
+    Epoch::new(number)
 }
 
 /// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `insert_day` of
 /// its rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
 pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);
-}
-
-/// The rows pushed into `epoch` from now on follow provenance `off`, as in an epoch of a writer `with_provenance(Off)`:
-/// no row of `copy_changes`, and a copy after the first of its id only counted (docs/spec/config.md#provenance). A copy pushed
-/// before stays, and `Writer::commit` refuses the epoch.
-pub fn provenance_off(epoch: &mut Epoch) {
-    epoch.set_provenance_off();
 }
 
 /// Pushes a `relay_state_log` copy row into a census epoch, as `CensusLock::copy_missing` does from a PostgreSQL row:

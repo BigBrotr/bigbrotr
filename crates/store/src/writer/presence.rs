@@ -143,10 +143,6 @@ impl ReadingRows {
         self.reading.looks_at == LIVE
     }
 
-    pub(crate) fn changes(&self) -> u64 {
-        crate::count(self.changes.len())
-    }
-
     pub(super) fn relay(&self) -> RelayId {
         RelayId(self.reading.relay_url_id)
     }

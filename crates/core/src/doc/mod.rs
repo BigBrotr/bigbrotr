@@ -456,8 +456,6 @@ pub fn schema_of<T: JsonSchema>() -> Schema {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingWord {
-    /// Provenance off.
-    NotRecorded,
     /// The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.
     NotCollected,
     /// No `ok` audit covers it.
@@ -493,7 +491,6 @@ impl MissingWord {
     /// The words of it on every surface, in the place of a number: four at most (docs/spec/web.md#states).
     pub fn label(self) -> &'static str {
         match self {
-            MissingWord::NotRecorded => "not recorded",
             MissingWord::NotCollected => "not collected",
             MissingWord::NotAudited => "not asked again yet",
             MissingWord::NotTested => "not tested",
@@ -511,7 +508,6 @@ impl MissingWord {
     /// The same as the end of a sentence about many things: "The events of each kind … are not counted yet".
     pub fn clause(self) -> &'static str {
         match self {
-            MissingWord::NotRecorded => "are not recorded",
             MissingWord::NotCollected => "are not collected",
             MissingWord::NotAudited => "were not asked again yet",
             MissingWord::NotTested => "are not tested",
@@ -580,24 +576,6 @@ impl JsonSchema for Missing {
         let mut schema = <BTreeMap<String, MissingWord>>::json_schema(generator);
         schema.insert("description".to_owned(), Missing::DESCRIPTION.into());
         schema
-    }
-}
-
-// docs/spec/config.md#provenance.
-/// `provenance` of the event's insert period. A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Provenance {
-    All,
-    Off,
-}
-
-impl Provenance {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Provenance::All => "all",
-            Provenance::Off => "off",
-        }
     }
 }
 

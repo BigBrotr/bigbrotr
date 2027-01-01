@@ -43,7 +43,6 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
             "networks",
             "since",
             "keep",
-            "provenance",
             "default",
             "content_max",
             "max_event_size",
@@ -197,9 +196,6 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
             kinds::content_max(answers.content_max)
         ));
     }
-    if !answers.provenance {
-        said.push("provenance off".into());
-    }
     if answers.search != Some(SearchKinds::Text) {
         said.push(format!("search {}", answers.search_name()));
     }
@@ -335,16 +331,6 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         } else {
             "remove the oldest whole months: a duration (\"18 months\") or a size (\"400GB\")"
         }),
-        "collect.provenance" => {
-            let saves = match &derived.estimate {
-                Ok(e) if collects => {
-                    format!("saves about {} B per event", e.per_event.sightings())
-                }
-                _ => "saves disk".to_owned(),
-            };
-            let off = if answers.provenance { "\"off\": " } else { "" };
-            format!("{off}no sightings; {saves}, NIP-77 history costs more")
-        }
         "collect.default" if !collects => {
             of_default("store no event: collect does not run, and the census measures the relays")
         }

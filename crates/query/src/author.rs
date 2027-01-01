@@ -30,7 +30,6 @@ use crate::author::written::Written;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::presence::{DELETION, VANISH};
-use crate::provenance::{Days, is_in};
 use crate::walk::now_s;
 use crate::{Budget, Query, ReadError};
 
@@ -57,7 +56,6 @@ struct Checked {
     marker: String,
     collected: bool,
     declared: u64,
-    recorded: u64,
     kept: u64,
     covered: u64,
     expected: u64,
@@ -266,7 +264,6 @@ impl<'a> Author<'a> {
             seen.is_empty() && stored.keys().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
         let placed = self.placed().await?;
-        let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
         // a key that has other kinds is counted without its events of the one-time kinds (docs/spec/README.md#vocabulary)
@@ -318,7 +315,7 @@ impl<'a> Author<'a> {
         let relay_list = match with_tags("relay_list", RELAY_LIST) {
             Some(list) => {
                 let (checked, why) = match placed {
-                    Some(day) => match self.outbox(day, &off, by_kind).await? {
+                    Some(day) => match self.outbox(day, by_kind).await? {
                         Some((checked, from)) => {
                             checked_from = from;
                             (checked, OutboxReason::NotYet)
@@ -335,13 +332,7 @@ impl<'a> Author<'a> {
         let found_on = match placed {
             // the job has none by its rule: `[]` would read as "found nowhere"
             _ if one_time_key => Err(MissingWord::NotMeasured),
-            Some(day) if events.is_some() => {
-                if self.has_unrecorded(day, &off).await? {
-                    Err(MissingWord::NotRecorded)
-                } else {
-                    Ok(self.found_on(day).await?)
-                }
-            }
+            Some(day) if events.is_some() => Ok(self.found_on(day).await?),
             _ => Err(MissingWord::NotYet),
         };
         let found_on = found_on
@@ -565,17 +556,16 @@ impl<'a> Author<'a> {
     }
 
     /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`
-    /// of the oldest event of the check when it leaves out older ones of the 90 days; `off`: the days without provenance.
+    /// of the oldest event of the check when it leaves out older ones of the 90 days.
     /// `None` when the check does not fit half of the time that is left, or another limit: the document stands without it.
     async fn outbox(
         &self,
         day: u16,
-        off: &[Days],
         kinds: &[KindRow],
     ) -> Result<Option<(Vec<DeclaredRelay>, Option<u64>)>, LookupError> {
         let check = self.rest.extra(async |_| {
             let oldest = self.oldest_checked(day, kinds).await?;
-            let checked = self.checked(day, off, oldest.as_ref()).await?;
+            let checked = self.checked(day, oldest.as_ref()).await?;
             Ok((checked, oldest.map(|(created_at, ..)| created_at)))
         });
         check.await.map(Result::ok)
@@ -630,15 +620,12 @@ impl<'a> Author<'a> {
     async fn checked(
         &self,
         day: u16,
-        off: &[Days],
         oldest: Option<&Oldest>,
     ) -> Result<Vec<DeclaredRelay>, LookupError> {
         let (from, kind, id) = oldest.map_or((0, 0, ""), |(from, kind, id)| (*from, *kind, id));
-        let off_to = off.last().map_or(0, |(_, last)| *last);
         let sql = include_str!("../sql/outbox.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
-            .replace("{OFF_TO}", &off_to.to_string())
             .replace("{FROM}", &from.to_string())
             .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
             .replace("{NOW}", &now_s().to_string());
@@ -676,30 +663,6 @@ impl<'a> Author<'a> {
             first_insert_day: date(held.first.into()),
         });
         Ok(rows.collect())
-    }
-
-    /// Whether an event that `found_on` counts up to the insert day `day` was first written on a day of `off`: then no
-    /// row says which relays held it, and the counts would be too low. An event that is stored again keeps its first day.
-    async fn has_unrecorded(&self, day: u16, off: &[Days]) -> Result<bool, LookupError> {
-        if off.is_empty() {
-            return Ok(false);
-        }
-        let sql = format!(
-            "SELECT kind FROM bigbrotr.events WHERE (kind, pubkey, created_at, id) IN ( \
-               SELECT kind, pubkey, created_at, id FROM bigbrotr.events \
-               WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key} AND kind NOT IN bigbrotr.one_time_kinds) \
-                 AND pubkey = {key} AND insert_day <= {day} AND {}{}) \
-             GROUP BY kind, created_at, id HAVING {} LIMIT 1",
-            is_in("insert_day", off),
-            self.written().await?.here(),
-            is_in("min(insert_day)", off),
-            key = self.key
-        );
-        let found: Vec<u16> = self
-            .q
-            .read(&sql, "events of the author not recorded", self.rest)
-            .await?;
-        Ok(!found.is_empty())
     }
 
     /// How many events up to `day` carry each mark, and the word of each number that is not known: with no closed day, over
@@ -772,7 +735,6 @@ fn declared_relay(c: Checked) -> DeclaredRelay {
         } => Some(OutboxReason::NotCollected),
         Checked { expected: 1.., .. } => None,
         Checked { declared: 0, .. } => Some(OutboxReason::NoEvents),
-        Checked { recorded: 0, .. } => Some(OutboxReason::NotRecorded),
         Checked { kept: 0, .. } => Some(OutboxReason::Removed),
         Checked { covered: 0, .. } => Some(OutboxReason::NotCovered),
         _ => Some(OutboxReason::BelowRetention),

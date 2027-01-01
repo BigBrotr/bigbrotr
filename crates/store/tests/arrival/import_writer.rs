@@ -2057,8 +2057,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
         .iter()
         .map(bigbrotr_store::dedupe::fallback::Key::of)
         .collect();
-    let all = bigbrotr_core::doc::Provenance::All;
-    let known = bigbrotr_store::dedupe::known::stored(db.store(), all, &keys).await;
+    let known = bigbrotr_store::dedupe::known::stored(db.store(), &keys).await;
     let bodies = ch_count(&db, "SELECT count() FROM events").await;
     assert_eq!((known.unwrap().len(), bodies), (0, 0));
 }

@@ -106,16 +106,15 @@ fn surfaces(doc: &MetaDoc) -> String {
     .join(DOT)
 }
 
-/// `2026-01-02 to now  e67d23e7820c  provenance all  since all  clearnet  default full, encrypted lean`.
+/// `2026-01-02 to now  e67d23e7820c  since all  clearnet  default full, encrypted lean`.
 fn configured(p: &CollectPeriod) -> String {
     let to = p.to_ms.map_or_else(|| "now".to_owned(), day);
     let networks: Vec<String> = p.networks.iter().map(word).collect();
     let levels: Vec<String> = p.levels.iter().map(|(k, l)| format!("{k} {l}")).collect();
     format!(
-        "{} to {to}  {}  provenance {}  since {}  {}  {}",
+        "{} to {to}  {}  since {}  {}  {}",
         day(p.from_ms),
         p.config_hash,
-        word(&p.provenance),
         p.since,
         networks.join(", "),
         levels.join(", ")

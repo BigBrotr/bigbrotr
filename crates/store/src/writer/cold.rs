@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
@@ -98,8 +97,6 @@ pub struct Cold {
     /// `ColdBytes::pinned` once the epoch sealed last is acknowledged.
     pinned: HashMap<RelayId, i64>,
     published: watch::Sender<ColdBytes>,
-    /// The provenance of the writer: its buffers follow it as its epochs do.
-    provenance: Provenance,
 }
 
 /// The rows of one cold month.
@@ -148,7 +145,7 @@ fn waits(oldest_ms: Option<i64>, reading: &ReadingRows) -> bool {
 }
 
 impl Cold {
-    /// The cold state of a chain of `w`, with the quota of its inputs.
+    /// The cold state of a chain of `w`, with the limits of its inputs.
     pub fn of(w: &Writer) -> Cold {
         let Most { bytes, rows, cold } = w.inputs.most;
         let rows = usize::try_from(w.lane.part(rows)).unwrap_or(usize::MAX);
@@ -168,7 +165,6 @@ impl Cold {
             held: HashMap::new(),
             pinned: HashMap::new(),
             published: w.cold.clone(),
-            provenance: w.provenance,
         }
     }
 
@@ -406,7 +402,7 @@ impl Cold {
 
     fn buffer(&mut self, month: u32, now_ms: i64) -> &mut Buffer {
         self.buffers.entry(month).or_insert_with(|| Buffer {
-            rows: Epoch::new(0, self.provenance),
+            rows: Epoch::new(0),
             room: self.pool.empty(self.old),
             is_short: false,
             loose: 0,

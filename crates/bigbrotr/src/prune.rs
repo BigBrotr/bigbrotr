@@ -1,6 +1,6 @@
 //! `bigbrotr prune` from the binary (docs/spec/cli.md#prune): the facts of the file of `-c` that the refusals of
-//! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today, whether
-//! `provenance = "all"`, and the level at which `[collect.kinds]` stores each kind of `--kinds`. On a terminal without
+//! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today,
+//! and the level at which `[collect.kinds]` stores each kind of `--kinds`. On a terminal without
 //! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the import number, the
 //! kinds, the word `marked`, the npub or the id), and the end prints only the result; in a script `--confirm=<name>` is
 //! the answer.
@@ -69,11 +69,10 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
 }
 
 /// The facts of the file that the store reads for its refusals, set on `args` for every form: what history `asks`
-/// for, whether collect writes copies, and the level of each kind of `--kinds` by the precedence of
+/// for, and the level of each kind of `--kinds` by the precedence of
 /// docs/spec/config.md#kinds.
 fn file_facts(args: &mut Args, config: &Config, asks: Window) {
     args.since = Some(history(asks));
-    args.copies = Some(config.provenance);
     args.stores = args.kinds.as_ref().map(|list| {
         list.kinds()
             .iter()
@@ -135,7 +134,7 @@ mod tests {
     }
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
-    // month of `--before` and of `--provenance`, the number of `--import`, the kinds of `--kinds` as typed, also beside
+    // month of `--before`, the number of `--import`, the kinds of `--kinds` as typed, also beside
     // `--before`, the word `marked`, the npub of an author given in hex, the id of `--id`; a wrong name and the end of
     // the input are refused with the whole command of the form. Source of truth: docs/spec/cli.md#prune ("Type the
     // month to confirm: 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the
@@ -147,11 +146,6 @@ mod tests {
         let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
         for (line, object, name) in [
             (vec!["--before", "2025-01"], "month", "2025-01"),
-            (
-                vec!["--provenance", "--before", "2025-01"],
-                "month",
-                "2025-01",
-            ),
             (vec!["--import", "2"], "import number", "2"),
             (vec!["--kinds", "4", "--to", "lean"], "kinds", "4"),
             (

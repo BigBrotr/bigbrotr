@@ -132,7 +132,7 @@ A crate that exists has its product lines measured at `ab924532` (2026-12-19: af
 | v0.1 + v0.2 | `core` (parse, verify, levels, permits, URL rules, refusal class), `net` (dial, actor, live, REQ walk, NIP-77 client with `remote_ids`, per-address table), `store` (writer, chain, dedupe map, governor, doctor, scrub, reconcile), `bigbrotr` (CLI skeleton, config, status; `collect`, admission, scheduler with the spot checks, the `restricted` set and the live pause rule), `replay` | 26,705 (measured; old estimate 11,400) | 26,705 |
 | v0.3 keep | `core::{nip19, relay_state, doc}` (the v0.3 documents); `net::validate`; `store::{ops::{backup, prune, compact}, lookup, sql, canon}`, the registry rows, the relay map (the identity map until aliases exist), the repair after an unclean stop, the locator rebuild, the reader user and the base views; `census` (the minimal loop with the canary); `bigbrotr::{init, render, alerts, maintain, key}` (`key`: the identity key file that `init` makes; `status` with the verdict and the setup gaps), collect's `checks` rows, the live-first socket rule, the commands `event`, `relay show` (with `--checks`), `relay list`, `sql`, `backup`, `backup verify`, `restore`, `prune --before` | 19,250 (12,674 merged; old estimate 5,700) | 45,950 |
 | v0.4 read | `query` (all but search, with `as_of` and the coverage of each document); `jobs` (job per insert day, statistics and coverage tables with their failed windows, rebuilds, import, export, `keep`); the `by_arrival` locator; `core::doc` (the v0.4 documents); the commands `author`, `coverage`, `stats` (all but `delay`), `query`, `export`, `import`, `relay alias` | 12,300 (old estimate 5,250) | 58,250 |
-| v0.5 observatory | `census` (discovery, alias test, every check, write probe, NIP-66, own events and their delivery); `net::{socks, auth}`; `core::sign`; `jobs::io::refetch`, the removal causes, the second statistics set (`delay_first`, `relay_lag`, `relay_removal_month`); `store::ops::prune` (by kind, author, id, provenance); the commands `key`, `relay check`, `stats delay`, `refetch`, the monitor-only installation | 7,350 (old estimate 3,150) | 65,600 |
+| v0.5 observatory | `census` (discovery, alias test, every check, write probe, NIP-66, own events and their delivery); `net::{socks, auth}`; `core::sign`; `jobs::io::refetch`, the removal causes, the second statistics set (`delay_first`, `relay_lag`, `relay_removal_month`); `store::ops::prune` (by kind, author, id); the commands `key`, `relay check`, `stats delay`, `refetch`, the monitor-only installation | 7,350 (old estimate 3,150) | 65,600 |
 | v0.6 surfaces | `serve` (HTTP, OpenAPI, access, tokens, cookie, quotas); the web pages (3,700 lines of Rust and templates, counted apart); the `reader_public` migration | 4,200 (old estimate 1,800) | 69,800 |
 | v0.7 stable | no new module: the checks of the formats, and the reviews | 0 | 69,800 |
 | v0.8 analytics | the five analytics questions in `query` and their documents; the monthly runner of the four month tables and the `absence_pairs` step in `jobs`; the check of deleted targets in `collect`; the tables themselves are job SQL (not counted); web pages counted apart (350) | 1,150 (old estimate 500) | 70,950 |
@@ -375,8 +375,7 @@ pub trait Ids: Send + Sync { fn next(&self) -> Pin<Box<dyn Future<Output = Sessi
 pub type Fingerprints = Arc<dyn Fn(&EventId) -> Option<[u8; 8]> + Send + Sync>;
 /// What the actors of a process share: what `dial` needs, the clock of the table, the session ids, and what `admit`
 /// takes: the kind policy, fixed for the life of the process (config.md#reload), and the fingerprints (v0.2).
-/// `samples`: each NIP-77 session asks for its samples (`Report::Samples`); `false` asks none, as with
-/// `provenance = "off"` (collect.md#nip77). `evidence`: the actor reports `Dial`, `Answered` and `Delivered`
+/// `evidence`: the actor reports `Dial`, `Answered` and `Delivered`
 /// (from v0.3); `false`: none of them. The table offers a global pace of new connections over all its addresses
 /// (`Table::pace(gap)`: each open at least `gap` after the one before; each role passes the gap of its part of
 /// the pace, collect.md#learned-pace, and `Table::opens` counts them); a gap of zero, or a table that no caller paced,
@@ -524,7 +523,7 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Relay state and health rule (life cycle) | `core::relay_state`, `census::cycle` | census only | v0.3 |
 | Backup with its manifest, `backup verify`, restore | `store::ops::backup` | maintain, CLI | v0.3 |
 | Compaction, the repair after an unclean stop | `store::ops::compact`, `bigbrotr::maintain` | maintain | v0.3 |
-| `prune` | `store::ops::prune` | CLI | v0.3 (`--before`); v0.5 (kind, author, id, provenance) |
+| `prune` | `store::ops::prune` | CLI | v0.3 (`--before`); v0.5 (kind, author, id) |
 | Status, alert rules, notify URL, heartbeat | `bigbrotr::{status, alerts, maintain}`, `*/metrics.rs`, `deploy/observe/` (optional) | all; maintain evaluates | v0.2 status; v0.3 verdict, setup gaps, alerts |
 | Read-only SQL (users, views) | `migrations/`, `store::sql` | ClickHouse, CLI | v0.3 (`reader`); v0.6 (`reader_public`) |
 | NIP-19 inputs and coordinates | `core::nip19` | CLI, serve | v0.3 |

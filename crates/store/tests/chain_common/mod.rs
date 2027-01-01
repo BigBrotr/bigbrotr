@@ -118,13 +118,6 @@ pub(crate) fn walk(number: u64, events: &[Event], relays: &[RelayId], nth: i64) 
     walk_of(testkit::epoch(number), events, relays, nth, copy)
 }
 
-/// `walk` in an epoch with provenance `off`: the first copy of each event brings its body, the others are counted.
-pub(crate) fn walk_off(number: u64, events: &[Event], relays: &[RelayId], nth: i64) -> Epoch {
-    let mut epoch = testkit::epoch(number);
-    testkit::provenance_off(&mut epoch);
-    walk_of(epoch, events, relays, nth, copy)
-}
-
 /// `walk` into `epoch`, with the copies made by `admitted`.
 pub(crate) fn walk_of(
     mut epoch: Epoch,

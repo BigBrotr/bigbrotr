@@ -44,11 +44,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
                 word(&i.level),
             ]);
             if let Some(relays) = &i.relays {
-                row.push(or_dash(relays.as_deref(), |seen| {
-                    // a relay has a row for each method
-                    let relays: HashSet<&str> = seen.iter().map(|s| s.relay.as_str()).collect();
-                    relays.len().to_string()
-                }));
+                // a relay has a row for each method
+                let relays: HashSet<&str> = relays.iter().map(|s| s.relay.as_str()).collect();
+                row.push(relays.len().to_string());
             }
             row.push(or_dash(i.event.content.as_deref(), |text| {
                 content(text, style)

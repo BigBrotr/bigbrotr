@@ -49,8 +49,6 @@ pub(super) struct Out {
 
 #[derive(Default)]
 pub(super) struct Readings {
-    /// Copies of the past give no row that says where they were (`provenance = "off"`), so no reading compares anything.
-    is_bare: bool,
     is_stopping: bool,
     open: BTreeMap<u64, Open>,
     /// The reading of the past of each relay whose copies come now.
@@ -89,14 +87,6 @@ fn kinds(b: &Began) -> KindRuns {
 }
 
 impl Readings {
-    /// `provenance`: the record says which relay gave what.
-    pub(super) fn new(provenance: bool) -> Readings {
-        Readings {
-            is_bare: !provenance,
-            ..Readings::default()
-        }
-    }
-
     pub(super) fn take(&mut self) -> Out {
         std::mem::take(&mut self.out)
     }
@@ -181,7 +171,7 @@ impl Readings {
     }
 
     pub(super) fn came(&mut self, of: u64, place: Place, kind: Kind, how: How, at_ms: i64) {
-        if let Some(open) = self.open.get_mut(&of).filter(|_| !self.is_bare) {
+        if let Some(open) = self.open.get_mut(&of) {
             open.past.came(place, kind, how, at_ms);
         }
     }
@@ -201,7 +191,7 @@ impl Readings {
         room: ListPermit,
         at_ms: i64,
     ) {
-        if let Some(open) = self.open.get_mut(&of).filter(|_| !self.is_bare) {
+        if let Some(open) = self.open.get_mut(&of) {
             let gone = gone.into_iter().collect();
             open.past.announced(window, gone, at_ms);
             open.rooms.push((window.t_from, room));
@@ -291,21 +281,16 @@ impl Readings {
         }
         let now_ms = open.so_far.as_ref().map_or(0, |e| e.ended_ms);
         let judge = open.judge.take();
-        let step = match (judge, self.is_bare) {
-            (Some((from, not_given)), false) => open.past.judge(from, not_given.as_ref(), now_ms),
-            (Some((from, _)), true) => Step {
-                there: Vec::new(),
-                judged: Some((from, Vec::new())),
-                next: Next::Done,
-            },
-            (None, _) if open.has_ended && !open.is_closing => {
+        let step = match judge {
+            Some((from, not_given)) => open.past.judge(from, not_given.as_ref(), now_ms),
+            None if open.has_ended && !open.is_closing => {
                 open.is_closing = true;
                 if self.is_stopping {
                     return self.closes(of);
                 }
                 open.past.ends()
             }
-            (None, _) => return,
+            None => return,
         };
         self.does(of, step);
     }

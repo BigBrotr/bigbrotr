@@ -1,14 +1,13 @@
 -- The events of the author {P} of the last 90 days up to the insert day {T} by the number of relays that were seen
 -- holding them (docs/spec/api.md#res-author): the newest {N}, those that the outbox check can count (sql/outbox.sql),
--- whatever became of them since. {OFF}: whether an event was first written on a day without provenance; the record then
--- names no relay of it, as after a prune of its sightings.
+-- whatever became of them since.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
   dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) AS canonical,
   known AS (SELECT id, url, canonical AS relay FROM bigbrotr.relay_urls FINAL WHERE network != 'import'),
   ev AS (
-    SELECT created_at, id, {OFF} AS is_off, count() OVER () AS of_events
+    SELECT created_at, id, count() OVER () AS of_events
     FROM bigbrotr.events
     WHERE kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P})
       AND kind NOT IN bigbrotr.one_time_kinds
@@ -25,7 +24,7 @@ WITH
     FROM bigbrotr.sightings AS s INNER JOIN known AS k ON k.id = s.relay
     WHERE (s.created_at, s.id) IN (SELECT created_at, id FROM ev)
     GROUP BY created_at, event)
-SELECT toUInt32(if(is_off, 0, length(h.relays))) AS relays, count() AS events, max(of_events) AS of_events,
+SELECT toUInt32(length(h.relays)) AS relays, count() AS events, max(of_events) AS of_events,
        countIf(notEmpty(named)) AS declared, countIf(notEmpty(named) AND NOT hasAny(named, h.relays)) AS on_no_declared
 FROM (
   SELECT *, arrayMap(l -> l.1, arrayFilter(l -> l.2 <= created_at AND created_at < l.3, lists)) AS named FROM ev) AS e

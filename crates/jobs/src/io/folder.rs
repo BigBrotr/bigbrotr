@@ -139,7 +139,6 @@ pub struct Period {
     pub from_ms: i64,
     pub to_ms: Option<i64>,
     pub config_hash: String,
-    pub provenance: String,
     pub levels: Value,
 }
 
@@ -174,8 +173,6 @@ pub struct Removed {
 pub enum Gone {
     /// The events, with their copies.
     Events,
-    /// The copies; the events are there.
-    Copies,
     /// What the level `to` does not keep; the events are there.
     Content,
 }

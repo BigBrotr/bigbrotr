@@ -412,7 +412,7 @@ impl Reads<'_> {
                     vanish_requested: requested(marks.vanish_requested, VANISH),
                     ..marks
                 },
-                relays: relays.as_mut().map(|relays| relays.next().flatten()),
+                relays: relays.as_mut().and_then(Iterator::next),
             }
         };
         Ok(rows.iter().map(beside).collect())

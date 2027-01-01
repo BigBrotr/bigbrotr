@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub(super) use day::without_copy_from;
 use day::{CHECKS, Days, Limits};
-pub use day::{
-    Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks, unread_folder,
-};
+pub use day::{Day, closed_days, is_closed, last_closed, last_removal, put_checks, unread_folder};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
@@ -82,10 +80,10 @@ pub struct DoctorDoc {
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
     // docs/spec/data.md#prune-kept.
-    /// The events with no copy that `prune --import` kept, as collect can have received them with no trace:
-    /// `events_without_copy` counts none of them. Absent when there is none, and while a migration is pending.
+    /// The events that a restore left without a copy, as the backup had lost it: `events_without_copy` counts none of
+    /// them. Absent when there is none, and while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub events_kept_by_prune: Option<u64>,
+    pub events_left_by_restore: Option<u64>,
     /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on
     /// the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
     /// record.
@@ -255,10 +253,10 @@ pub struct Invariants {
 pub struct PruneInProgress {
     /// The `prune_log` id.
     pub id: u64,
-    /// The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or
+    /// The form: the `what` of its row, `months` (`--before`), `keep`, `kind`, `level`, `author`, `id` or
     /// `import`.
     pub what: String,
-    /// The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the
+    /// The months of a drop (`months`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the
     /// other forms.
     pub months: Vec<u32>,
     /// The last step finished, 0 to 3.
@@ -502,7 +500,7 @@ struct Record {
     invariants: Invariants,
     /// The part of the open days that was checked, when not all of them were.
     part: Option<InvariantsPart>,
-    /// The events that a prune kept with no copy (`prune::kept`).
+    /// The events that a restore left with no copy (`prune::kept`).
     kept: u64,
     checked_to: Option<Day>,
     /// The closed days with no stored check, oldest first.
@@ -925,7 +923,7 @@ impl DoctorDoc {
             schema,
             data,
             invariants,
-            events_kept_by_prune: kept,
+            events_left_by_restore: kept,
             invariants_checked_to,
             invariants_not_checked,
             invariants_part: part,

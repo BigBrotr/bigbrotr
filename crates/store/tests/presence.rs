@@ -580,40 +580,6 @@ async fn a_start_reads_back_what_was_looked_at() {
     assert_eq!(of, BTreeSet::from([relay]));
 }
 
-// Property: a reading of a day on which the copies were not recorded proves nothing: the relay can have had the event.
-// Source of truth: one relay that serves the event while provenance is `off`, and is read again once it is `all`.
-#[tokio::test]
-async fn a_day_with_provenance_off_proves_nothing() {
-    const DAY: i64 = 24 * HOUR;
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(1);
-    let (e, window) = (&events[0], around(&events));
-    let log =
-        "INSERT INTO config_log (at, provenance) VALUES (fromUnixTimestamp64Milli(?, 'UTC'), ?)";
-    for (at_ms, provenance) in [(NOON, "off"), (NOON + 2 * DAY, "all")] {
-        let row = db.clickhouse().query(log).bind(at_ms).bind(provenance);
-        row.execute().await.unwrap();
-    }
-    let mut writer = db.writers().await.bulk;
-    let mut off = testkit::epoch(1);
-    testkit::provenance_off(&mut off);
-    off.push(copy(e, relay, Method::Req, NOON + HOUR), Seen::New);
-    let mut all = testkit::epoch(2);
-    for (epoch, started_ms) in [(&mut off, NOON + HOUR), (&mut all, NOON + 3 * DAY)] {
-        let r = reading(relay, window, End::Complete, started_ms);
-        epoch.push_reading(ReadingRows::new(&r, &[]).unwrap());
-    }
-    let is = async |at_ms| answer(&db, 0, e, at_ms).await.unwrap().0;
-    writer.commit(&seal(off, NOON + 2 * HOUR)).await.unwrap();
-    assert_eq!(is(NOON + 2 * HOUR).await, "not_checked");
-    writer
-        .commit(&seal(all, NOON + 3 * DAY + HOUR))
-        .await
-        .unwrap();
-    assert_eq!(is(NOON + 3 * DAY + HOUR).await, "not_found");
-}
-
 // Property: what a relay has is, for each event of the window, its last change, by `created_at` and id: when it was
 // noticed first, `auth` only when no row of it came without auth, and announced only when no row of it was served; an
 // import and another relay say nothing of it, in parts that no merge has joined. Only the rows of the relay leave

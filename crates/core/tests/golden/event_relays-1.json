@@ -1,7 +1,6 @@
 {
   "format": "bigbrotr.event_relays/1",
   "at_ms": 1796812937104,
-  "provenance": "all",
   "presence": {
     "relays": 1482,
     "served": 24,

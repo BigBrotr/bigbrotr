@@ -164,8 +164,6 @@ struct AnswersDoc {
     encrypted: String,
     /// The largest content that is stored of a kind that people do not read, in bytes; null: every content.
     content_max_bytes: Option<u32>,
-    /// The installation records which relay gave each event.
-    provenance: bool,
     /// As `--search` takes it: `text`, `all`, `off`, or a list of kinds.
     search: String,
     /// As `since` of `bigbrotr.toml`.
@@ -400,7 +398,6 @@ fn document(
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
             content_max_bytes: answers.content_max,
-            provenance: answers.provenance,
             search: answers.search_name(),
             since: answers.since.to_string(),
             memory_bytes: derived.memory,
@@ -467,7 +464,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         let of = |config| crate::config::written_value(&path, config);
         of(&draft.config) != of(defaults())
     };
-    let set = ["since", "provenance", "default", "content_max"].into_iter();
+    let set = ["since", "default", "content_max"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
     if draft.config.kinds.encrypted.line.is_some() {
         keys.push("encrypted".into());

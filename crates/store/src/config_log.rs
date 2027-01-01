@@ -1,9 +1,7 @@
 //! `config_log` (docs/spec/data.md#small-record): one row per collect start and per move of the bottom of history,
-//! so every surface tells "provenance was off" or "this kind was `skip`" from "nothing was there"
-//! (docs/spec/config.md#provenance, docs/spec/data.md, "Provenance `off`"). collect writes it; the coverage of a time
+//! so every surface tells "this kind was `skip`" from "nothing was there". collect writes it; the coverage of a time
 //! reads the last row.
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::policy::{KindClass, Selector};
 use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, KindPolicy, Level};
@@ -20,7 +18,6 @@ pub struct ConfigStart {
     pub at_ms: i64,
     /// The sha256 of the normalized `[collect]` table.
     pub config_hash: [u8; 32],
-    pub provenance: Provenance,
     /// The effective level per kind rule, and `content_max` in bytes when the file sets one, kept as its JSON text.
     pub levels: Value,
     /// The oldest `created_at` that history asks for; 0: all, `u64::MAX`: none.
@@ -40,8 +37,6 @@ pub struct Asked {
 struct Row {
     at: i64,
     config_hash: [u8; 32],
-    /// The value of the `Enum8`: `all` = 1, `off` = 2.
-    provenance: i8,
     levels: String,
     since: u64,
     networks: Vec<&'static str>,
@@ -56,10 +51,6 @@ impl Store {
         let row = Row {
             at: start.at_ms,
             config_hash: start.config_hash,
-            provenance: match start.provenance {
-                Provenance::All => 1,
-                Provenance::Off => 2,
-            },
             levels: start.levels.to_string(),
             since: start.since,
             networks: start.networks.iter().map(|n| n.as_str()).collect(),

@@ -407,7 +407,6 @@ async fn ended_session_opens_again() {
     let plan = Args {
         before: Month::parse("2020-01").ok(),
         import: None,
-        provenance: false,
         kinds: None,
         marked: false,
         to: None,
@@ -416,7 +415,6 @@ async fn ended_session_opens_again() {
         dry_run: true,
         confirm: None,
         since: Some(History::LiveOnly),
-        copies: None,
         stores: None,
     };
     for cmd in [

@@ -9,7 +9,6 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, Level, Method, RelayId, clock};
 use serde_json::{Map, Value};
@@ -48,7 +47,7 @@ pub struct Block(Epoch);
 
 impl Default for Block {
     fn default() -> Block {
-        Block(Epoch::new(0, Provenance::All))
+        Block(Epoch::new(0))
     }
 }
 

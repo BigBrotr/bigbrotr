@@ -104,7 +104,7 @@ impl NamesRelays for EventRelaysDoc {
 impl NamesRelays for EventsDoc {
     fn hide_paths(&mut self) {
         let items = self.items.iter_mut().flatten();
-        let seen = items.flat_map(|item| item.relays.iter_mut().flatten().flatten());
+        let seen = items.flat_map(|item| item.relays.iter_mut().flatten());
         hide_all(seen.map(|seen| &mut seen.relay));
     }
 }

@@ -17,7 +17,6 @@ use super::super::backup::piece::Pieces;
 use super::super::backup::proof;
 use super::super::backup::target::Target;
 use super::super::backup::verify::NO_DROP_LIMIT;
-use super::super::must_have_copy;
 use super::super::prune::kept;
 use super::command;
 use crate::client::Client;
@@ -264,7 +263,7 @@ async fn remove_without_body(store: &Store, table: &str, p: u32) -> Result<(), E
     Ok(())
 }
 
-/// Deletes the events of the partition `p` that have no copy and no other reason for it, a piece at a time.
+/// Deletes the events of the partition `p` that have no copy and that no row of `prune_kept` names, a piece at a time.
 async fn remove_without_copy(store: &Store, p: u32) -> Result<(), Error> {
     for piece in pieces(p) {
         delete(store.clickhouse(), "events", p, &without_copy(&piece)).await?;
@@ -291,12 +290,11 @@ async fn delete(ch: &Client, table: &str, p: u32, gone: &str) -> Result<(), Erro
     Ok(())
 }
 
-/// The events of `piece` that have no copy and no other reason for it (docs/spec/data.md#prune-kept), as a filter of
-/// `events`.
+/// The events of `piece` that have no copy and that no row of `prune_kept` names (docs/spec/data.md#prune-kept), as a
+/// filter of `events`.
 fn without_copy(piece: &str) -> String {
     format!(
-        "{piece} AND {} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {piece})",
-        must_have_copy(),
+        "{piece} AND {} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {piece})",
         kept::unnamed(piece)
     )
 }

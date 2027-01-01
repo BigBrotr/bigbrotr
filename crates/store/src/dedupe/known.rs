@@ -1,13 +1,12 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
 //! stored body, from `copy_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
-//! It rests on one rule: no body is stored without its copy, but in a loose partition (`Loose`), where an id with no
+//! It rests on one rule: no body is stored without its copy, but in a loose partition (`loose`), where an id with no
 //! copy is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
 //! way (`possible`): its new events are of the last seconds, side by side in `copy_changes`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, Window};
 use serde::Deserialize;
 use tokio_postgres::GenericClient;
@@ -19,45 +18,15 @@ use crate::partition::{any_of, partition};
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, count, pg_error};
 
-/// The partitions in which `events` can hold a body that `copy_changes` has no row of.
-struct Loose {
-    /// A collect ran, or runs, with provenance `off`: any one.
-    off: bool,
-    /// Those whose copies an operator took away.
-    pruned: BTreeSet<u32>,
-}
-
-#[derive(clickhouse::Row, Deserialize)]
-struct Pruned {
-    off: u8,
-    partitions: Vec<u32>,
-}
-
-impl Loose {
-    /// The loose partitions now. A prune of provenance does not pause collect, but its row of `prune_log` is there before
-    /// its first drop: a read after that of the copies has the partition of each one that is gone.
-    async fn read(ch: &Client) -> Result<Loose, Error> {
-        // `prune_kept`, whose partitions are those of `events`, holds the events that `prune --import` kept with no copy.
-        let row: Pruned = ch
-            .query(
-                "SELECT toUInt8(countIf(provenance = 'off') > 0) AS off, arrayConcat( \
-                   (SELECT groupUniqArrayArray(JSONExtract(arg, 'Array(UInt32)')) FROM prune_log \
-                    WHERE what = 'provenance'), \
-                   (SELECT groupUniqArray(toUInt32(_partition_id)) FROM prune_kept)) AS partitions \
-                 FROM config_log",
-            )
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the partitions without their copies"))?;
-        Ok(Loose {
-            off: row.off == 1,
-            pruned: row.partitions.into_iter().collect(),
-        })
-    }
-
-    fn holds(&self, key: &Key) -> bool {
-        self.off || self.pruned.contains(&partition(key.kind, key.created_at))
-    }
+/// The partitions in which `events` can hold a body with no copy: those in which a restore left some (`prune_kept`, whose
+/// partitions are the same).
+async fn loose(ch: &Client) -> Result<BTreeSet<u32>, Error> {
+    let partitions: Vec<u32> = ch
+        .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the partitions without their copies"))?;
+    Ok(partitions.into_iter().collect())
 }
 
 /// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their copies, so
@@ -86,25 +55,16 @@ pub(crate) async fn possible(
     }
     let (known, mut left): (Vec<Key>, Vec<Key>) = keys.iter().partition(|k| ids.contains(&k.id.0));
     if !importing && !left.is_empty() {
-        let loose = Loose::read(ch).await?;
-        left.retain(|k| loose.holds(k));
+        let loose = loose(ch).await?;
+        left.retain(|k| loose.contains(&partition(k.kind, k.created_at)));
     }
     Ok((known, left))
 }
 
-/// The ids of `keys` whose body is stored. With `provenance = "off"` only `events` says it.
-pub async fn stored(
-    store: &Store,
-    provenance: Provenance,
-    keys: &[Key],
-) -> Result<HashSet<EventId>, Error> {
-    let (known, left) = match provenance {
-        Provenance::Off => (Vec::new(), keys.to_vec()),
-        Provenance::All => {
-            let importing = store.postgres_run(Again::Always, importing).await?;
-            possible(store.clickhouse(), importing, keys).await?
-        }
-    };
+/// The ids of `keys` whose body is stored.
+pub async fn stored(store: &Store, keys: &[Key]) -> Result<HashSet<EventId>, Error> {
+    let importing = store.postgres_run(Again::Always, importing).await?;
+    let (known, left) = possible(store.clickhouse(), importing, keys).await?;
     let found = fallback::resolve(store, &left).await?;
     let known = known.into_iter().map(|k| k.id);
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
@@ -123,28 +83,24 @@ const COPIES_GRANULE: u64 = 2_048;
 /// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
 /// not asked again in each reading. One that is stored and not found, in a loose partition or with no row in the locator, is
-/// asked of the relay, and the known read of its copy finds it. With `provenance = "off"` the locator alone says it.
+/// asked of the relay, and the known read of its copy finds it.
 pub async fn known_ids(
     store: &Store,
-    provenance: Provenance,
     window: Window,
     ids: &[EventId],
 ) -> Result<Vec<KnownId>, Error> {
     let mut known = Vec::new();
     for batch in ids.chunks(fallback::BATCH) {
         let mut left = batch.to_vec();
-        if provenance == Provenance::All && is_short(store, window, batch.len()).await? {
+        if is_short(store, window, batch.len()).await? {
             let found = within(store, window, batch).await?;
             let ids: HashSet<[u8; 32]> = found.iter().map(|r| r.id).collect();
             left.retain(|id| !ids.contains(&id.0));
             known.extend(found.into_iter().map(Held::known));
         }
-        let mut found = indexed(store, &left).await?;
-        if provenance == Provenance::All {
-            let rows = sighted(store.clickhouse(), &found).await?;
-            found = rows.into_iter().map(Held::known).collect();
-        }
-        known.extend(found);
+        let found = indexed(store, &left).await?;
+        let found = sighted(store.clickhouse(), &found).await?;
+        known.extend(found.into_iter().map(Held::known));
     }
     Ok(known)
 }
@@ -264,8 +220,7 @@ struct Indexed {
     kind: u16,
 }
 
-/// Those of `ids` that the table `ids` holds, by their first 8 bytes: an id made up from those of a stored one is no loss, as
-/// no relay has its event, and with `provenance = "off"` no copy cites it.
+/// Those of `ids` that the table `ids` holds, by their first 8 bytes: an id made up from those of a stored one has no copy.
 async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());

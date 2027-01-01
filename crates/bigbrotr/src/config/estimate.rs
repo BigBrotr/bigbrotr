@@ -138,8 +138,7 @@ impl PerEvent {
         } else {
             // The total of the header with what the answers change of it: its rows and its sightings go, those of the
             // file come. So answers that change nothing give the number of the header.
-            let seen = if config.provenance { sightings } else { 0 };
-            (bytes.total * PPM + rows + seen).saturating_sub(
+            (bytes.total * PPM + rows + sightings).saturating_sub(
                 per_event(measured, all) + in_header + of_stored(meta * META_LOCATORS),
             )
         };
@@ -164,11 +163,6 @@ impl PerEvent {
     /// The whole record, in bytes.
     pub(crate) fn total(&self) -> u64 {
         whole(self.total)
-    }
-
-    /// What `provenance = "off"` saves, in bytes.
-    pub(crate) fn sightings(&self) -> u64 {
-        whole(self.sightings)
     }
 
     /// `events` received events, as stored bytes at `each` millionths of a byte.
@@ -725,7 +719,6 @@ mod tests {
             assert_eq!(default.per_event.stored, PPM, "{share:?}");
             for more in [
                 "default = \"full\"",
-                "provenance = \"all\"",
                 "content_max = \"512KiB\"",
                 "[collect.kinds]\nencrypted = \"lean\"",
             ] {

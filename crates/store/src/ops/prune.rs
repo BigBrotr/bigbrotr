@@ -2,8 +2,7 @@
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
 //! `created_at` months before a month from `copy_changes` and `events` (this module), which are partitions of their own,
 //! so the kinds of `STANDING` stay, every version of them;
-//! `--provenance --before` drops the months of `copy_changes` only
-//! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
+//! `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
 //! copies (`keys`); `--import` deletes the copies of one import run and the events that only it brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
 //! (`level`), and `--marked --to` a lowered row for each event that is deleted, expired or vanished (`marked`). A list
 //! of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops one whole month
@@ -21,7 +20,6 @@ mod kinds;
 mod level;
 mod marked;
 mod past;
-mod provenance;
 mod room;
 pub mod statistics;
 
@@ -163,9 +161,6 @@ pub struct Args {
     /// statistics without it
     #[arg(long, value_name = "N", conflicts_with_all = ["before", "kinds", "author", "id"])]
     pub import: Option<NonZeroU16>,
-    /// With --before: drop only the copies of those months; the events stay
-    #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
-    pub provenance: bool,
     /// Remove the stored rows of these kinds, with their copies: numbers and closed
     /// ranges, 4,1059,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
@@ -193,10 +188,6 @@ pub struct Args {
     /// `--before`.
     #[arg(skip)]
     pub since: Option<History>,
-    /// Whether `provenance = "all"` in the file: collect writes copies. `None`, the file was not read, is taken
-    /// as `all`, the case in which `--provenance` refuses more.
-    #[arg(skip)]
-    pub copies: Option<bool>,
     /// The level at which the file stores each kind of `--kinds`, in the order of `KindList::kinds`
     /// (docs/spec/config.md#kinds). The binary reads the file and sets it; `None` refuses `--kinds`.
     #[arg(skip)]
@@ -250,15 +241,7 @@ impl Args {
                 .to_owned(),
             fix: "bigbrotr config check".to_owned(),
         })?;
-        Ok(if self.provenance {
-            Action::Provenance {
-                month,
-                since,
-                copies: self.copies,
-            }
-        } else {
-            Action::Before { month, since }
-        })
+        Ok(Action::Before { month, since })
     }
 
     /// The name that confirms the action (docs/spec/cli.md#prune): the month, the import number, the kinds as typed,
@@ -324,12 +307,6 @@ fn npub(pubkey: PubKey) -> String {
 pub enum Action {
     /// `--before M`.
     Before { month: Month, since: History },
-    /// `--provenance --before M`. `copies`: whether `provenance = "all"`; `None` is taken as `all`.
-    Provenance {
-        month: Month,
-        since: History,
-        copies: Option<bool>,
-    },
     /// `--kinds <list> [--to lean|meta] [--before M]`; `stores`: the level of each kind of the list in the file.
     Kinds {
         list: KindList,
@@ -351,7 +328,7 @@ impl Action {
     /// The name that confirms it.
     pub fn name(&self) -> String {
         match self {
-            Action::Before { month, .. } | Action::Provenance { month, .. } => month.to_string(),
+            Action::Before { month, .. } => month.to_string(),
             Action::Kinds { list, .. } => list.typed().to_owned(),
             Action::Marked(_) => MARKED.to_owned(),
             Action::Import(run) => run.to_string(),
@@ -363,7 +340,7 @@ impl Action {
     /// What the name is, in the words of the question and of a refusal.
     pub fn object(&self) -> &'static str {
         match self {
-            Action::Before { .. } | Action::Provenance { .. } => "month",
+            Action::Before { .. } => "month",
             Action::Kinds { .. } => "kinds",
             Action::Marked(_) => "word",
             Action::Import(_) => "import number",
@@ -376,7 +353,6 @@ impl Action {
     pub fn flags(&self) -> String {
         match self {
             Action::Before { month, .. } => format!("--before {month}"),
-            Action::Provenance { month, .. } => format!("--provenance --before {month}"),
             Action::Kinds {
                 list, to, before, ..
             } => {
@@ -415,7 +391,7 @@ pub struct PruneDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: PruneFormat,
     pub ok: bool,
-    /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `import`, `kind`, `level`
+    /// The form, as `what` of its `prune_log` row: `months` (`--before`), `import`, `kind`, `level`
     /// (`--kinds --to`, `--marked`), `author` or `id`.
     pub what: String,
     /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
@@ -439,7 +415,7 @@ pub struct PruneDoc {
     /// The event of `--id`, lower-case hex.
     pub event: Option<String>,
     pub dry_run: bool,
-    /// A drop (`months`, `provenance`): the `created_at` months it removes, as the partition values `YYYYMM`; 0 is
+    /// A drop (`months`): the `created_at` months it removes, as the partition values `YYYYMM`; 0 is
     /// every `created_at` before 2020. These are the months of the `prune_log` row: the `removed` marker. The other
     /// forms: the partitions in which they remove or rewrite rows, which maintain compacts; 1 is every `created_at`
     /// from 2040, 2 the kinds 0, 3, 5, 62 and 10002.
@@ -630,7 +606,7 @@ async fn act(
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
     super::unmigrated(store).await?;
-    let is_of_months = matches!(action, Action::Before { .. } | Action::Provenance { .. });
+    let is_of_months = matches!(action, Action::Before { .. });
     let alone = match is_of_months {
         true => Some(statistics::alone(store).await?),
         false => None,
@@ -657,7 +633,8 @@ async fn act(
 
 /// The statistics tables that never count some of what `plans` remove.
 async fn not_counted_by(store: &Store, plans: &[Plan]) -> Result<Vec<String>, Error> {
-    if plans.iter().all(|plan| plan.whole_months().is_empty()) {
+    let forms = plans.iter().filter_map(|plan| plan.form.as_ref());
+    if forms.flat_map(Form::months).next().is_none() {
         return Ok(Vec::new());
     }
     let lacking = statistics::lacking(store, clock::now()).await?;
@@ -820,7 +797,7 @@ async fn carry_out(
             *undo = Undo::of(store, undo.import).await?;
         }
         // Before the row, so a month that `prune_log` names has its copy, and before the pause, which it would make long.
-        let seen = statistics::copy(store, lock, form.whole_months(), &Seen::new()).await?;
+        let seen = statistics::copy(store, lock, form.months(), &Seen::new()).await?;
         let pause = Pause::of(store, lock, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
@@ -947,17 +924,7 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
     match *action {
         Action::Before { month, since } => {
             whole_partitions(month)?;
-            collected(month, since, "")?;
-        }
-        Action::Provenance {
-            month,
-            since,
-            copies,
-        } => {
-            whole_partitions(month)?;
-            if copies != Some(false) {
-                collected(month, since, "provenance = \"all\" and ")?;
-            }
+            collected(month, since)?;
         }
         Action::Kinds {
             ref list,
@@ -1041,9 +1008,8 @@ fn whole_partitions(month: Month) -> Result<(), Error> {
     Ok(())
 }
 
-/// Refused while `since` asks history for a month before `month`: history would fetch the rows again. `also` names
-/// the other key that makes the file collect them.
-fn collected(month: Month, since: History, also: &str) -> Result<(), Error> {
+/// Refused while `since` asks history for a month before `month`: history would fetch the rows again.
+fn collected(month: Month, since: History) -> Result<(), Error> {
     let asks = match since {
         History::All => Some("since = \"all\" asks"),
         History::LiveOnly => None,
@@ -1052,7 +1018,7 @@ fn collected(month: Month, since: History, also: &str) -> Result<(), Error> {
     match asks {
         Some(written) => Err(Error::PruneRefused {
             reason: format!(
-                "bigbrotr.toml still collects this period: {also}{written} history for months before {month}. \
+                "bigbrotr.toml still collects this period: {written} history for months before {month}. \
                  Deleting them now would let history fetch them again. Move since forward first, then run prune"
             ),
             fix: format!("since = \"{month}-01\"\nthen: {APPLY}"),
@@ -1115,7 +1081,6 @@ impl Action {
     async fn plans(&self, store: &Store) -> Result<Vec<Plan>, Error> {
         let plan = match self {
             Action::Before { month, .. } => Plan::months(store, *month).await,
-            Action::Provenance { month, .. } => provenance::plan(store, *month).await,
             Action::Kinds {
                 list, to, before, ..
             } => return Plan::kinds(store, list, *to, *before).await,
@@ -1176,15 +1141,6 @@ impl Action {
                 doc.since = since.text();
                 "months"
             }
-            Action::Provenance {
-                month,
-                since,
-                copies,
-            } => {
-                doc.before = Some(month.to_string());
-                doc.since = since.text().filter(|_| *copies != Some(false));
-                "provenance"
-            }
             Action::Kinds {
                 list,
                 to,
@@ -1234,14 +1190,6 @@ impl Action {
 impl Plan {
     fn is_empty(&self) -> bool {
         self.form.is_none()
-    }
-
-    /// `Form::whole_months`.
-    fn whole_months(&self) -> &[u32] {
-        self.form
-            .as_ref()
-            .map(Form::whole_months)
-            .unwrap_or_default()
     }
 
     /// One plan per kind of `list`, in its order. The kinds with a stored row are found first, so a range of thousands
@@ -1530,7 +1478,7 @@ async fn finish_locked(
             },
             None => None,
         };
-        let takes_statistics = run.step < 3 && !run.form.whole_months().is_empty();
+        let takes_statistics = run.step < 3 && !run.form.months().is_empty();
         let alone = if is_alone || !takes_statistics {
             None
         } else if let Some(alone) = statistics::alone_now(store).await? {
@@ -1814,8 +1762,6 @@ pub(super) enum Form {
     Months(Vec<u32>),
     /// `keep`: one whole `created_at` month of `events` and `COPIES`.
     Keep(u32),
-    /// `--provenance --before`: whole `created_at` months of `COPIES`.
-    Provenance(Vec<u32>),
     /// One kind of `--kinds`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
     Keys(Select),
     /// `--import`: the copies of a run, and the events that only it brought, by their keys in `prune_keys`.
@@ -1831,7 +1777,6 @@ impl Form {
         match self {
             Form::Months(_) => "months",
             Form::Keep(_) => "keep",
-            Form::Provenance(_) => "provenance",
             Form::Keys(select) => select.what(),
             Form::Import(_) => "import",
             Form::Level(_) | Form::Marked(_) => "level",
@@ -1841,7 +1786,7 @@ impl Form {
     /// The JSON of `arg` (docs/spec/data.md#small-record).
     fn arg(&self) -> String {
         match self {
-            Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => {
+            Form::Months(_) | Form::Keep(_) => {
                 serde_json::to_string(self.months()).unwrap_or_default()
             }
             Form::Keys(select) => select.arg(),
@@ -1857,7 +1802,6 @@ impl Form {
             "keep" => serde_json::from_str(arg)
                 .ok()
                 .map(|[month]: [u32; 1]| Form::Keep(month)),
-            "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
             "import" => serde_json::from_str(arg).ok().map(Form::Import),
             "level" => {
                 let marked = || marked::parse(arg).map(Form::Marked);
@@ -1871,15 +1815,14 @@ impl Form {
     fn tables(&self) -> Vec<&'static str> {
         match self {
             Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => TABLES.to_vec(),
-            Form::Provenance(_) => vec![COPIES.0.as_str()],
             Form::Level(_) | Form::Marked(_) => vec!["events"],
         }
     }
 
-    /// A form that removes events pauses collect (docs/spec/collect.md#prune-pause, step 1); `--provenance` and
-    /// `--to` keep every body.
+    /// A form that removes events pauses collect (docs/spec/collect.md#prune-pause, step 1); `--to` keeps
+    /// every body.
     fn removes_events(&self) -> bool {
-        !matches!(self, Form::Provenance(_) | Form::Level(_) | Form::Marked(_))
+        !matches!(self, Form::Level(_) | Form::Marked(_))
     }
 
     /// A form that names events by key: step 1 writes them into `prune_keys`, and the end deletes them.
@@ -1898,17 +1841,9 @@ impl Form {
     /// The months of a drop, the `removed` marker; empty for the other forms.
     pub(super) fn months(&self) -> &[u32] {
         match self {
-            Form::Months(months) | Form::Provenance(months) => months,
+            Form::Months(months) => months,
             Form::Keep(month) => std::slice::from_ref(month),
             Form::Keys(_) | Form::Import(_) | Form::Level(_) | Form::Marked(_) => &[],
-        }
-    }
-
-    /// The `created_at` months whose events go, whose statistics rows stay.
-    fn whole_months(&self) -> &[u32] {
-        match self {
-            Form::Provenance(_) => &[],
-            _ => self.months(),
         }
     }
 
@@ -1921,7 +1856,7 @@ impl Form {
                 to: Poorer::Meta, ..
             })
             | Form::Marked(Poorer::Meta) => &[Locator::Lists, Locator::Tags],
-            Form::Provenance(_) | Form::Level(_) | Form::Marked(_) => &[],
+            Form::Level(_) | Form::Marked(_) => &[],
         }
     }
 
@@ -1930,7 +1865,6 @@ impl Form {
         match self {
             Form::Months(months) => format!("months {}", span(months)),
             Form::Keep(month) => format!("keep {}", partition::name(*month)),
-            Form::Provenance(months) => format!("provenance {}", span(months)),
             Form::Keys(select) => select.describe(),
             Form::Import(undo) => format!("import {}", undo.import),
             Form::Level(rewrite) => rewrite.describe(),
@@ -2182,7 +2116,7 @@ async fn remove(
     if run.step < 3 {
         // A day of the day job, or a rebuild, that ended since the copy changed the rows: under a disk guard, or while the
         // action stood still.
-        statistics::copy(store, lock, run.form.whole_months(), seen).await?;
+        statistics::copy(store, lock, run.form.months(), seen).await?;
     }
     if let Some(import) = run.form.import() {
         import::cut_off(store, lock, run.id, import).await?;
@@ -2216,7 +2150,7 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
             marked::write(store, lock, run.id, *to).await?;
             0
         }
-        (Form::Months(_) | Form::Keep(_) | Form::Provenance(_), 2) => {
+        (Form::Months(_) | Form::Keep(_), 2) => {
             drop_partitions(store, lock, COPIES.0.as_str(), run.form.months()).await?
         }
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
@@ -2238,7 +2172,7 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
         (Form::Months(_) | Form::Keep(_), _) => {
             drop_partitions(store, lock, Table::Events.as_str(), run.form.months()).await?
         }
-        (Form::Provenance(_) | Form::Marked(_), _) => 0,
+        (Form::Marked(_), _) => 0,
         (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
         (Form::Import(_), _) => import::events(store, lock, run.id).await?,
         (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
@@ -2262,10 +2196,8 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
         }
         Form::Import(undo) => {
             run.rows += import::pointers(store, lock, run.id, undo.import).await?;
-            import::left(store, lock, run.id).await?;
             keys::months(store, run.id).await?
         }
-        Form::Provenance(months) => months.clone(),
         Form::Level(rewrite) => level::months(store, *rewrite).await?,
         Form::Marked(_) => {
             let (months, events) = marked::mark(store, lock, run.id).await?;
@@ -2500,44 +2432,12 @@ mod tests {
         assert!(refuse(&before(last, History::LiveOnly), Some("2040-01"), false).is_ok());
     }
 
-    // Property: `--provenance --before M` refuses while `provenance = "all"` (or unread) and since asks history for
-    // months before M, and passes with provenance off; `--kinds` refuses while the file stores a kind of it richer than
+    // Property: `--kinds` refuses while the file stores a kind of it richer than
     // the target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the list as
     // typed, the npub or the hex id. Source of truth: docs/spec/config.md#prune (the three stops),
     // docs/spec/cli.md#prune (name).
     #[test]
     fn refusals_of_the_v05_forms() {
-        let m = Month::parse("2025-01").unwrap();
-        let provenance = |since, copies| Action::Provenance {
-            month: m,
-            since,
-            copies,
-        };
-        assert!(
-            refuse(
-                &provenance(History::All, Some(true)),
-                Some("2025-01"),
-                false
-            )
-            .is_err()
-        );
-        assert!(refuse(&provenance(History::All, None), Some("2025-01"), false).is_err());
-        assert!(
-            refuse(
-                &provenance(History::All, Some(false)),
-                Some("2025-01"),
-                false
-            )
-            .is_ok()
-        );
-        assert!(
-            refuse(
-                &provenance(History::From(m.start_s()), Some(true)),
-                Some("2025-01"),
-                false
-            )
-            .is_ok()
-        );
         let kind = |to, stores| Action::Kinds {
             list: KindList::parse("4").unwrap(),
             to,
@@ -2582,7 +2482,7 @@ mod tests {
         };
         let refusals = [
             (
-                collected(Month::new(2025, 1), History::All, ""),
+                collected(Month::new(2025, 1), History::All),
                 "since = \"2025-01-01\"",
             ),
             (refuse(&kinds, Some("7"), false), "\"7\" = \"skip\""),
@@ -2652,8 +2552,8 @@ mod tests {
         Cli::try_parse_from(std::iter::once("prune").chain(args.iter().copied())).map(|c| c.args)
     }
 
-    // Property: the grammar of docs/spec/cli.md#prune: one form, `--to` only with `--kinds`, `--provenance` only
-    // with `--before`, `--before` with `--kinds` but not with `--author` or `--id`, and no two of the event forms; an
+    // Property: the grammar of docs/spec/cli.md#prune: one form, `--to` only with `--kinds`,
+    // `--before` with `--kinds` but not with `--author` or `--id`, and no two of the event forms; an
     // empty list is no list, never every kind, and the singular `--kind` is no flag; a
     // reference that does not decode or names another kind of object is a refusal (exit 2) whose reason never holds
     // the input, also for an `nsec1…` key and a value over 1 KiB. Source of truth: the grammar block of
@@ -2663,7 +2563,6 @@ mod tests {
     fn grammar_and_references() {
         for ok in [
             &["--before", "2025-01"][..],
-            &["--provenance", "--before", "2025-01"],
             &["--kinds", "4"],
             &["--kinds", "4,1059", "--to", "lean"],
             &[
@@ -2681,7 +2580,6 @@ mod tests {
         }
         for wrong in [
             &[][..],
-            &["--provenance"],
             &["--to", "lean"],
             &["--kinds", "4", "--to", "full"],
             &["--kinds", "70000"],
@@ -2692,7 +2590,6 @@ mod tests {
             &["--author", "x", "--id", "y"],
             &["--author", "x", "--before", "2025-01"],
             &["--id", "x", "--before", "2025-01"],
-            &["--provenance", "--before", "2025-01", "--kinds", "4"],
             &["--dry-run"],
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
@@ -2761,7 +2658,7 @@ mod tests {
         let forms = [
             Form::Months(vec![202_411, 202_412]),
             Form::Keep(202_411),
-            Form::Provenance(vec![0, 202_001]),
+            Form::Months(vec![0, 202_001]),
             Form::Keys(Select::Kind {
                 kind: 4,
                 before: None,

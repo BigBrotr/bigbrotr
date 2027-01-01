@@ -164,7 +164,6 @@ pub(crate) fn shown() -> Shown {
         collects: true,
         runs_census: true,
         asks_history: true,
-        records_relays: true,
         rules: &[],
         disk: || None,
         relays: Relays::Discovered,

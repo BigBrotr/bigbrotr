@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
@@ -58,7 +57,7 @@ async fn stage(map: &mut Recent, store: &Store, a: Admitted, epoch: &mut Epoch) 
     let known = match map.lookup(&a.event().id) {
         Seen::Unsure => {
             let keys = [Key::of(a.event())];
-            let known = stored(store, Provenance::All, &keys).await.unwrap();
+            let known = stored(store, &keys).await.unwrap();
             !known.is_empty()
         }
         Seen::New | Seen::Known { .. } => false,
@@ -482,7 +481,7 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` at `level` with `insert_day` and no copy, as collect does with provenance `off`.
+/// Writes the body of `e` at `level` with `insert_day` and no copy.
 async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
     db.clickhouse()
         .query(
@@ -505,44 +504,29 @@ async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
 }
 
 /// The ways in which a stored body has no copy.
-const NO_COPY: [&str; 4] = [
-    "provenance off then all",
-    "prune --provenance of its month",
+const NO_COPY: [&str; 2] = [
     "import cut before its copies",
-    "prune --import that kept it",
+    "left without one by a restore",
 ];
 
 /// Writes what `case` leaves in the record beside a body of `e` with no copy.
 async fn leave_no_copy(db: &TempDb, case: &str, e: &Event) {
+    if case == NO_COPY[0] {
+        let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
+        db.postgres().batch_execute(job).await.unwrap();
+        return;
+    }
     let month = "multiIf(c < 1577836800, 0, c >= 2208988800, 1, toYYYYMM(toDateTime(c, 'UTC')))";
-    let sql = match case {
-        "provenance off then all" => {
-            "INSERT INTO config_log (at, config_hash, provenance, levels) \
-             VALUES (now64(3) - 60, unhex(repeat('00', 32)), 'off', '{}'), (now64(3), unhex(repeat('01', 32)), 'all', '{}')"
-                .to_owned()
-        }
-        "prune --provenance of its month" => format!(
-            "INSERT INTO prune_log SELECT 1, now64(3), 'provenance', toJSONString([{month}]), ['copy_changes'], 'done', 3, \
-             1, now64(3) FROM (SELECT toUInt64({}) AS c)",
-            e.created_at
-        ),
-        "prune --import that kept it" => format!(
-            "INSERT INTO prune_kept SELECT {month}, 20000, c, unhex('{}') FROM (SELECT toUInt64({}) AS c)",
-            hex::encode(e.id.0),
-            e.created_at
-        ),
-        _ => {
-            let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
-            db.postgres().batch_execute(job).await.unwrap();
-            return;
-        }
-    };
+    let sql = format!(
+        "INSERT INTO prune_kept SELECT {month}, 20000, c, unhex('{}') FROM (SELECT toUInt64({}) AS c)",
+        hex::encode(e.id.0),
+        e.created_at
+    );
     db.clickhouse().query(&sql).execute().await.unwrap();
 }
 
 // dedupe::stored_id_is_never_new. Property: a copy of an event whose body is stored writes no second body, also when the
-// record holds no copy of it: after a time with provenance `off`, after `prune --provenance` of its month, with an
-// import that was cut before its copies, and after a `prune --import` that kept it. In a record with none of these
+// record holds no copy of it: with an import that was cut before its copies, and where a restore left it without one. In a record with none of these
 // an id with no copy is new with no read of `events`, and an event with a copy is known by it. Source of truth:
 // docs/spec/collect.md#dedupe-map ("Loose months"); the body rows with merges stopped, the copies and the query log
 // of ClickHouse.
@@ -585,35 +569,28 @@ async fn stored_id_is_never_new() {
     assert_eq!(seen, Seen::New);
     db.writer().await.commit(&sealed(epoch)).await.unwrap();
     let keys = [Key::of(old), Key::of(new)];
-    let known = stored(&collect, Provenance::All, &keys).await.unwrap();
+    let known = stored(&collect, &keys).await.unwrap();
     assert_eq!(known, HashSet::from([old.id]));
     // One read after all these: every earlier one is in the log with it.
-    let off = stored(&collect, Provenance::Off, &keys).await;
-    assert_eq!(off.unwrap(), HashSet::from([old.id]));
+    assert_eq!(resolve(&collect, &keys).await.unwrap().len(), 1);
     assert_eq!(key_reads(&db, 1).await, 1);
 }
 
 // Property: a live copy, which the chain alone judges, of an event whose body is stored with no copy is no new event:
-// it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month, and in an
-// epoch with provenance `off`, which has no copy to ask. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
+// it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
 // months"), and the body rows with merges stopped.
 #[tokio::test]
 async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
-    const OFF: &str = "provenance off";
     let events = synthetic(3);
     let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
-    for case in NO_COPY.into_iter().chain([OFF]) {
+    for case in NO_COPY {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relay = relays(&db, 1).await[0];
         store_body_only(&db, &events[0], "full", 20_000).await;
         store_body_only(&db, &events[1], "lean", 20_000).await;
         let mut epoch = testkit::epoch(1);
-        if case == OFF {
-            testkit::provenance_off(&mut epoch);
-        } else {
-            leave_no_copy(&db, case, &events[0]).await;
-        }
+        leave_no_copy(&db, case, &events[0]).await;
         for e in &events {
             let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
             epoch.push(a, Seen::Unsure);
@@ -646,9 +623,8 @@ async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
 
 // Property: the known read names exactly the ids whose copy is at the second of the key, each once, whatever the
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
-// list names the ids with a copy, with their second and kind; one with a row in `ids` alone, as after a prune
-// of its month, is not known, but with provenance `off`, where that locator says it. Nothing asked reads nothing. Source
-// of truth: SQL on `copy_changes` and `ids`.
+// list names the ids with a copy, with their second and kind; one with a row in `ids` alone, as after a prune of its month,
+// is not known. Nothing asked reads nothing. Source of truth: SQL on `copy_changes` and `ids`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
     const FROM: u64 = 1_796_688_000;
@@ -703,9 +679,9 @@ async fn known_read_equals_the_record() {
         }
     }
     keys.push(keys[1]);
-    let got = stored(&collect, Provenance::All, &keys).await;
+    let got = stored(&collect, &keys).await;
     assert_eq!(got.unwrap(), want);
-    let nothing = stored(&collect, Provenance::All, &[]).await;
+    let nothing = stored(&collect, &[]).await;
     assert!(nothing.unwrap().is_empty());
 
     let mut ids: Vec<EventId> = rows.iter().map(|(id, ..)| event_id(id)).collect();
@@ -714,24 +690,21 @@ async fn known_read_equals_the_record() {
     ids.push(pruned);
     let row = format!("INSERT INTO ids VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
     ch.query(&row).execute().await.unwrap();
-    for provenance in [Provenance::All, Provenance::Off] {
-        let window = Window::EMPTY;
-        let got = known_ids(&collect, provenance, window, &ids).await.unwrap();
-        let mut got: Vec<(EventId, u64, u16)> = got
-            .iter()
-            .map(|k| (k.id(), k.created_at(), k.kind().0))
-            .collect();
-        got.sort_unstable();
-        let mut want: Vec<(EventId, u64, u16)> = rows
-            .iter()
-            .map(|(id, at, kind)| (event_id(id), *at, *kind))
-            .collect();
-        want.extend((provenance == Provenance::Off).then_some((pruned, FROM, 1)));
-        want.sort_unstable();
-        assert_eq!(got, want, "{provenance:?}");
-        let none = known_ids(&collect, provenance, window, &[]).await;
-        assert!(none.unwrap().is_empty());
-    }
+    let window = Window::EMPTY;
+    let got = known_ids(&collect, window, &ids).await.unwrap();
+    let mut got: Vec<(EventId, u64, u16)> = got
+        .iter()
+        .map(|k| (k.id(), k.created_at(), k.kind().0))
+        .collect();
+    got.sort_unstable();
+    let mut want: Vec<(EventId, u64, u16)> = rows
+        .iter()
+        .map(|(id, at, kind)| (event_id(id), *at, *kind))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    let none = known_ids(&collect, window, &[]).await;
+    assert!(none.unwrap().is_empty());
 }
 
 // Property: an event of a crowded second costs the other keys of a read nothing: the read of both together takes the
@@ -774,7 +747,7 @@ async fn a_crowded_second_costs_the_others_nothing() {
     assert_eq!((now.len(), crowded.len()), (900, 1));
     let collect = db.store_as("collect").await;
     for asked in [&now, &crowded, &[now.clone(), crowded.clone()].concat()] {
-        let known = stored(&collect, Provenance::All, asked).await.unwrap();
+        let known = stored(&collect, asked).await.unwrap();
         assert_eq!(known.len(), asked.len());
     }
     let marks: Vec<u64> = db
@@ -851,13 +824,7 @@ async fn a_need_list_reads_the_shorter_way() {
             t_from: from,
             t_to: to,
         };
-        let got = known_ids(
-            &collect,
-            Provenance::All,
-            window,
-            &[&[id], &lacks[..]].concat(),
-        )
-        .await;
+        let got = known_ids(&collect, window, &[&[id], &lacks[..]].concat()).await;
         let got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
         assert_eq!(got, [id], "{window:?}");
     }
@@ -914,7 +881,7 @@ async fn a_need_list_has_one_answer_for_every_piece() {
         .collect();
     let collect = db.store_as("collect").await;
     let ask = async |window: Window, ids: &[EventId]| {
-        let known = known_ids(&collect, Provenance::All, window, ids).await;
+        let known = known_ids(&collect, window, ids).await;
         let mut known: Vec<_> = known
             .unwrap()
             .iter()
@@ -1022,7 +989,7 @@ async fn a_need_list_reads_no_range_of_many_months() {
         t_to: FROM + 487 * 86_400,
     };
     let collect = db.store_as("collect").await;
-    let got = known_ids(&collect, Provenance::All, window, &ids).await;
+    let got = known_ids(&collect, window, &ids).await;
     let mut got: Vec<EventId> = got.unwrap().iter().map(|k| k.id()).collect();
     got.sort_unstable();
     ids.sort_unstable();

@@ -156,20 +156,6 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "collect",
-        name: "provenance",
-        release: "v0.3",
-        takes: r#"`"all"` or `"off"`"#,
-        unit: None,
-        readers: &[Collect, Census, Maintain, Serve],
-        read: |file, item, config| {
-            if let Some(provenance) = file.provenance(item) {
-                config.provenance = provenance;
-            }
-        },
-        write: |c| Some(string(if c.provenance { "all" } else { "off" })),
-    },
-    Key {
-        table: "collect",
         name: "default",
         release: "v0.3",
         takes: LEVEL,

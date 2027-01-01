@@ -146,7 +146,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE IF NOT EXISTS config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
-  provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
   levels      String CODEC(ZSTD(3)),       -- the effective level per kind rule, as JSON
   since       UInt64 DEFAULT 0 CODEC(LZ4), -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
   networks    Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4)  -- the networks of [collect], in the order of the file
@@ -251,8 +250,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE IF NOT EXISTS prune_log (
   id         UInt64 CODEC(LZ4),            -- one above every id here, taken under the job lock prune
   at         DateTime64(3) CODEC(LZ4),     -- start of the action
-  what       Enum8('months' = 1, 'provenance' = 2, 'kind' = 3, 'author' = 4, 'id' = 5,
-                   'keep' = 6, 'import' = 7, 'level' = 8) CODEC(LZ4),
+  what       Enum8('months' = 1, 'kind' = 2, 'author' = 3, 'id' = 4, 'keep' = 5, 'import' = 6, 'level' = 7) CODEC(LZ4),
   arg        String CODEC(ZSTD(3)),        -- months, kind list, pubkey, id list, import id or target level, as JSON
   tables     Array(LowCardinality(String)) CODEC(LZ4),
   state      Enum8('running' = 1, 'done' = 2) CODEC(LZ4),
@@ -274,7 +272,7 @@ CREATE TABLE IF NOT EXISTS prune_keys (
 ) ENGINE = ReplacingMergeTree PARTITION BY part ORDER BY (run, created_at, id)
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
--- One row per event that prune --import kept with no copy, where the insert day and the month say it has one
+-- One row per event that a restore left with no copy: every other one has a copy
 CREATE TABLE IF NOT EXISTS prune_kept (
   part       UInt32           CODEC(ZSTD(3)),        -- the partition of the event in events
   insert_day UInt16           CODEC(ZSTD(3)),        -- the insert day of its body

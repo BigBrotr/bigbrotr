@@ -130,7 +130,7 @@ SELECT relay, uniqExact(id) AS events FROM bb.copy_changes WHERE change_number =
 
 Lookup view. Parameters: id String.
 
-Where the event {id} was found, and where it was not found any more, URL by URL. No row when provenance was off: config_log tells not recorded from no relay.
+Where the event {id} was found, and where it was not found any more, URL by URL.
 
 Answers: On which relays was this event found, how, and where was it not found any more?
 

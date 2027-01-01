@@ -1,11 +1,10 @@
-//! `prune_kept`: the events that a prune left with no copy, though their insert day and their month say that they have
-//! one (docs/spec/data.md#prune-kept). `events_without_copy` of `doctor` leaves out these bodies and no
+//! `prune_kept`: the events that a restore left with no copy; every other one has a copy
+//! (docs/spec/data.md#prune-kept). `events_without_copy` of `doctor` leaves out these bodies and no
 //! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
-use super::import::IN_ORDER;
 use super::{Lock, keys};
 use crate::client::Client;
-use crate::ops::{bulk, must_have_copy};
+use crate::ops::bulk;
 use crate::partition::only;
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
@@ -18,10 +17,10 @@ pub(in crate::ops) fn unnamed(rows: &str) -> String {
     )
 }
 
-/// The number of events that the prunes kept and that have no copy now: another source can have brought one since.
+/// The number of these events that have no copy now: another source can have brought one since.
 /// One partition at a time, so that the read holds the keys of one. `ch` has the limits of the reads of `doctor`.
 pub(in crate::ops) async fn count(ch: &Client) -> Result<u64, Error> {
-    let at = "count the events that a prune kept";
+    let at = "count the events that a restore left without a copy";
     let mut n = 0;
     for p in partitions(ch, at).await? {
         let here = only(p);
@@ -46,27 +45,9 @@ async fn partitions(ch: &Client, at: &'static str) -> Result<Vec<u32>, Error> {
         .map_err(ch_error(at))
 }
 
-/// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no copy
-/// by design needs no row, and one that has a row gets no second one.
-pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Result<(), Error> {
-    let here = only(p);
-    lock.prove().await?;
-    bulk::limited(store.clickhouse())
-        .query(&format!(
-            "INSERT INTO prune_kept (part, insert_day, created_at, id) \
-             SELECT DISTINCT toUInt32(_partition_id), insert_day, created_at, id FROM events \
-             WHERE {here} AND {must} AND {unnamed} AND (created_at, id) IN ({keys}) {IN_ORDER}",
-            must = must_have_copy(),
-            unnamed = unnamed(&here),
-        ))
-        .execute()
-        .await
-        .map_err(ch_error("name the events that stay"))
-}
-
 /// The end of each form: the rows of `months` whose event is gone go too.
 pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(), Error> {
-    let at = "delete the rows of the events that a prune kept";
+    let at = "delete the rows of the events that are gone from prune_kept";
     let ch = bulk::limited(store.clickhouse());
     let held = partitions(&ch, at).await?;
     for p in held.into_iter().filter(|p| months.contains(p)) {

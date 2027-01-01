@@ -2121,11 +2121,10 @@ mod one_sync {
 
     /// Of `events`, how many ids the known read takes for stored, and how many times of `relay` history does not ask again.
     async fn taken_for_stored(db: &TempDb, events: &[Event], relay: RelayId) -> (usize, usize) {
-        use bigbrotr_core::doc::Provenance;
         use bigbrotr_store::dedupe::{fallback::Key, known};
         use futures_util::TryStreamExt as _;
         let keys: Vec<Key> = events.iter().map(Key::of).collect();
-        let known = known::stored(db.store(), Provenance::All, &keys).await;
+        let known = known::stored(db.store(), &keys).await;
         let looked = bigbrotr_store::presence::looked(db.store());
         let looked: Vec<Looked> = looked.try_collect().await.unwrap();
         let looked = looked.iter().filter(|l| l.relay == relay).count();

@@ -785,7 +785,7 @@ async fn coverage_joins_what_was_read() {
         (2, "author", r#""00""#),
         (3, "id", r#"["00"]"#),
         (4, "months", "[0,202310]"),
-        (5, "provenance", "[1]"),
+        (5, "months", "[1]"),
     ] {
         // the last one still runs, so no reading began after it
         let (state, end) = if id == 5 {

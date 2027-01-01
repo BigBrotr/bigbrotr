@@ -72,7 +72,7 @@ const P3: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3
 const P4: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
 
 /// The addresses, each named by what happened there. One with `ws` is an alias of the relay with its name (relay map).
-pub(crate) const RELAYS: [(u32, &str); 23] = [
+pub(crate) const RELAYS: [(u32, &str); 22] = [
     (LIVE, "wss://live.example"),
     (MAIN, "wss://main.example"),
     (MAIN_ALIAS, "ws://main.example"),
@@ -83,7 +83,6 @@ pub(crate) const RELAYS: [(u32, &str); 23] = [
     (CUT, "wss://cut.example"),
     (KINDS, "wss://kinds.example"),
     (EARLY, "wss://early.example"),
-    (OFF, "wss://off.example"),
     (ANNOUNCED, "wss://announced.example"),
     (UNSERVED, "wss://unserved.example"),
     (UNSERVED_LATER, "wss://unserved-later.example"),
@@ -121,8 +120,6 @@ const CUT: u32 = 8;
 const KINDS: u32 = 9;
 /// The reading began before E1 was made, and asked for some time ahead.
 const EARLY: u32 = 10;
-/// Its reading ended on a day with provenance `off`.
-const OFF: u32 = 11;
 /// Its alias announced E1 and never served it; a reading of the relay by pages did not find it, and says nothing of that.
 const ANNOUNCED: u32 = 12;
 const ANNOUNCED_ALIAS: u32 = 21;
@@ -517,11 +514,6 @@ fn readings() -> Vec<Reading> {
             F1 - 110_000, // 10 s before C1
             F1,
         ),
-        // It began on 5 December, got to its end before midnight, and its last row is of the day after.
-        Reading {
-            before: (h(119, 30), FROM),
-            ..whole(OFF, h(119, 0), h(121, 0))
-        },
         at(ANNOUNCED, 3),
         with_a_list(whole(UNSERVED, F1 + HOUR, F1 + 2 * HOUR)),
         with_a_list(at(UNSERVED_LATER, 2)),
@@ -563,13 +555,6 @@ fn statements() -> Vec<String> {
     out.push(format!(
         "INSERT INTO relay_of_url VALUES {}",
         list(aliases.to_vec())
-    ));
-    // The day with provenance `off` is 6 December.
-    out.push(format!(
-        "INSERT INTO config_log (at, provenance) VALUES ({}, 'all'), ({}, 'off'), ({}, 'all')",
-        time(F1 - 2 * HOUR),
-        time(h(130, 0)),
-        time(h(132, 0))
     ));
     out.push(format!(
         "INSERT INTO relay_state_log (relay_url_id, at, from_state, to_state, health, round_outcome, alias_of, reason, round) VALUES \

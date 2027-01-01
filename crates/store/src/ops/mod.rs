@@ -233,7 +233,7 @@ pub enum OpsCmd {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
         sample: Option<u64>,
     },
-    /// Delete data by month, import, provenance, kinds, author, id
+    /// Delete data by month, import, kinds, author, id
     Prune(prune::Args),
     /// Restore a backup into empty engines
     // Boxed: its options and `Facts` make it the largest command, and `StoreCmd` holds `OpsCmd` inline.
@@ -539,20 +539,6 @@ pub async fn unmigrated(store: &Store) -> Result<(), Error> {
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
 pub(crate) const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
-
-/// The insert days on which collect ran with provenance `off`, whole or in part, as the column `off`.
-const OFF_DAYS: &str = "SELECT off FROM off_days";
-
-/// The bodies that have a copy by their insert day and their partition, as a filter of `events`: collect writes none on
-/// a day of `OFF_DAYS`, and `prune --provenance` removed those of its partitions (docs/spec/data.md#write-chain). The ones
-/// that a prune left with none all the same are in `prune_kept` (`prune::kept`).
-fn must_have_copy() -> String {
-    format!(
-        "insert_day NOT IN ({OFF_DAYS}) AND _partition_id NOT IN ( \
-           SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log FINAL \
-           WHERE what = 'provenance')"
-    )
-}
 
 /// `12,345,678`: the exact count of a result (docs/spec/cli.md#output).
 fn thousands(n: u64) -> String {

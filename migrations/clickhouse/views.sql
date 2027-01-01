@@ -300,17 +300,6 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 -- table with insert_day in its key is summed over it up to as_of: the rows of a step are in the table before the checkpoint names
 -- their day.
 
--- Not a view of bb: the UTC days on which collect ran with provenance `off`, whole or in part. Its readings of such a day
--- wrote no copy that they found, so what they looked at proves nothing.
-CREATE OR REPLACE VIEW off_days AS
-SELECT DISTINCT toUInt16(arrayJoin(range(intDiv(greatest(start, 0), 86400000),
-                                         least(intDiv(greatest(stop, 0) + 86399999, 86400000), 65536)))) AS off
-FROM (SELECT toUnixTimestamp64Milli(at) AS start, provenance,
-             leadInFrame(toUnixTimestamp64Milli(at), 1, toInt64(65536) * 86400000)
-               OVER (ORDER BY at, provenance ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS stop
-      FROM bigbrotr.config_log)
-WHERE provenance = 'off';
-
 CREATE OR REPLACE VIEW bb.author_kinds (
   pubkey           String         COMMENT 'The key, lower-case hex, one-time keys included.',
   kind             UInt16         COMMENT 'Event kind.',
@@ -669,7 +658,8 @@ COMMENT 'The event {id}, as bb.events: through ids, then the events key. No row:
 -- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. A removed
 -- month cuts a reading in pieces, but not for the kinds 0, 3, 5, 62 and 10002, which no month takes. What a reading
 -- proves is one rule, here and in event_copies: the last row of a reading got furthest; it says of the kinds that it
--- asked what the relay had when it began, so nothing of the seconds after that; and nothing when its day has provenance `off`, or when an operator removed the month after it began. A removal by kind,
+-- asked what the relay had when it began, so nothing of the seconds after that; and nothing when an operator removed the
+-- month after it began. A removal by kind,
 -- author or id takes some events of a stretch and not the stretch: only event_copies reads it. One by `level` takes no
 -- event. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of them than it was given.
 CREATE OR REPLACE VIEW read_pieces AS
@@ -681,7 +671,7 @@ WITH
    FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first,
                 max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended
          FROM bigbrotr.prune_log FINAL
-         WHERE what IN ('months', 'provenance', 'keep') GROUP BY m)) AS removed,
+         WHERE what IN ('months', 'keep') GROUP BY m)) AS removed,
   (kinds, runs) -> arrayFilter(run -> run.1 <= run.2, arrayFlatten(arrayMap(
     asked -> arrayMap(run -> (greatest(asked.1, run.1), least(asked.2, run.2)), runs), kinds))) AS only
 SELECT relay_url_id, started_at, with_auth, CAST(piece.3, 'Array(Tuple(UInt16, UInt16))') AS kinds,
@@ -690,7 +680,7 @@ FROM (SELECT relay_url_id, started_at, with_auth, kinds AS asked, incomplete_cre
              least(created_to, toUInt64(toUnixTimestamp(started_at)) + 1) AS b,
              arrayFilter(x -> x.3 >= started_at AND x.2 > a AND x.1 < b, removed) AS cuts
       FROM bigbrotr.readings FINAL
-      WHERE looks_at = 'past' AND a < b AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days))
+      WHERE looks_at = 'past' AND a < b)
 ARRAY JOIN if(empty(cuts), [(a, b, asked)], arrayPushBack(
   arrayMap((a, b) -> (a, b, only(asked, [(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)])),
            arrayPushFront(cuts.2, a), arrayPushBack(cuts.1, b)),
@@ -744,7 +734,7 @@ FROM (SELECT p.relay_url_id AS relay_url_id, p.change_number AS change_number, p
       WHERE p.created_at IN (SELECT created_at FROM loc) AND p.id = unhex({id:String})
       GROUP BY p.relay_url_id, p.change_number, p.method, p.with_auth, p.import_id) AS g
 INNER JOIN bigbrotr.relay_names AS r USING (relay_url_id)
-COMMENT 'Where the event {id} was found, and where it was not found any more, URL by URL. No row when provenance was off: config_log tells not recorded from no relay.';
+COMMENT 'Where the event {id} was found, and where it was not found any more, URL by URL.';
 
 CREATE OR REPLACE VIEW bb.events_of (
   id          String                                       COMMENT 'Event id, lower-case hex.',
@@ -931,7 +921,7 @@ WITH
    FROM bigbrotr.prune_log FINAL
    WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
             known = 1 AND multiIf(
-              what IN ('months', 'provenance', 'keep'),
+              what IN ('months', 'keep'),
                 k NOT IN (0, 3, 5, 62, 10002)   -- these have a partition of their own, which no month takes
                   AND has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
               what = 'kind',
@@ -1019,8 +1009,6 @@ WITH
   -- the readings that ended up to the instant and asked for its time and kind once it could be there
   looked AS (SELECT a.relay_id AS relay_id, started_at, read_back_to <= ca AS is_read, outcome = 'refused' AS is_refused,
                     has(g.held, relay_url_id) AS holds, is_read AND NOT has(incomplete_created_at, ca) AND started_at > removal.4
-                      -- a reading of a day that recorded no copies would not say that it found it
-                      AND insert_day NOT IN (SELECT off FROM bigbrotr.off_days)
                       -- an id that the relay listed and whose event it did not give has no row when the record did not hold it yet
                       AND (ids_not_given = 0 OR event.8 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
                       -- a copy that only auth gets, or of which the relay only lists the id: a reading without auth, or

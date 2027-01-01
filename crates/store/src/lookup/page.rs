@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
     Cost, EventRelay, EventRelaysDoc, EventRelaysFormat, GoneByCause, Link, Links, Missing,
-    MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, Provenance,
-    RelaySighting, RemovalCause, Transition, TransitionState, UnknownByReason, UnknownReason,
+    NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, RelaySighting, RemovalCause,
+    Transition, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -305,12 +305,13 @@ pub(super) async fn relays(
     place: &Place<Key, 1>,
     limit: usize,
 ) -> Result<EventRelaysDoc, LookupError> {
-    let (event, provenance) = (&head.doc.event, head.doc.provenance);
+    let event = &head.doc.event;
+    let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
+    let answers = answers(reads, of, at_ms).await?;
     let mut doc = EventRelaysDoc {
         format: EventRelaysFormat::V1,
         at_ms,
-        provenance,
-        presence: None,
+        presence: summary(&answers)?,
         items: Vec::new(),
         missing: Missing::default(),
         next: None,
@@ -319,18 +320,10 @@ pub(super) async fn relays(
         as_of_ms: reads.as_of().await?,
         links: Links::default(),
     };
-    let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
-    let answers = answers(reads, of, at_ms).await?;
     let one = match filter {
         EventRelayFilter::Words(_) => None,
         EventRelayFilter::Relay(url) => Some(collected(reads, url, &answers).await?),
     };
-    if provenance == Provenance::Off {
-        let missing = ["presence", "items"].map(|f| (f.to_owned(), MissingWord::NotRecorded));
-        doc.missing = Missing(missing.into());
-        return Ok(doc);
-    }
-    doc.presence = Some(summary(&answers)?);
     let rows = seen(reads, &event.id).await?;
     if rows.is_empty() {
         reads.unseen(head).await?;

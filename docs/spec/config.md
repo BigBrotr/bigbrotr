@@ -1,9 +1,9 @@
 <a id="config"></a>
 # Configuration: bigbrotr.toml
 
-The person who installs BigBrotr answers four questions: which relays, what to store of each event, how far back, and how much memory. `bigbrotr init` writes the answers into one TOML file, together with every other key as a commented line that shows its default and why. Everything else is a constant of the program. This file gives the rule of a default, the line between `init` and the file, every table and key, the exact meaning of the storage levels and of provenance, the filters, how resources become limits, how a change is checked and applied, how space is freed, and five example files.
+The person who installs BigBrotr answers four questions: which relays, what to store of each event, how far back, and how much memory. `bigbrotr init` writes the answers into one TOML file, together with every other key as a commented line that shows its default and why. Everything else is a constant of the program. This file gives the rule of a default, the line between `init` and the file, every table and key, the exact meaning of the storage levels, the filters, how resources become limits, how a change is checked and applied, how space is freed, and five example files.
 
-Commands named here are specified in [cli.md](cli.md); the `init` session itself is in [cli.md#init](cli.md#init). The install files around `bigbrotr.toml` (`.env`, `secrets/`, `compose.yaml`) are in [deploy.md](deploy.md). The tables that the levels and provenance shape are in [data.md](data.md).
+Commands named here are specified in [cli.md](cli.md); the `init` session itself is in [cli.md#init](cli.md#init). The install files around `bigbrotr.toml` (`.env`, `secrets/`, `compose.yaml`) are in [deploy.md](deploy.md). The tables that the levels shape are in [data.md](data.md).
 
 <a id="rules"></a>
 ## The rules of the file
@@ -41,7 +41,6 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] networks` | `["clearnet"]` | Tor is a separate legal and technical choice and starts one more service; never on silently | — |
 | `[collect] since` | `"all"` | an observatory measures the whole history, and history costs bandwidth once | — |
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
-| `[collect] provenance` | `"all"` | 52 B per event against 368 to 646 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
 | `[collect] content_max` | `"none"` | the product is a record: it takes nothing from an event unless the operator writes it. 1.07% of the events that staging stores `full` have a content above 16 KiB, and hold 53% of the bytes of content; `init` and `config check` say what `"16KiB"` saves | measured (staging, 12.9 M events, 2026-12-23) |
 | `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
@@ -103,7 +102,6 @@ Every other choice is a key with a default. `init` writes nothing that an answer
 | Memory | the need can be computed; the free share of the machine cannot be known | yes | yes | question 4; default: the computed need |
 | Which kinds | yes | 10× for a service that needs four kinds | no: needs kind numbers | flag `--kinds`; the file shows a commented example |
 | Encrypted content | yes | about 1.3× the bytes per event | no: needs to know what is encrypted | flag `--encrypted full`; the summary says what is not stored and the line that keeps it |
-| Provenance | yes | no: 10 to 15% | no: its traffic cost is hidden | flag `--provenance off` |
 | Search, and its kinds | yes; the kinds that people write to be read | about 2.04 × the compressed text of its kinds on disk; memory by the text of the largest part | no: its cost shows only with the size of the archive | flag `--search` (v0.9); the summary prints its cost |
 | Where the data goes | can be defaulted (`./data`) and measured | no | yes | flag `--data`; the summary shows the file system and its free space |
 | Tor | yes | no: a few % of relays, 256 MiB | yes | key `networks`: a separate legal and technical choice |
@@ -134,7 +132,6 @@ The other flags, which no question asks:
 |---|---|
 | `--kinds <list>` (numbers and closed ranges, for example `0,3,10002,10050`) | `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2, each with the name of the kind as a comment |
 | `--encrypted <level>` (`full` in the documentation; any level is accepted) | `encrypted = "<level>"`, in place of the `encrypted` line that `--store` or `--kinds` would write |
-| `--provenance off` | `provenance = "off"` |
 | `--content-max 16KiB` | `content_max = "16KiB"` |
 | `--search <kinds>` (`off`, `text`, `all`, or a list as for `--kinds`; v0.9) | `[search] enabled = false` for `off`; `[search] kinds` for `all` and for a list; nothing for `text`, the default |
 | `--data <dir>` | nothing in `bigbrotr.toml`: the data folder goes into `.env` ([deploy.md#compose](deploy.md#compose)) |
@@ -151,7 +148,7 @@ The other flags, which no question asks:
 <a id="init-files"></a>
 ### What init writes into bigbrotr.toml
 
-- A header of six comment lines, always in this form and order: `# bigbrotr.toml · written by bigbrotr init <version> on <date>`; `# this machine: <cores> cores · <total> GB RAM (<available> GB available) · <free> free on <data folder> (<disk type>)`; `# answers: relays <answer> · store <answer> · since <answer> · memory <size>` (plus `kinds`, `encrypted` or `provenance` when a flag set them); `# same file: bigbrotr init --yes` followed by the flags of every answer that differs from its default, `--memory` only when it differs from the computed need; then `# A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v` and `# Check a change before a restart: bigbrotr config check`.
+- A header of six comment lines, always in this form and order: `# bigbrotr.toml · written by bigbrotr init <version> on <date>`; `# this machine: <cores> cores · <total> GB RAM (<available> GB available) · <free> free on <data folder> (<disk type>)`; `# answers: relays <answer> · store <answer> · since <answer> · memory <size>` (plus `kinds` or `encrypted` when a flag set them); `# same file: bigbrotr init --yes` followed by the flags of every answer that differs from its default, `--memory` only when it differs from the computed need; then `# A line that starts with "#" shows the default and why. The value of every key: bigbrotr config check -v` and `# Check a change before a restart: bigbrotr config check`.
 - `relays` (the answer of question 1) and `memory` as active lines, always, and the keys an answer or a flag set, each with a comment that says why.
 - Every other key of the release as a commented line that shows its default and its reason, in the order of its table in this file. An earlier release writes only the keys it knows.
 - The keys that a person rarely sets (`canary`, `directories`, `connections`, `new_connections_per_second`, `requests_per_minute`, `page_max`, `own_hosts`, `arrivals`, `backups`, the parts of `[resources.memory_parts]`) stand last, after `# advanced: rarely set; to set one, write its line under the name of its table`, each below the name of its table in a comment. TOML does not take one table twice, so their lines are for copying; a key in another table than its own is an error that names its table.
@@ -182,7 +179,7 @@ When the available memory is below what the services need together at the answer
 <a id="init-tests"></a>
 ### How the answers are tested
 
-1. **Golden files** (`init::golden_files`). For every valid combination of the flag forms (relays 3 × store 4 × kinds 2 × encrypted 2 × provenance 2; store 3 before v0.5; from v0.9 `--search off` with each value of provenance, and `--search all` and a list with the default one), `init --yes` writes a file byte-identical to its golden copy. The test fixes the machine facts (16 cores, 64.0 GB RAM with 58.2 GB available, 3.6 TB free) and the clock, so the header and the memory line do not depend on the runner. `config check --strict` passes on every golden file with no warning, except the files with `--provenance off` and those where `--search` lists a kind that `--store` keeps without its content: these carry a warning by design, so `--strict` exits 3 on them by intent. From v0.9 the test also checks the need of question 4 with and without search: with search on it is the larger of the need of [Shares](#shares) and the `memory` of the row of the estimated month in [What the index costs](#search-cost); with `--search off` it is the need of [Shares](#shares) alone. Enter at every question equals `init --yes` with no flags; its active lines are `relays` and `memory` only. One more golden case, `init::refuses_below_smallest_memory`: a machine with 3.4 GB available, where `init --yes` writes nothing and exits 2, and `init --yes --force` writes the default file.
+1. **Golden files** (`init::golden_files`). For every valid combination of the flag forms (relays 3 × store 4 × kinds 2 × encrypted 2 × search 4), `init --yes` writes a file byte-identical to its golden copy. The test fixes the machine facts (16 cores, 64.0 GB RAM with 58.2 GB available, 3.6 TB free) and the clock, so the header and the memory line do not depend on the runner. `config check --strict` passes on every golden file with no warning, except those where `--search` lists a kind that `--store` keeps without its content: these carry a warning by design, so `--strict` exits 3 on them by intent. From v0.9 the test also checks the need of question 4 with and without search: with search on it is the larger of the need of [Shares](#shares) and the `memory` of the row of the estimated month in [What the index costs](#search-cost); with `--search off` it is the need of [Shares](#shares) alone. Enter at every question equals `init --yes` with no flags; its active lines are `relays` and `memory` only. One more golden case, `init::refuses_below_smallest_memory`: a machine with 3.4 GB available, where `init --yes` writes nothing and exits 2, and `init --yes --force` writes the default file.
 2. **Two load tests named by what they test:** the smallest supported memory (`"3GB"`, with `--relays seeds:20`, [flow.md#load-test](flow.md#load-test); `load.sh small` of [../EXIT.md#release](../EXIT.md#release)), and the whole network with the computed memory (the scale test, `load.sh scale`).
 3. **Estimate check:** `tests/acceptance/estimate.sh`, the sentence above.
 4. **Seed check:** a release fails when `config/seeds.txt` is older than 60 days, or when a seed URL is an alias or a second URL on the same host ([census.md#sources](census.md#sources)).
@@ -224,7 +221,6 @@ Defaults and their reasons: [Defaults](#defaults).
 | `networks` | array of `"clearnet"`, `"tor"` | which networks are contacted; each overlay network turns on its proxy service | v0.1 (`clearnet`), v0.5 (`tor`) |
 | `since` | `"all"`, a date `"YYYY-MM-DD"`, a duration (`"180 days"`), or `"none"` | oldest `created_at` that history asks for ([Time window](#time-window)) | v0.2 |
 | `keep` | `"off"`, a duration in months or years (`"18 months"`), or a size (`"400GB"`) | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
-| `provenance` | `"all"` or `"off"` | write sightings or not ([Provenance](#provenance)) | v0.3 |
 | `default` | level: `"full"`, `"lean"`, `"meta"` or `"skip"` | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
 | `content_max` | `"none"`, or a size, `"1KiB"` to `"512KiB"` | an event of a kind that people do not read, with a larger content, is stored `lean` ([Large contents](#content-max)) | v0.5 |
 | `max_event_size` | size, `"1KiB"` to `"512KiB"` | an event whose canonical size is larger than this is rejected and counted; the WebSocket message limit is this value + 1 KiB ([Event size](#event-size)) | v0.1 |
@@ -254,7 +250,7 @@ What each level still allows:
 | Verification at admission, on the whole event | yes | yes | yes | no: counted before the check, marked unverified |
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
-| Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
+| The relays of the event and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
 | Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` of addressable kinds | no |
 | Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
@@ -339,32 +335,6 @@ The group is a storage group only: it decides how much of an event is stored, ne
 A kept ephemeral kind (`"24133" = "full"`) is asked from live only: relays do not keep it, so its history has no coverage and `config check` says `24133 is ephemeral: only live asks for it, history does not`.
 
 Open: the limit of 64 listed kinds waits for a measurement of the filter length that real relays accept (the 7-day run; the soak on staging reports it earlier, [code.md#staging](code.md#staging)).
-
-<a id="provenance"></a>
-## Provenance
-
-| Value | What collect writes |
-|---|---|
-| `"all"` (default) | one sighting per relay and event: the relay, the first time the event was seen there (milliseconds), and the method (`live`, `req`, `neg`) |
-| `"off"` | no sighting at all, and no relay link of any kind. There is no "first relay only" form. |
-
-What `off` costs and what it loses:
-
-| | `all` | `off` |
-|---|---|---|
-| Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add 1.53 B per sighting (measured on the live staging record, [data.md#codecs](data.md#codecs)), about 67 B per event in total (estimate) | 0 |
-| Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
-| Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
-| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion events, estimate) |
-| `gone` and `back` transitions | yes | no |
-
-Provenance is never an `init` question: it saves 10 to 15% of the bytes per event (estimate) and its cost in traffic is hidden. The flag `init --provenance off` writes the key.
-
-Provenance can be turned off after it was on, and on again. Collect records each change with its start time. A question about a period without provenance answers "not recorded", never "zero relays". Turning it on again writes sightings from that moment; for the past, the audit rebuilds presence as `neg` and `req` sightings, but never the arrival times. The tables are separate and split by month, so no row moves.
-
-`config check` with `provenance = "off"` prints a warning (not an error): the refetch cost per audit round and the reads that will show "not recorded".
-
-Why `off` keeps nothing: the first relay alone means nothing.
 
 <a id="which-relays"></a>
 ## Which relays
@@ -946,7 +916,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 
 - the hash of the file and how many keys it sets, and the running roles that the file is not applied to, from the status row of each (`not applied: <roles>`, [How a change is applied](#reload));
 - in a pipe the values that the file sets, and with `-v` or `--json` every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` for `connections` and `disk_free_min`, with the inputs on a line under the value. A key of `[identity]`, `[census]` or `[census.publish]` that the file does not set has a line only when its default says something: `canary`, `enabled`, and `vantage` while publication is on. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
-- what is collected: relays and their count (with `"discovered"` the active relays of the registry in `networks`; where the registry is not read, those of the seed list, and the line says `seed list`), networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
+- what is collected: relays and their count (with `"discovered"` the active relays of the registry in `networks`; where the registry is not read, those of the seed list, and the line says `seed list`), networks, history window, `keep`, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - with `"tor"` in `networks`, a warning `tor: proxy not reachable, N relays waiting` when the proxy does not answer in 5 s and the registry has active Tor relays ([collect.md#tor](collect.md#tor));
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
 - from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only`, the line of the relay interface with its two ways in, and a line for each of NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request and of one site, and the places of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served as they are stored, with their marks ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
@@ -955,7 +925,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
 - which alert target is on, when one is: `alerts  notify on · heartbeat off`, never a URL; with both off, the `setup` line says it;
 - one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off · ranking off: set [rank] seeds, for example your own key` when all four are open; no line when none is), never a URL. A setup gap is neither a note nor a warning. With or without a target the estimate says what one needs, `a backup target needs about 216 GB, then about 25 GB a month`, the number `estimate.backup_target_bytes` of the document ([deploy.md#target-room](deploy.md#target-room));
-- notes (encrypted content not stored, a registry or a machine memory that cannot be read). Notes do not count as warnings, so `--strict` passes on every file that `init` writes, except a file with `provenance = "off"` ([How the answers are tested](#init-tests));
+- notes (encrypted content not stored, a registry or a machine memory that cannot be read). Notes do not count as warnings, so `--strict` passes on every file that `init` writes ([How the answers are tested](#init-tests));
 - in an install folder, whether `deploy/` and the `.env` block that `config env` owns match the file, whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder)), and the free space of the data folder. An install folder is a working folder whose `.env` sets `BIGBROTR_DATA` and whose `bigbrotr.toml` is the file that is checked; elsewhere these lines are not printed and `files` of `--json` is `null`, as for a file with an error;
 - in an install folder, each key whose value is another than in the file of the last `config env`, which is the copy in `deploy/config/` ([deploy.md#install-files](deploy.md#install-files)): the key, its old and its new value (a key that a file does not hold has its default) and its line; what a list gains and loses, with the path of a secret relay hidden; and for a level what it does to new events and to the rows already stored ([Changing a level](#change-level)). A raise names the `refetch` command and the derived tables that maintain rebuilds after it ([statistics.md#richer-rows](statistics.md#richer-rows)). A lower level, and a kind that is no longer collected, give the count of the stored events above the new level, the space of them, and the `prune` command that frees it: the plan of its `--dry-run`. Each command is whole on one line, however long its list of kinds is, so that it can be copied. A key that moves a limit of ClickHouse or PostgreSQL names the engines that Compose makes again. The counts take 15 s at most (start value); after that the check prints the commands alone, and a note says so. The document has these as `changes`, each with the roles that read the key. The line `not applied` is another question: after `config env` no key is left to compare, and the roles that run something older are still named. A copy that is missing or has an error is a note, and no key is named. With no status row read (PostgreSQL down) a note says that no role is compared;
 - an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts, which are all of them when an engine is made again (tests `check::apply_line_is_the_one_way`, `config::an_engine_restarts_every_role`); with a file that stores no kind it says that collect stops (test `config::commands_whole_and_collect_stops`).
@@ -1096,7 +1066,6 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the parts of ClickHouse and collect ([Shares](#shares)) | collect, census, maintain (from v0.5), serve |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
-| `provenance` | from now on; rows already written stay; `status` in the container of each role says that nobody writes the relays down | collect, census, maintain, serve |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`), the parts change ([Shares](#shares)), and maintain writes the `governor` row and does not judge collect while none is to run ([flow.md#governor](flow.md#governor), [flow.md#alerts](flow.md#alerts)); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5), maintain, serve |
 | `content_max` | for new copies; a content that is stored stays, and one that was left out comes back only with `refetch` ([Large contents](#content-max)) | collect, census, maintain |
 | `max_event_size`, `auth` | from now on | collect |
@@ -1195,7 +1164,6 @@ Statistics count what was observed. `prune` and `keep` remove rows from the reco
 | Form | Deletes | How space returns | From |
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions go | v0.3 |
-| `--provenance --before YYYY-MM` | sightings and transitions of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
 | `--kinds <list> [--to lean\|meta] [--before YYYY-MM]` | the stored rows of these kinds, or only their content (`--to lean`) or their content, signature and tags but `d` and `expiration` (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
 | `--marked --to lean\|meta` | of every event that is deleted, vanished or expired up to the last closed insert day: its content (`--to lean`), or its content, signature and tags but `d` and `expiration` (`--to meta`), for good; not of kinds 5 and 62, nor of what this installation signed | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings, transitions and `samples`; with none stored nothing, and what the author dated up to then stays away all the same | when maintain compacts each partition it touched | v0.5 |
@@ -1209,7 +1177,6 @@ The rewriting forms delete rows with a lightweight delete, or with `--marked` wr
 
 - `--kinds <list>` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
 - `--before M` while history asks for months before M by `since`, or by a duration in `keep` that begins later (move `since` forward first);
-- `--provenance --before M` while `provenance = "all"` and history asks for months before M.
 
 The file has no author or id filter. What `--author` or `--id` removed stays away all the same: no copy of a relay and no import brings it back ([data.md#stays-removed](data.md#stays-removed)), and `prune` says so before it asks. `--marked` is refused by no value of the file.
 
@@ -1256,8 +1223,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 
 | Errors (exit 2) | Warnings |
 |---|---|
-| unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
-| `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse; the `[serve] url` in a list of relays | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
+| unknown or renamed key; wrong type; missing unit; unknown unit X`skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; `keep` below 3 months | a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | a file that stores an event with kind 5 or 62 below `full` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live, or the sockets that history lacks) |
@@ -1304,15 +1270,11 @@ $ echo $?
 
 ```
 $ bigbrotr config check
-1 error, 1 warning in bigbrotr.toml. Nothing was started.
+1 error in bigbrotr.toml. Nothing was started.
 error: bigbrotr.toml:20:15: connections = 6000 needs 2.85 GB of socket reserve
   (6000 × 464 KiB), plus 0.07 GB of message pool, 0.50 GB of working memory and
   the 0.20 GB pool floor: 3.62 GB; the collect part at memory = "7GB" is
   2.07 GB. Write connections <= 2736, "auto", or memory >= "13GB"
-warning: provenance = "off": no per-relay NIP-77 sets; each full audit round
-  downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion
-  events, estimate); relay presence, overlap and arrival spread will show "not
-  recorded"
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",
   "needs_bytes": 3617924864, "has_bytes": 2067502686,
@@ -1365,7 +1327,6 @@ relays = "discovered"                # every active relay; the census adds new o
 # networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
-# provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
 # content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
@@ -1418,7 +1379,7 @@ memory = "7GB"                       # the whole installation; computed need for
 # allowed_origins = []
 # trusted_proxies = []
 # surfaces = ["web", "api", "relay"]
-# url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
+# url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key
 
 # advanced: rarely set; to set one, write its line under the name of its table
 # [alerts]
@@ -1429,8 +1390,8 @@ memory = "7GB"                       # the whole installation; computed need for
 # [resources]
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
-# requests_per_minute = 60           # the most to one relay host; collect finds what each host takes, from 18 up
-# page_max = 5000                    # the most events of one request; less when the relay or the memory gives less
+# questions_at_once = 2              # to one server; one that says "slow down" gets them one by one, further apart
+# read_again_percent = 25            # of the time of history: reads again what was read, to see what a relay removed; 0: never
 # own_hosts = []                     # your own machines, by name: no limit per host or address holds there
 # arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay
 # backups = "35 days"                # how long a daily backup stays at the target; the newest, and one with a tag, longer

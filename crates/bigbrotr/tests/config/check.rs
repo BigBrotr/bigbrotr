@@ -170,3 +170,21 @@ fn named(case: &str, text: &str) -> PathBuf {
     put(&path, text);
     path
 }
+
+/// Property: a key that the product does not read any more is refused by its name and its line, with what to do; no value
+/// of it is taken in silence for what the product does today. Source of truth: the file written here.
+#[test]
+fn a_key_that_is_gone_is_refused() {
+    let file = "[collect]\nrelays = [\"wss://relay.example.com\"]\nprovenance = \"off\"\n[resources]\nmemory = \"6GB\"\n";
+    let (code, doc) = check(&named("key-gone", file), &[]);
+    let errors = doc["errors"].as_array().unwrap();
+    assert_eq!((code, errors.len()), (2, 1), "{doc}");
+    assert_eq!(
+        (&errors[0]["key"], &errors[0]["line"]),
+        (&"provenance".into(), &3.into())
+    );
+    assert_eq!(
+        errors[0]["message"],
+        "unknown key `provenance` in [collect]; remove it"
+    );
+}

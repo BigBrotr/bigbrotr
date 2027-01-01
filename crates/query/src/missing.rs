@@ -83,10 +83,6 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             "the last count failed, and it is tried again".to_owned(),
             None,
         ),
-        (MissingWord::NotRecorded, _) => (
-            "this installation did not store then which relays had an event".to_owned(),
-            None,
-        ),
         (MissingWord::NotAudited, _) => (
             "the relay was not asked yet whether it still has what it gave".to_owned(),
             None,

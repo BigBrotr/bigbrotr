@@ -1092,8 +1092,8 @@ pub struct OpenSuccess {
 /// What the record has of the relay: the statistics tables and, for `history`, the readings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Collection {
-    /// The events of the last 30 days that this installation saw on the relay; null, as `days`, without provenance and
-    /// before the first closed insert day.
+    /// The events of the last 30 days that this installation saw on the relay; null, as `days`, before the first
+    /// closed insert day.
     #[schemars(title = "Seen 30d")]
     pub events_30d: Option<u64>,
     /// The events seen on this relay and on no other in the last complete month; null also for a relay with no event of

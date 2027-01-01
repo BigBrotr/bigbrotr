@@ -91,7 +91,7 @@ pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alias' AND r.a
            AND l.at >= $pgsince AND l.from_state = 'alias' AND l.to_state = 'active' AND l.reason IN ('alias-retest', 'validated')) ORDER BY 1" > "$RUN/changed.txt"
 [ -s "$RUN/changed.txt" ] || acc_fail "no test changed an alias decision in two hours, so nothing shows that the statistics follow: run again"
 gone=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ',') FROM bigbrotr.prune_log FINAL
-                ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep', 'provenance')") || acc_fail "prune_log cannot be read"
+                ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep')") || acc_fail "prune_log cannot be read"
 kept="NOT IN [${gone:-0}]"
 state() { pg "$d" "SELECT canon, done_insert_day, epoch, state FROM derived WHERE tbl = 'relay_day'"; }
 uuid() { ch "$d" "SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"; }
@@ -149,7 +149,7 @@ if [ "$pairs" != " " ]; then
 fi
 [ "$(ch "$d" "$closed")" = "$sum0" ] || acc_fail "the rebuild changed rows of sightings"
 removed=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ' ') FROM bigbrotr.prune_log FINAL
-                   ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep', 'provenance') AND updated >= $since")
+                   ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep') AND updated >= $since")
 old_rows > "$RUN/sightings.end"
 for f in start end; do awk -v rm=" $removed " '!index(rm, " " $1 " ")' "$RUN/sightings.$f" > "$RUN/rows.$f"; done
 cmp -s "$RUN/rows.start" "$RUN/rows.end" || { diff "$RUN/rows.start" "$RUN/rows.end" >&2 || true; acc_fail "sightings from before the start changed or came in the two hours (month, rows, sum above; a chain more than 10 min late also shows here)"; }

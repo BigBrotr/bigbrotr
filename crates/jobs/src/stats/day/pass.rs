@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use bigbrotr_store::ops::doctor::{Day, last_removal, off_days};
+use bigbrotr_store::ops::doctor::{Day, last_removal};
 use bigbrotr_store::pg::rows::invariant_day::Invariant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -185,14 +185,6 @@ pub(in crate::stats) async fn fill(
     };
     let wants = |table| wanted.tables.contains(&table);
     let tables = of_pass(wanted.tables);
-    let (off, unseen) = if wants(FAULTS) {
-        (
-            off_days(job.store, days).await?,
-            months(&["provenance"]).await?,
-        )
-    } else {
-        Default::default()
-    };
     let params = [
         ("d1", days.0.into()),
         ("d2", days.1.into()),
@@ -202,8 +194,6 @@ pub(in crate::stats) async fn fill(
         ("facets", wants(FACETS).into()),
         ("kinds", wanted.kinds.into()),
         ("changes", wants(FAULTS).into()),
-        ("off", off.into()),
-        ("unseen", unseen.into()),
     ];
     let pieces = pieces(job, "events", days, range.clone(), k).await?;
     let fill = Sliced {

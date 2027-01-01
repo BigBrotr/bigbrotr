@@ -140,15 +140,12 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
 /// One day.
 const DAY_MS: i64 = 86_400_000;
 
-/// `seen` of the first screen at `now_ms`: the days are those of the reader. `has_relays`: the installation records which
-/// relay gave an event.
-fn seen_doc(s: &seen::Seen, has_relays: bool, now_ms: i64) -> Seen {
+/// `seen` of the first screen at `now_ms`: the days are those of the reader.
+fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
     let today = now_ms.div_euclid(DAY_MS);
-    // each new event came from a relay, so none beside events is a relay that nobody wrote down
-    let is_known = has_relays && (s.relays > 0 || s.events == 0);
     Seen {
         events: unsigned(s.events),
-        relays: is_known.then(|| u32::try_from(s.relays).unwrap_or(0)),
+        relays: u32::try_from(s.relays).unwrap_or(0),
         since_ms: unix_ms(s.since),
         events_today: unsigned(s.events_of(today)),
         events_yesterday: unsigned(s.events_of(today - 1)),
@@ -719,8 +716,6 @@ pub struct Limits {
     pub runs_census: bool,
     /// The file stores a kind that history asks for: an ephemeral one comes live only.
     pub asks_history: bool,
-    /// The file has a sighting written for each event (`provenance`).
-    pub records_relays: bool,
     /// The relays that the census measures.
     pub relays: Relays,
     /// The networks that it dials.
@@ -1187,10 +1182,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         runs_census: limits.runs_census,
         roles,
         stored: rows.stored,
-        seen: rows
-            .seen
-            .as_ref()
-            .map(|s| seen_doc(s, limits.records_relays, now_ms)),
+        seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
         // It is in ClickHouse, which the rows are not: the surface that prints it reads it.
         sightings: Sightings::none(MissingWord::NotRead),
         // `view` fills it: no rule judges it.

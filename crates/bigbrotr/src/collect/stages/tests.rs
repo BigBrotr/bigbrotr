@@ -21,7 +21,6 @@ fn acked(w_ms: i64) -> Ack {
         w_ms,
         rows: 0,
         chain_ms: 300,
-        copies: 0,
         unsure: UnsureBodies::default(),
         locators_ms: 40,
     }

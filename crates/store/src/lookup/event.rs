@@ -1,13 +1,12 @@
-//! `bigbrotr.event/1` (docs/spec/api.md#res-event): the body, the current-state facts of its coordinate, the
-//! provenance of its insert period, its sighting counts, its presence summary and the author's write relays at its
-//! `created_at`.
+//! `bigbrotr.event/1` (docs/spec/api.md#res-event): the body, the current-state facts of its coordinate, its sighting
+//! counts, its presence summary and the author's write relays at its `created_at`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks, Missing,
-    MissingWord, Presence, PresenceWord, Provenance, SightingCounts, Stored, Verified, VerifiedAt,
+    MissingWord, Presence, PresenceWord, SightingCounts, Stored, Verified, VerifiedAt,
     WriteRelayCounts, WriteRelays,
 };
 use bigbrotr_core::nip19::Coordinate;
@@ -17,7 +16,6 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, PubKey, url};
 
 use super::current::{Version, Versions};
-use super::evidence::DAY_MS;
 use super::page::{self, Answer, FirstRelays};
 use super::{Body, FOUND, LookupError, Reads, lists};
 use crate::calendar;
@@ -91,12 +89,13 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// Of an event whose relays are not there, for the cause `word`: its insert period has provenance `off`, or a scan
-    /// found it.
-    pub(super) fn without(word: MissingWord) -> Seen {
+    /// Of an event that a scan found: it does not read where the event is.
+    pub(super) fn not_scanned() -> Seen {
         let missing = ["sightings", "presence", "write_relays"];
         Seen {
-            missing: missing.map(|field| (field.to_owned(), word)).into(),
+            missing: missing
+                .map(|f| (f.to_owned(), MissingWord::NotScanned))
+                .into(),
             ..Seen::default()
         }
     }
@@ -224,56 +223,12 @@ impl Reads<'_> {
         .ok_or(LookupError::NotFound)
     }
 
-    /// The provenance of the insert period of `body` (`config_log`, docs/spec/api.md#res-event): `off` when a period
-    /// with provenance `off` holds some instant of its insert day (the newest row at or before the day's start, or a
-    /// row inside the day) and no change that this installation noticed was written on that day.
-    pub(super) async fn provenance(&self, body: &Body) -> Result<Provenance, Error> {
-        let start = i64::from(body.insert_day) * DAY_MS;
-        let periods: Vec<(i64, String)> = self
-            .query(
-                "SELECT toUnixTimestamp64Milli(at), toString(provenance) FROM bigbrotr.config_log \
-                 WHERE at < fromUnixTimestamp64Milli(?) ORDER BY at",
-            )
-            .bind(start + DAY_MS)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the provenance periods"))?;
-        let first = periods
-            .iter()
-            .rposition(|(at, _)| *at <= start)
-            .unwrap_or(0);
-        let off = periods
-            .get(first..)
-            .unwrap_or_default()
-            .iter()
-            .any(|(_, p)| p == "off");
-        if !off {
-            return Ok(Provenance::All);
-        }
-        // FINAL: a change that is written twice has its least insert day
-        let recorded: u64 = self
-            .query(&format!(
-                "SELECT count() FROM bigbrotr.copy_changes FINAL \
-                 WHERE created_at = {} AND id = unhex('{}') AND import_id = 0 AND insert_day = {}",
-                body.created_at, body.id, body.insert_day
-            ))
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the changes of the insert day"))?;
-        Ok(if recorded > 0 {
-            Provenance::All
-        } else {
-            Provenance::Off
-        })
-    }
-
     /// The document of `body` without its versions and the parts of `Seen`; `at_ms`: the instant that was asked for.
     pub(super) async fn bare(
         &self,
         body: Body,
         at_ms: Option<i64>,
     ) -> Result<EventDoc, LookupError> {
-        let provenance = self.provenance(&body).await?;
         let path = path(&body.id);
         let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)).written(End::First));
         Ok(EventDoc {
@@ -285,7 +240,6 @@ impl Reads<'_> {
                 at: VerifiedAt::Admission,
             },
             insert_day: calendar::date(u64::from(body.insert_day)),
-            provenance,
             sightings: None,
             presence: None,
             write_relays: None,

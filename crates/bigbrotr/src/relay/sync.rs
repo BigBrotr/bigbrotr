@@ -8,7 +8,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use bigbrotr_core::doc::{ProblemType, Provenance, RelayState};
+use bigbrotr_core::doc::{ProblemType, RelayState};
 use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Refusal;
@@ -70,7 +70,7 @@ pub(crate) enum SyncFormat {
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct SyncPlan {
-    /// The ids that this installation saw on the relay in the window, or with `provenance = "off"` all that it has there.
+    /// The ids that this installation saw on the relay in the window.
     pub(crate) local: u64,
     /// The time that the read of the `local` ids took, in milliseconds.
     pub(crate) local_ms: u64,
@@ -84,7 +84,7 @@ pub(crate) struct SyncPlan {
     pub(crate) known: u64,
     /// Those of `need` whose event is asked, in all parts.
     pub(crate) to_ask: u64,
-    /// The ids seen there that the relay no longer has, in all parts; 0 with `provenance = "off"`.
+    /// The ids seen there that the relay no longer has, in all parts.
     pub(crate) have: u64,
     /// The requests by id that bring the bodies of `to_ask`.
     pub(crate) requests: u64,
@@ -108,7 +108,7 @@ pub(crate) struct SyncWindow {
     pub(crate) known: u64,
     /// Those of `need` whose event is asked.
     pub(crate) to_ask: u64,
-    /// The ids seen there that the relay no longer has; 0 with `provenance = "off"`.
+    /// The ids seen there that the relay no longer has.
     pub(crate) have: u64,
     /// The time that the comparison of the part took, in milliseconds.
     pub(crate) ms: u64,
@@ -302,7 +302,6 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         let mut compare = Compare {
             store: &store,
             relay: known.relay,
-            provenance: config.provenance,
             plan: SyncPlan::default(),
             refused: Vec::new(),
         };
@@ -421,7 +420,6 @@ enum Halt {
 struct Compare<'a> {
     store: &'a Store,
     relay: RelayId,
-    provenance: bool,
     plan: SyncPlan,
     refused: Vec<(Refusal, Option<u32>)>,
 }
@@ -438,11 +436,8 @@ impl Compare<'_> {
         let mut left = window;
         while !left.is_empty() {
             let first = Instant::now();
-            let (known, from) = match self.provenance {
-                true => known_copies(self.store, self.relay, left, &kinds, SET_MOST).await?,
-                // Nothing says what the relay gave.
-                false => (Vec::new(), left.t_from),
-            };
+            let (known, from) =
+                known_copies(self.store, self.relay, left, &kinds, SET_MOST).await?;
             self.plan.local_ms = self.plan.local_ms.saturating_add(ms(first));
             let part = Window {
                 t_from: from,
@@ -482,10 +477,6 @@ impl Compare<'_> {
         alone: &mut Alone,
         seconds: &[u64],
     ) -> Result<Result<Ended, Halt>, Error> {
-        let provenance = match self.provenance {
-            true => Provenance::All,
-            false => Provenance::Off,
-        };
         let mut first = Instant::now();
         while let Some(report) = alone.reports.recv().await {
             match report {
@@ -497,7 +488,7 @@ impl Compare<'_> {
                     ..
                 } => {
                     let took = ms(first);
-                    let known = known_ids(self.store, provenance, window, &ids).await?;
+                    let known = known_ids(self.store, window, &ids).await?;
                     let known: BTreeSet<_> = known.iter().map(|k| k.id()).collect();
                     let local = of(seconds.iter().filter(|at| window.contains(**at)).count());
                     let (need, have, known) = (of(ids.len()), of(gone.len()), of(known.len()));

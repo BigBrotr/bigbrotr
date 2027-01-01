@@ -491,11 +491,11 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
             Item::count(key, &name(key), n)
         }
     }));
-    items.extend(doc.events_kept_by_prune.map(|n| {
-        let note = "with no sighting, not counted";
+    items.extend(doc.events_left_by_restore.map(|n| {
+        let note = "with no copy, not counted";
         Item::fact(
-            "events_kept_by_prune",
-            format!("events kept by prune {} ({note})", thousands(n)),
+            "events_left_by_restore",
+            format!("events left by a restore {} ({note})", thousands(n)),
             format!("{n}\t{note}"),
         )
     }));

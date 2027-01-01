@@ -194,8 +194,7 @@ mod chain {
     // relay, method, with_auth, noticed_at, the level of the body, and the epoch's `insert_day`; a copy of an id stored by an earlier
     // epoch is not in it. A second try of the same epoch leaves the same one row. After the transaction no row is left,
     // and none after the epoch is sent again after its ack. An epoch with no body row, held after the same step, writes
-    // none; that of an epoch with provenance `off` (bodies, no copy) names each body once with relay 0, for its
-    // `by_arrival` row. Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the
+    // none. Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the
     // test made.
     #[tokio::test]
     async fn journal_row_until_acknowledged() {
@@ -236,9 +235,7 @@ mod chain {
         w.commit(&epoch).await.unwrap();
         assert!(journal(&db).await.is_empty());
 
-        // Epoch 3 has no body row; epoch 4 has bodies with provenance off. Both are held after `events` and
-        // `copy_changes`, at `readings`.
-        let more = synthetic(80);
+        // Epoch 3 has no body row. It is held after `events` and `copy_changes`, at `readings`.
         let mut known = walk(3, &[], &relays, 3_000);
         for e in now {
             known.push(
@@ -246,23 +243,11 @@ mod chain {
                 Seen::Known { sig8: None },
             );
         }
-        let off = walk_off(4, &more[60..], &relays, 4_000);
         refuse(&db, "readings").await;
         assert!(w.commit(&known).await.is_err());
         assert!(journal(&db).await.is_empty());
-        assert!(w.commit(&off).await.is_err());
-        let rows = journal(&db).await;
-        let named: Vec<_> = rows.iter().map(|r| (r.0, r.3.len())).collect();
-        assert_eq!(named, [(4, 20)]);
-        let bodies: BTreeSet<Journaled> = more[60..]
-            .iter()
-            .map(|e| (e.kind.0, e.pubkey.0, e.created_at, e.id.0, 0, 0, 0, 0, 30))
-            .collect();
-        assert_eq!(rows[0].3.iter().copied().collect::<BTreeSet<_>>(), bodies);
-        assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 80);
         allow(&db, "readings").await;
         w.commit(&known).await.unwrap();
-        w.commit(&off).await.unwrap();
         assert!(journal(&db).await.is_empty());
     }
 
@@ -349,8 +334,7 @@ mod chain {
     // Property: each body that an epoch stored before a kill (its `ids` rows refused, then the writer dropped)
     // arrives above every number that a walk by arrival has passed: under the number of the epoch while it is open, and
     // under a new one once maintain released it and a later epoch was acknowledged. A completion that stops at
-    // `by_arrival` keeps the journal row under an open number, so the next one ends the work. The same with provenance
-    // `off`, where the bodies have no copy. Source of truth: the ids of the epoch, `end_of_walk` read before the
+    // `by_arrival` keeps the journal row under an open number, so the next one ends the work. Source of truth: the ids of the epoch, `end_of_walk` read before the
     // completion, and `by_arrival`, `events`, `copies` and `open_epoch` read by SQL.
     #[tokio::test]
     async fn cut_epoch_arrives_on_the_walk() {
@@ -364,17 +348,13 @@ mod chain {
                 ..Inputs::default()
             })
         };
-        let events = synthetic(4 * BODIES);
-        let cases = [(false, false), (true, false), (false, true), (true, true)];
-        for ((released, off), events) in cases.into_iter().zip(events.chunks(BODIES)) {
-            let case = format!("released {released}, provenance off {off}");
+        let events = synthetic(2 * BODIES);
+        for (released, events) in [false, true].into_iter().zip(events.chunks(BODIES)) {
+            let case = format!("released {released}");
             let number = open_epoch::take(db.postgres(), live, SEAL_MS)
                 .await
                 .unwrap();
             let mut epoch = testkit::epoch(number);
-            if off {
-                testkit::provenance_off(&mut epoch);
-            }
             for e in events {
                 epoch.push(known_copy_at(e, relays[0], 1, Level::Full), Seen::New);
             }
@@ -402,8 +382,7 @@ mod chain {
             allow(&db, "by_arrival").await;
             let done = start().await.complete_journal().await.unwrap();
             assert_eq!(done.len(), 1, "{case}");
-            let copies = if off { 0 } else { BODIES };
-            assert_eq!(done[0].copies, u64::try_from(copies).unwrap(), "{case}");
+            assert_eq!(done[0].copies, u64::try_from(BODIES).unwrap(), "{case}");
             assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
             assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
 
@@ -432,7 +411,7 @@ mod chain {
             assert_eq!(end, Some(next), "{case}");
         }
         // A body of a released number arrived under it, and arrives again under the new one.
-        for (table, times) in [("events", 4), ("by_arrival", 6)] {
+        for (table, times) in [("events", 2), ("by_arrival", 3)] {
             let rows = format!("SELECT count() FROM {table} FINAL");
             assert_eq!(ch_count(&db, &rows).await, times * 10, "{table}");
         }
@@ -1072,14 +1051,12 @@ mod chain {
         }
     }
 
-    /// The epoch 2 of the stale writer A in the foreign-row tests: with bodies and their copies, with no row at all
-    /// and so no journal row (`Idle`, the epoch of an idle writer), or with bodies that have no copy
-    /// (`ProvenanceOff`).
+    /// The epoch 2 of the stale writer A in the foreign-row tests: with bodies and their copies, or with no row at all
+    /// and so no journal row (`Idle`, the epoch of an idle writer).
     #[derive(Clone, Copy, Debug)]
     enum Stale {
         Bodies,
         Idle,
-        ProvenanceOff,
     }
 
     impl Stale {
@@ -1087,7 +1064,6 @@ mod chain {
             match self {
                 Stale::Bodies => walk(2, events, relays, 3_000),
                 Stale::Idle => testkit::epoch(2),
-                Stale::ProvenanceOff => walk_off(2, events, relays, 3_000),
             }
         }
     }
@@ -1113,15 +1089,15 @@ mod chain {
     }
 
     // Property: a writer that opened before another writer journaled an epoch of the number it is about to write never
-    // replaces or deletes that row, whether its own epoch has a journal row, is the empty epoch of an idle writer, or
-    // has bodies with no copy: once the other writer has ended and the lock is free again, its commit of that
+    // replaces or deletes that row, whether its own epoch has a journal row or is the empty epoch of an idle writer:
+    // once the other writer has ended and the lock is free again, its commit of that
     // epoch is refused (`stale_refused`: by the fence, or by the foreign row when the fence lets it through), no body
     // of its epoch sent and no `batch` row, the foreign row stays whole, and the completion writes the copies of
     // its bodies. Source of truth: `pg_terminate_backend`, the lock taken by a second store, and `events`,
     // `copies`, `batch`, `epoch_journal` and `pg_locks` read with SQL.
     #[tokio::test]
     async fn stale_writer_keeps_a_foreign_journal_row() {
-        for (stale, kept) in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff]
+        for (stale, kept) in [Stale::Bodies, Stale::Idle]
             .into_iter()
             .flat_map(|s| [(s, false), (s, true)])
         {
@@ -1207,7 +1183,7 @@ mod chain {
     // and `events`, `copies`, `batch` and `epoch_journal` read with SQL.
     #[tokio::test]
     async fn transaction_retry_keeps_a_foreign_journal_row() {
-        for (stale, kept) in [Stale::Bodies, Stale::Idle, Stale::ProvenanceOff]
+        for (stale, kept) in [Stale::Bodies, Stale::Idle]
             .into_iter()
             .flat_map(|s| [(s, false), (s, true)])
         {

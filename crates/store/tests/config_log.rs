@@ -1,19 +1,17 @@
 //! `config_log`: the row of each collect start (docs/spec/data.md#small-record).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::config_log::{ConfigStart, policy};
 use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::testkit::TempDb;
 
-/// The rows of `config_log` by SQL, in the order of time: time ms, hash in hex, provenance word, levels text, since,
-/// networks.
-async fn rows(db: &TempDb) -> Vec<(i64, String, String, String, u64, String)> {
+/// The rows of `config_log` by SQL, in the order of time: time ms, hash in hex, levels text, since, networks.
+async fn rows(db: &TempDb) -> Vec<(i64, String, String, u64, String)> {
     db.clickhouse()
         .query(
-            "SELECT toUnixTimestamp64Milli(at), lower(hex(config_hash)), toString(provenance), levels, since, \
+            "SELECT toUnixTimestamp64Milli(at), lower(hex(config_hash)), levels, since, \
              arrayStringConcat(networks, ' ') FROM config_log ORDER BY at",
         )
         .fetch_all()
@@ -22,12 +20,11 @@ async fn rows(db: &TempDb) -> Vec<(i64, String, String, String, u64, String)> {
 }
 
 // Property: each call as the ClickHouse user `collect` writes one `config_log` row with the given time, hash,
-// provenance, levels, networks and `since`, the largest number too, read back by SQL: two starts give two rows, `all`
-// then `off`. Race: a second start with the same time and hash (two starts in one ms) is a row of its own, never merged
+// levels, networks and `since`, the largest number too, read back by SQL. Race: a second start with the same time and hash (two starts in one ms) is a row of its own, never merged
 // away. Hostile: levels whose strings hold quotes, a backslash, control bytes, a NUL and non-ASCII come back byte for
 // byte as JSON text. Restricted: the user `reader` has no INSERT, and its call fails with nothing written.
 // Source of truth: the values the test passed, written out here (the hash as hex, the levels as the JSON text that
-// serde_json gives), and docs/spec/data.md#small-record (one row per collect start; the `Enum8` words `all`, `off`).
+// serde_json gives), and docs/spec/data.md#small-record (one row per collect start).
 #[tokio::test]
 async fn config_log_rows_as_collect() {
     let db = TempDb::new().await;
@@ -35,7 +32,6 @@ async fn config_log_rows_as_collect() {
     let first = ConfigStart {
         at_ms: 1_765_000_000_123,
         config_hash: [0xab; 32],
-        provenance: Provenance::All,
         levels: serde_json::json!({ "default": "full", "1": "full", "4": "skip" }),
         since: 0,
         networks: vec![Network::Tor, Network::Clearnet],
@@ -46,7 +42,6 @@ async fn config_log_rows_as_collect() {
     let second = ConfigStart {
         at_ms: 1_765_000_600_000,
         config_hash: hash,
-        provenance: Provenance::Off,
         levels: serde_json::json!({ "default": "meta", "o'k\\\"\u{0}\u{1b}ñ": "lean" }),
         since: u64::MAX,
         networks: vec![Network::Clearnet],
@@ -60,11 +55,10 @@ async fn config_log_rows_as_collect() {
     assert!(refused.to_string().contains("ACCESS_DENIED"), "{refused}");
 
     let hex = |h: &[u8; 32]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let want = |s: &ConfigStart, word: &str| {
+    let want = |s: &ConfigStart| {
         (
             s.at_ms,
             hex(&s.config_hash),
-            word.to_owned(),
             s.levels.to_string(),
             s.since,
             s.networks
@@ -75,19 +69,12 @@ async fn config_log_rows_as_collect() {
         )
     };
     let got = rows(&db).await;
+    assert_eq!(got, [want(&first), want(&second), want(&second)]);
     assert_eq!(
-        got,
-        [
-            want(&first, "all"),
-            want(&second, "off"),
-            want(&second, "off")
-        ]
-    );
-    assert_eq!(
-        got[1].3,
+        got[1].2,
         r#"{"default":"meta","o'k\\\"\u0000\u001bñ":"lean"}"#
     );
-    let back: serde_json::Value = serde_json::from_str(&got[1].3).unwrap();
+    let back: serde_json::Value = serde_json::from_str(&got[1].2).unwrap();
     assert_eq!(back, second.levels);
 }
 
@@ -115,7 +102,6 @@ async fn the_coverage_rests_on_the_last_start() {
     let start = |at_ms: u64, since: u64, levels: serde_json::Value| ConfigStart {
         at_ms: i64::try_from(at_ms).unwrap(),
         config_hash: [0; 32],
-        provenance: Provenance::All,
         levels,
         since,
         networks: vec![Network::Clearnet],

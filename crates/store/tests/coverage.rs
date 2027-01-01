@@ -61,7 +61,7 @@ async fn what_a_relay_gives_live() {
         (1, "live", 240 * 60, 216 * 60, 9_000_000),
         (2, "live", 30 * 60, 6 * 60, 2_400),
         (3, "live", 30, 0, 1_000),
-        (4, "req", 30 * 60, 6 * 60, 2_400),
+        (4, "past", 30 * 60, 6 * 60, 2_400),
     ] {
         db.clickhouse()
             .query(&format!(

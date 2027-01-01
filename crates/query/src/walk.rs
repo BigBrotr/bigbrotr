@@ -139,7 +139,7 @@ pub(crate) struct Body {
 pub(crate) struct Beside {
     marks: Marks,
     /// With `with=relays` alone.
-    relays: Option<Option<Vec<SeenOn>>>,
+    relays: Option<Vec<SeenOn>>,
 }
 
 impl Item for Body {

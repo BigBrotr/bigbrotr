@@ -239,9 +239,9 @@ impl Query {
                 return Err(ReadError::RelayWaits { url: url.clone() });
             }
             let mut doc = read.map_err(|e| found.refused(e))?;
-            let word = self.lacks_requests(doc.presence.as_ref(), *rest).await;
+            let word = self.lacks_requests(Some(&doc.presence), *rest).await;
             if let Some(word) = word.map_err(|e| found.refused(e))? {
-                doc.presence = doc.presence.map(Presence::without_requests);
+                doc.presence = doc.presence.without_requests();
                 let field = "presence.gone_by_cause.deleted".to_owned();
                 doc.missing.0.push((field, word));
             }
@@ -286,10 +286,6 @@ impl Query {
                 let word = known.err().unwrap_or(MissingWord::NotYet);
                 missing.0.push((field.to_owned(), word));
             }
-        }
-        if items.iter().any(|i| i.relays == Some(None)) {
-            let field = "items.relays".to_owned();
-            missing.0.push((field, MissingWord::NotRecorded));
         }
         missing
     }

@@ -58,7 +58,6 @@ pub(super) struct Listed {
     pub(super) traffic: LiveTraffic,
     /// `[collect] auth` is on: the actors have a key to answer a challenge with.
     pub(super) auth: bool,
-    pub(super) provenance: bool,
 }
 
 impl Listed {

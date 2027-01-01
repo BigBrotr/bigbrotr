@@ -37,7 +37,7 @@ struct Active {
     max_block_number: i64,
 }
 
-/// A partition that a drop of `prune_log` (`months`, `provenance`, `keep`) names, with the time of its last version.
+/// A partition that a drop of `prune_log` (`months`, `keep`) names, with the time of its last version.
 #[derive(clickhouse::Row, Deserialize)]
 struct Dropped {
     tbl: String,
@@ -72,7 +72,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
         .query(
             "SELECT tbl, month, toUnixTimestamp64Milli(updated) AS updated_ms FROM prune_log FINAL \
              ARRAY JOIN tables AS tbl ARRAY JOIN JSONExtract(arg, 'Array(UInt32)') AS month \
-             WHERE what IN ('months', 'provenance', 'keep')",
+             WHERE what IN ('months', 'keep')",
         )
         .fetch_all()
         .await

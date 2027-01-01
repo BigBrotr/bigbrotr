@@ -69,7 +69,7 @@ impl Drop for Folder {
     }
 }
 
-/// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
+/// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row, a
 /// `prune_log` row `done`, an import with id 3, a run of the ranking and 3 random rows in each table
 /// of `RANDOM`: every record table holds rows.
 pub(crate) async fn seeded() -> TempDb {
@@ -79,7 +79,7 @@ pub(crate) async fn seeded() -> TempDb {
     record(&a, &events).await;
     let ch = a.clickhouse();
     for sql in [
-        "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",
+        "INSERT INTO config_log (at, config_hash, levels) VALUES (now64(3) - 86400 * 400, '', '{}')",
         "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
          VALUES (1, now64(3), 'months', '[]', [], 'done', 3, 0, now64(3))",
         "INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')",
@@ -559,11 +559,9 @@ async fn refuses_non_empty() {
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no copy, as one written
 // after `copy_changes` was copied and before `events`: restore removes it and counts it
 // in `orphans_removed`. It looks for them in parts that fit half the memory of ClickHouse, at most 8 GB, as `doctor` does, so
-// a large day does not stop a restore at its end. The events that have no copy by design
-// stay, and `doctor` counts 0 `events_without_copy` and exits 0: one on a later insert day
-// whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
-// copies `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
-// `off` row planted with them, the rows of the two prunes, and the cut (`epoch.insert_day` of the manifest).
+// a large day does not stop a restore at its end. An event of the
+// same day that `prune_kept` names stays, and `doctor` counts 0 `events_without_copy` and exits 0. Source of truth: the
+// two events planted here in the pause of the backup, and the cut (`epoch.insert_day` of the manifest).
 //
 // Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and an import written into
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
@@ -583,21 +581,13 @@ async fn rows_written_during_the_backup() {
         .await
         .unwrap()
         .get(0);
-    let [orphan, later, kept, pruned] = [DEC + 50_000, DEC + 60_000, DEC + 70_000, NOV + 50_000]
-        .map(|at| synthetic_at(1, at).remove(0));
-    let off_from_ms = (i64::from(cut) + 1) * 86_400_000;
-    for sql in [
-        format!(
-            "INSERT INTO prune_kept SELECT 202412, {cut}, {}, unhex('{}')",
-            kept.created_at,
-            hex::encode(kept.id.0)
-        ),
-        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
-         VALUES (2, now64(3), 'provenance', '[202411]', [], 'done', 3, 0, now64(3))"
-            .to_owned(),
-    ] {
-        a.clickhouse().query(&sql).execute().await.unwrap();
-    }
+    let [orphan, kept] = [DEC + 50_000, DEC + 70_000].map(|at| synthetic_at(1, at).remove(0));
+    let named = format!(
+        "INSERT INTO prune_kept SELECT 202412, {cut}, {}, unhex('{}')",
+        kept.created_at,
+        hex::encode(kept.id.0)
+    );
+    a.clickhouse().query(&named).execute().await.unwrap();
     let waits = "INSERT INTO alias_journal (test) VALUES ('{}') RETURNING id";
     for id in [1i64, 2] {
         let given: i64 = a.postgres().query_one(waits, &[]).await.unwrap().get(0);
@@ -605,12 +595,7 @@ async fn rows_written_during_the_backup() {
     }
     let plant = async {
         a.postgres().query_one(waits, &[]).await.unwrap();
-        for (e, insert_day) in [
-            (&orphan, cut),
-            (&later, cut + 1),
-            (&kept, cut),
-            (&pruned, cut),
-        ] {
+        for e in [&orphan, &kept] {
             a.clickhouse()
                 .query(
                     "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
@@ -624,17 +609,11 @@ async fn rows_written_during_the_backup() {
                 .bind(e.tags.clone())
                 .bind(e.content.clone())
                 .bind(u32::try_from(e.content.len()).unwrap())
-                .bind(insert_day)
+                .bind(cut)
                 .execute()
                 .await
                 .unwrap();
         }
-        a.clickhouse()
-            .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (fromUnixTimestamp64Milli(?), '', 'off', '{}')")
-            .bind(off_from_ms)
-            .execute()
-            .await
-            .unwrap();
         for sql in [
             "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
@@ -678,7 +657,7 @@ async fn rows_written_during_the_backup() {
 
     t.case("an event without copy");
     t.eq(doc.orphans_removed, 1);
-    let planted = [&orphan, &later, &kept, &pruned].map(|e| hex::encode(e.id.0));
+    let planted = [&orphan, &kept].map(|e| hex::encode(e.id.0));
     let left: Vec<String> = b
         .clickhouse()
         .query("SELECT lower(hex(id)) FROM events WHERE has(?, lower(hex(id))) ORDER BY indexOf(?, lower(hex(id)))")
@@ -689,7 +668,7 @@ async fn rows_written_during_the_backup() {
         .unwrap();
     t.eq(&left[..], &planted[1..]);
 
-    // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
+    // The event that stays is no fault, and the restore left no other, so `doctor` exits 0 on this record
     // (docs/spec/deploy.md#restore, step 9).
     // Every day: no day job has stored a check of the closed ones.
     let doctor = async || {
@@ -867,15 +846,9 @@ struct Cli {
 /// The insert day of the cut of the backups of `old_and_new`: 2026-12-10.
 const CUT: i32 = 20_797;
 
-/// A record of one profile (kind 0) that arrived 30 days before the cut and one that arrived on its day, under
-/// provenance `all`.
+/// A record of one profile (kind 0) that arrived 30 days before the cut and one that arrived on its day.
 async fn old_and_new() -> (TempDb, Event, Event) {
     let a = TempDb::new().await;
-    a.clickhouse()
-        .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (toDateTime64('2026-01-01', 3, 'UTC'), '', 'all', '{}')")
-        .execute()
-        .await
-        .unwrap();
     let keys = keys();
     let profile = |i: usize, at| signed(&keys[i], at, Kind(0), Vec::new(), "{}".to_owned());
     let (old, new) = (profile(0, NOV), profile(1, DEC));
@@ -893,11 +866,6 @@ async fn old_and_new() -> (TempDb, Event, Event) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cut_is_the_day_of_the_lane_behind() {
     let a = TempDb::new().await;
-    a.clickhouse()
-        .query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (toDateTime64('2026-01-01', 3, 'UTC'), '', 'all', '{}')")
-        .execute()
-        .await
-        .unwrap();
     commit(&a, 1, &synthetic_at(1, NOV), CUT - 1).await;
     commit(&a, 3, &synthetic_at(1, DEC), CUT).await;
     // The mark as the first take of the collect lock leaves it: `migrate` sets it where collect never ran.

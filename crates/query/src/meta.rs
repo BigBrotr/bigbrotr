@@ -7,9 +7,8 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::{
     AccessMode, BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf,
     CollectionRole, CollectionScope, EngineSchemas, IdentityWords, ImportRun, Link, MetaDoc,
-    MetaFormat, Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankStatus,
-    RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState,
-    Surfaces,
+    MetaFormat, Network, Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankStatus, RankSurface,
+    RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState, Surfaces,
 };
 use bigbrotr_core::time::created_month;
 use bigbrotr_store::Engine;
@@ -88,7 +87,6 @@ struct Recorded {
 struct Start {
     ms: i64,
     hash: String,
-    is_off: bool,
     levels: String,
     since: u64,
     networks: Vec<String>,
@@ -218,7 +216,7 @@ impl Query {
 
     async fn recorded(&self, rest: Rest) -> Result<Recorded, LookupError> {
         let starts = "SELECT toUnixTimestamp64Milli(at) AS ms, substring(lower(hex(config_hash)), 1, 12) AS hash, \
-                      toBool(provenance = 'off') AS is_off, levels, since, networks \
+                      levels, since, networks \
                       FROM bigbrotr.config_log ORDER BY at";
         let starts = self
             .read(starts, "periods of the configuration", rest)
@@ -263,11 +261,6 @@ fn periods(starts: Vec<Start>) -> Vec<CollectPeriod> {
             from_ms: start.ms,
             to_ms: None,
             config_hash: start.hash,
-            provenance: if start.is_off {
-                Provenance::Off
-            } else {
-                Provenance::All
-            },
             since: asked_from(start.since),
             networks: start.networks.iter().filter_map(|n| network(n)).collect(),
             levels: serde_json::from_str::<BTreeMap<_, _>>(&start.levels).unwrap_or_default(),

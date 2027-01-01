@@ -916,9 +916,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let Some(n) = &doc.seen else {
         // Without collect, or before it has written, an import can have brought all there is.
         // An installation that never collected and imported has no such line.
-        let why = doc.sightings.no_count();
-        let number = doc.sightings.number();
-        let some = number.is_some_and(|(_, n)| n > 0) || why == Some(MissingWord::NotRecorded);
+        let some = doc.sightings.number().is_some_and(|(_, n)| n > 0);
         let of = doc.imported.as_ref().map_or("", |_| " from relays");
         let nothing = doc.collects.then(|| format!("nothing{of} yet"));
         let facts: Vec<String> = events.into_iter().chain(nothing).collect();
@@ -934,12 +932,11 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         return;
     };
     let mut facts: Vec<String> = events.into_iter().collect();
-    let on = n.relays.map(|of| relays(style, of.into()));
+    let on = relays(style, n.relays.into());
     if doc.imported.is_some() {
         // the first number is what the archive holds, with what was imported
-        let from = on.unwrap_or_else(|| "relays".to_owned());
-        facts.push(format!("{} from {from}", short(n.events)));
-    } else if let (Some(of), Some(on)) = (facts.first_mut(), on) {
+        facts.push(format!("{} from {on}", short(n.events)));
+    } else if let Some(of) = facts.first_mut() {
         of.push_str(&format!(" on {on}"));
     }
     facts.extend(match first {

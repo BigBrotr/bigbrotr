@@ -120,8 +120,6 @@ pub(crate) struct Config {
     pub(crate) networks: Vec<Network>,
     pub(crate) since: Since,
     pub(crate) keep: Keep,
-    /// `provenance = "all"`: one sighting per relay and event; `"off"`: none.
-    pub(crate) provenance: bool,
     /// `default` and `[collect.kinds]`.
     pub(crate) kinds: Kinds,
     pub(crate) max_event_size: u64,
@@ -187,7 +185,6 @@ impl Default for Config {
             networks: vec![Network::Clearnet],
             since: Since::All,
             keep: Keep::default(),
-            provenance: true,
             kinds: Kinds::default(),
             max_event_size: MAX_EVENT_SIZE,
             auth: false,
@@ -400,8 +397,6 @@ pub(crate) struct FromKeys {
     pub(crate) collects: bool,
     /// `Config::runs_census`.
     pub(crate) runs_census: bool,
-    /// `provenance = "all"`: each event is stored with the relays that gave it.
-    pub(crate) provenance: bool,
     /// `[collect] relays`: the relays that collect reads and the census measures.
     pub(crate) relays: lookup::Relays,
     /// `[collect] networks`: the networks that they dial.
@@ -471,7 +466,6 @@ impl FromKeys {
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
             runs_census: config.runs_census(),
-            provenance: config.provenance,
             relays: config.measured(),
             networks: config.networks.clone(),
             bandwidth: config.bandwidth,
@@ -507,7 +501,6 @@ impl FromKeys {
                 .history
                 .as_ref()
                 .is_none_or(|kinds| !kinds.is_empty()),
-            records_relays: self.provenance,
             relays: self.relays.clone(),
             networks: self.networks.clone(),
             disk: crate::machine::data_volume,
@@ -629,7 +622,7 @@ pub(crate) struct Finding {
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
-    /// `duplicate-relay`, `out-of-live`, `history-pool`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
+    /// `duplicate-relay`, `out-of-live`, `history-pool`, `transfer`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
     /// `relay-state`, `machine-memory`, `keep-floor`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
@@ -1546,21 +1539,6 @@ impl File {
             }
         }
         (kinds.len() == list.len()).then_some(SearchKinds::List(kinds))
-    }
-
-    fn provenance(&mut self, item: &Item<'_>) -> Option<bool> {
-        match item.get_ref() {
-            DeValue::String(s) if s == "all" => Some(true),
-            DeValue::String(s) if s == "off" => Some(false),
-            _ => {
-                let message = format!(
-                    "provenance = {}: write \"all\" (a sighting per relay and event) or \"off\" (none)",
-                    self.written(item)
-                );
-                self.error_at("collect.provenance", item.span().start, "type", message);
-                None
-            }
-        }
     }
 
     /// A level: `"full"`, `"lean"`, `"meta"` or `"skip"`. `shown` is the key as the message writes it.

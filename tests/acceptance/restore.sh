@@ -157,11 +157,8 @@ for t in samples transitions; do
 done
 
 # 4. The events that restore removed are those of docs/spec/data.md#after-a-restore: written from the insert day of the cut
-# on, with no restored sighting; the rule holds for days with the provenance `all`.
+# on, with no restored sighting.
 check "$(ch "$b" "SELECT count() FROM bigbrotr.config_log")" ">" 0 "rows of config_log"
-check "$(ch "$b" "SELECT count() FROM bigbrotr.config_log WHERE toString(provenance) != 'all'
-                  AND at >= (SELECT max(at) FROM bigbrotr.config_log WHERE at <= toDateTime64($cut * 86400, 3, 'UTC'))")" == 0 \
-  "settings from the cut on with another provenance than all"
 orphan="insert_day >= $cut AND (created_at, id) NOT IN (SELECT created_at, id FROM bigbrotr.sightings WHERE insert_day >= $cut)"
 check "$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE $orphan")" == 0 "visible events from the cut on with no sighting"
 check "$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE NOT _row_exists AND NOT ($orphan) SETTINGS apply_deleted_mask = 0")" == 0 "hidden events that have a sighting or are older than the cut"

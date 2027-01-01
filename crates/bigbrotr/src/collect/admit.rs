@@ -14,7 +14,6 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::reading::{LooksAt, Reason};
 use bigbrotr_core::verify::Admitted;
@@ -141,8 +140,6 @@ pub(super) struct Admission {
     pub(super) tally: stages::Tally,
     /// `None`: the connections of collect give no `checks` rows.
     pub(super) evidence: Option<Evidence>,
-    /// Whether the record says which relay had what.
-    pub(super) provenance: bool,
     /// The time of the seal of an epoch and of W.
     pub(super) clock: Arc<dyn Clock>,
     /// The cold rows of each lane, with the `pinned` time of each relay.
@@ -172,7 +169,7 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
 /// The reads of the role, as the user of the store, each sent again until ClickHouse answers. They take the store whole:
 /// each asks PostgreSQL for a running import, and its one connection answers in the order asked, so a long read of the
 /// history runner would hold every copy of history, and its bytes with it.
-pub(super) fn reads_of(store: Store, provenance: Provenance) -> Reads {
+pub(super) fn reads_of(store: Store) -> Reads {
     let store = Arc::new(store);
     let (of_listed, of_had) = (Arc::clone(&store), Arc::clone(&store));
     let failed = "known read failed; read again after the wait";
@@ -180,7 +177,7 @@ pub(super) fn reads_of(store: Store, provenance: Provenance) -> Reads {
         bodies: Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
             let store = Arc::clone(&store);
             Box::pin(async move {
-                let known = || known::stored(&store, provenance, &keys);
+                let known = || known::stored(&store, &keys);
                 let known = retry(keys.len(), failed, known).await;
                 let levels = || fallback::resolve_levels(&store, &refetched);
                 (known, retry(refetched.len(), failed, levels).await)
@@ -189,7 +186,7 @@ pub(super) fn reads_of(store: Store, provenance: Provenance) -> Reads {
         listed: Arc::new(move |window, ids: Vec<EventId>| {
             let store = Arc::clone(&of_listed);
             Box::pin(async move {
-                let known = || known::known_ids(&store, provenance, window, &ids);
+                let known = || known::known_ids(&store, window, &ids);
                 retry(ids.len(), failed, known).await
             })
         }),
@@ -495,7 +492,7 @@ impl Stage {
         Stage {
             chains,
             w_ms: 0,
-            readings: Readings::new(admission.provenance),
+            readings: Readings::default(),
             last_end_ms: 0,
             map: admission.map,
             tags: BTreeMap::new(),

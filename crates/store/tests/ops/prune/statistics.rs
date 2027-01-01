@@ -150,8 +150,7 @@ async fn a_month_goes_into_the_record() {
     }
 }
 
-// Property: `prune --before` copies each month apart, also the time before 2020, and `prune --provenance`, which takes no
-// event, copies none. A second removal of a month, after events of it came again, keeps the copy of a table that lost rows
+// Property: `prune --before` copies each month apart, also the time before 2020. A second removal of a month, after events of it came again, keeps the copy of a table that lost rows
 // since and waits for its rebuild, and names the table. Once the table is whole again a removal copies its rows as they are
 // then and leaves no row of the first copy. Source of truth: docs/spec/data.md#prune-stats, the rows written here.
 #[tokio::test]
@@ -160,16 +159,6 @@ async fn the_newest_copy_counts() {
     let done = today();
     rows(&db, &TABLES[0]).await;
     built(&db, SPAN, done, 3).await;
-    let gone = Action::Provenance {
-        month: month("2024-12"),
-        since: History::LiveOnly,
-        copies: None,
-    };
-    let doc = prune::apply(db.store(), gone, Some("2024-12"), false)
-        .await
-        .unwrap();
-    assert!(doc.not_counted_by.is_empty(), "{:?}", doc.not_counted_by);
-    assert_eq!(of(&db, SPAN).await, []);
 
     let sql = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
     // the rows of the next day are in place, and the checkpoint does not name it yet

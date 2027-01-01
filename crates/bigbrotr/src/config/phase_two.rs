@@ -230,16 +230,6 @@ impl File {
         if let Some((key, rule, message)) = live_above_the_cap(derived).filter(|_| collects) {
             self.warn(key, rule, message);
         }
-        if !config.provenance {
-            self.warn(
-                "collect.provenance",
-                "provenance",
-                "provenance = \"off\": no per-relay NIP-77 sets; each full audit round downloads the ids of every \
-                 relay again (about 3.1 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival \
-                 spread will show \"not recorded\""
-                    .into(),
-            );
-        }
     }
 
     /// The parts of `memory` fit in it together (docs/spec/config.md#shares).
@@ -499,10 +489,6 @@ impl File {
             plain("collect.networks", json!(networks)),
             plain("collect.since", json!(derived.since.to_string())),
             plain("collect.keep", json!(config.keep.written)),
-            plain(
-                "collect.provenance",
-                json!(if config.provenance { "all" } else { "off" }),
-            ),
             plain("collect.default", level(&kinds.default)),
             plain(
                 "collect.content_max",

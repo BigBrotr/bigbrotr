@@ -105,12 +105,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["from_ms", "to_ms", "config_hash", "provenance", "levels"],
+        "required": ["from_ms", "to_ms", "config_hash", "levels"],
         "properties": {
           "from_ms": { "type": "integer" },
           "to_ms": { "description": "null: in force at the cut.", "type": ["integer", "null"] },
           "config_hash": { "type": "string", "pattern": "^[0-9a-f]{12}$" },
-          "provenance": { "enum": ["all", "off"] },
           "levels": { "description": "The level of each kind rule.", "type": "object" }
         }
       }
@@ -131,7 +130,7 @@
         "additionalProperties": false,
         "required": ["gone", "by", "months", "kinds", "before", "to", "last_ms"],
         "properties": {
-          "gone": { "description": "events: with their copies; copies: their events are there; content: what the level to does not keep.", "enum": ["events", "copies", "content"] },
+          "gone": { "description": "events: with their copies; content: what the level to does not keep.", "enum": ["events", "content"] },
           "by": { "description": "What named the rows; import: an import that was undone; mark: deleted, expired or vanished.", "enum": ["month", "kind", "author", "id", "import", "mark"] },
           "months": { "description": "Of month: the months of created_at; 1970-01 is every time before 2020, 2040-01 every one from 2040.", "type": ["array", "null"], "minItems": 1, "items": { "$ref": "#/$defs/month" } },
           "kinds": { "description": "Of kind: the kinds.", "type": ["array", "null"], "minItems": 1, "items": { "type": "integer", "minimum": 0, "maximum": 65535 } },

@@ -11,7 +11,6 @@ use tokio::time::{Instant, timeout_at};
 
 use super::day::{Day, Limits, ROWS, over, read_before, unread_folder};
 use super::{Cut, Key};
-use crate::ops::must_have_copy;
 use crate::ops::prune::kept;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -61,8 +60,7 @@ struct Body {
 
 /// What the record has under the keys of some bodies.
 struct Stored {
-    /// Per body, whether it must have a copy: it is of an open day, with provenance `all`, and no prune took its
-    /// copies.
+    /// Per body, whether it must have a copy: it is of an open day, and no restore left it without one.
     bodies: HashMap<Key, bool>,
     /// Per event with a copy, whether its first one is of an open day.
     copies: HashMap<Key, bool>,
@@ -239,9 +237,8 @@ async fn stored(
     let ch = store.clickhouse();
     let stored: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, insert_day > {after}{} AND {} AND {} FROM events WHERE {}",
+            "SELECT created_at, id, insert_day > {after}{} AND {} FROM events WHERE {}",
             read_before(unread),
-            must_have_copy(),
             kept::unnamed(&format!("created_at IN ({times})")),
             any(&|b| format!(
                 "(kind = {} AND pk4 = unhex('{}') AND startsWith(pubkey, unhex('{}')) AND {})",

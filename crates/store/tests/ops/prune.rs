@@ -1,6 +1,6 @@
 //! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
 //! after a kill, the `removed` marker as `event_copies` reads it, a second prune and collect beside it, and the SQL
-//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kinds [--to]`, `--author`, `--id`). The record
+//! users that may not drop; then the forms of v0.5 (`--kinds [--to]`, `--author`, `--id`). The record
 //! is planted through the writer and with SQL written here; the checks read the engine (`system.parts`, the tables,
 //! `prune_log`, `job`) with SQL written here.
 
@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::Admitted;
@@ -460,7 +459,6 @@ async fn refuses_while_since_asks() {
     let cmd = OpsCmd::Prune(Args {
         before: Some(month(M)),
         import: None,
-        provenance: false,
         kinds: None,
         marked: false,
         to: None,
@@ -469,7 +467,6 @@ async fn refuses_while_since_asks() {
         dry_run: false,
         confirm: Some(M.to_owned()),
         since: None,
-        copies: None,
         stores: None,
     });
     assert_eq!(cmd.run(db.store()).await.unwrap_err().exit_code(), 2);
@@ -2215,7 +2212,7 @@ async fn import_removes_one_run() {
         (run.source.as_deref(), run.day.as_deref()),
         (Some("jsonl:2"), Some("2026-12-12"))
     );
-    assert_eq!((run.copies, run.events_kept), (12, 0));
+    assert_eq!(run.copies, 12);
     let logged = "copy_changes,events".to_owned();
     assert_eq!(
         forms_logged(&db).await,
@@ -2412,6 +2409,38 @@ async fn import_that_did_not_end() {
     }
 }
 
+// Property: an event of collect that a restore left with no copy stays when an import is removed: one that stopped on its
+// insert day, and one that brought the only copy that it has now. `prune_kept` names it, and nothing else tells it from
+// the events of an import. Source of truth: the event whose copies are deleted here, and its row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_import_takes_an_event_that_lost_its_copies() {
+    let (db, events, relays) = setup().await;
+    let id = hex::encode(events[0].id.0);
+    for sql in [
+        format!(
+            "INSERT INTO prune_kept SELECT toUInt32(_partition_id), insert_day, created_at, id FROM events WHERE id = unhex('{id}')"
+        ),
+        format!("DELETE FROM copy_changes WHERE id = unhex('{id}')"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
+    let importing = another_store(&db).await;
+    let mut writer = import(&db, &importing, TWO).await;
+    let block = bodies_alone(&own, relays[0]);
+    writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    stopped(&db, TWO, writer, importing).await;
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!(doc.events, Some(3));
+    assert_eq!(ids_in(&db, "events", "1").await, ids(&events));
+
+    let three = NonZeroU16::new(3).unwrap();
+    imported(&db, three, import_block(&events[..1], relays[0])).await;
+    let doc = confirmed(db.store(), Action::Import(three)).await;
+    assert_eq!((doc.events, doc.import.unwrap().copies), (Some(0), 1));
+    assert_eq!(ids_in(&db, "events", "1").await, ids(&events));
+}
+
 // Property (fault injection): an import whose block was cut between its bodies and its acknowledgement is removed whole,
 // also once maintain has released the number of that block, which no table names then, and
 // before it. After the rebuild of each locator, which the prune queues, `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import, docs/spec/flow.md#epoch-number (rule 3),
@@ -2563,225 +2592,36 @@ async fn import_sets_a_stopped_folder_back() {
     doctor_clean(&db).await;
 }
 
-// Property (restricted): the plan counts the events with no copy that stay: on an insert day with provenance `off`
-// no row says whether import 2, which stopped before its first copy, or collect brought them. Source of truth:
-// docs/spec/cli.md#prune (`<n> events stay`), the rows before the prune.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn import_counts_the_events_that_stay() {
-    let (db, _, relays) = setup().await;
-    super::doctor::config_start(&db, SEAL_MS, "off").await;
-    let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
-    let importing = another_store(&db).await;
-    let mut writer = import(&db, &importing, TWO).await;
-    writer
-        .block(bodies_alone(&own, relays[0]), |_| Checkpoint::new())
-        .await
-        .unwrap();
-    stopped(&db, TWO, writer, importing).await;
-    let stored = checksums(&db).await;
-    let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    assert_eq!(checksums(&db).await, stored);
-    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 6));
-    db.known_by_the_rule().await;
-}
-
-// Property (restricted): an event of collect that has no copy of its own stays when import 2 is the only one that
-// saw it: one of an insert day with provenance `off`, and one of a month whose copies `prune --provenance` removed.
-// An event that import 2 brought into that month after the prune goes. Source of truth: docs/spec/data.md#prune ("One
-// import run"), docs/spec/config.md#prune (`--provenance`: the events stay), the bodies before the import.
-#[tokio::test]
-async fn import_keeps_local_bodies() {
-    let db = TempDb::new().await;
-    let [november, december] = ["2024-11", "2024-12"].map(|m| month(m).start_s() + 1_000);
-    let local = [synthetic_at(3, november), synthetic_at(3, december)].concat();
-    let relays = record(&db, &local).await;
-    let provenance = Action::Provenance {
-        month: month("2024-12"),
-        since: History::LiveOnly,
-        copies: Some(false),
-    };
-    confirmed(db.store(), provenance).await;
-    // Provenance was off on the insert day of the record, and collect wrote no copy of December.
-    let day = SEAL_MS / 86_400_000 * 86_400_000;
-    for (at, provenance) in [(day, "off"), (day + 86_400_000, "all")] {
-        super::doctor::config_start(&db, at, provenance).await;
-    }
-    let december = "DELETE FROM copy_changes WHERE created_at >= 1733011200";
-    db.clickhouse().query(december).execute().await.unwrap();
-    let before = checksums(&db).await;
-    assert_eq!(before.len(), 6);
-
-    let own = synthetic_at(2, november + 70_000);
-    let later = std::sync::Arc::new(testkit::Manual::new(1_900_000_000_000));
-    let mut writer = import(&db, db.store(), TWO).await.with_clock(later);
-    let block = import_block(&[&own[..], &local].concat(), relays[0]);
-    let ack = writer.block(block, |_| Checkpoint::new()).await.unwrap();
-    assert_eq!((ack.new, ack.known), (2, 6));
-    writer.finish().await.unwrap();
-    let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    assert_eq!(checksums(&db).await, before);
-    assert_eq!((doc.events, doc.rows), (Some(2), 10));
-    assert_eq!(doc.import.unwrap().events_kept, 6);
-    db.known_by_the_rule().await;
-}
-
-// Property (restricted): provenance goes `off` the day after import 2 brought three events, and collect then receives a
-// copy of each from another relay, of which it writes nothing. They stay when import 2 goes, the plan counts them and says
-// why, and `doctor` exits 0, though provenance was `all` on their insert day. Those that import 3 brings on the first day
-// with provenance `all` again go with it. Source of truth: the table of docs/spec/data.md#prune-import-events, the events
-// written here.
-#[tokio::test]
-async fn import_keeps_what_collect_can_have_seen() {
-    let (db, _, relays) = setup().await;
-    let [before, day] = [0, SEAL_MS / DAY_MS].map(|day| day * DAY_MS);
-    for (at, provenance) in [
-        (before, "all"),
-        (day + DAY_MS, "off"),
-        (day + 2 * DAY_MS, "all"),
-    ] {
-        super::doctor::config_start(&db, at, provenance).await;
-    }
-    let december = month("2024-12").start_s();
-    let [two, three] = [70_000, 80_000].map(|at| synthetic_at(3, december + at));
-    const THREE: NonZeroU16 = NonZeroU16::new(3).unwrap();
-    for (run, own, at) in [(TWO, &two, day), (THREE, &three, day + 2 * DAY_MS)] {
-        let clock = std::sync::Arc::new(testkit::Manual::new(at + DAY_MS / 2));
-        let mut writer = import(&db, db.store(), run).await.with_clock(clock);
-        let block = import_block(own, relays[0]);
-        writer.block(block, |_| Checkpoint::new()).await.unwrap();
-        imports_row(&db, run).await;
-        writer.finish().await.unwrap();
-    }
-
-    let mut writer = db.writer().await.with_provenance(Provenance::Off);
-    let mut epoch = testkit::epoch(3);
-    testkit::provenance_off(&mut epoch);
-    let mut map = Recent::default();
-    for e in &two {
-        let (copy, seen) = judge(db.store(), &mut map, e, relays[1]).await;
-        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        epoch.push(copy, seen);
-    }
-    testkit::seal(&mut epoch, day + DAY_MS + 5_000, W_MS + DAY_MS);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
-    let collected = ids_in(&db, "copy_changes", "import_id = 0").await;
-    assert!(collected.is_disjoint(&ids(&two)));
-
-    let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    let left = ids_in(&db, "events", "1").await;
-    assert!(left.is_superset(&ids(&two)), "events of collect went");
-    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
-    assert_eq!(
-        ids_in(&db, "copy_changes", "import_id = 2").await,
-        BTreeSet::new()
-    );
-    doctor_clean(&db).await;
-    assert_eq!(kept_by_prune(&db).await, Some(3));
-
-    let doc = confirmed(db.store(), Action::Import(THREE)).await;
-    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(3), 0));
-    let left = &left - &ids(&three);
-    assert_eq!(ids_in(&db, "events", "1").await, left);
-    doctor_clean(&db).await;
-    assert_eq!(kept_by_prune(&db).await, Some(3));
-}
-
-/// `events_kept_by_prune` of `doctor`.
-async fn kept_by_prune(db: &TempDb) -> Option<u64> {
-    doctor(db).await.1.events_kept_by_prune
-}
-
-// Property (restricted): `doctor` finds a lost copy of collect after a `prune --import` as before it. Provenance was
-// `off` on the day after D alone. Import 2 brought three events on D, which stay with no copy, or on the third day
-// after D, and then none stays. `doctor` gives the number that stayed and exits 0. Then an event of collect of D loses its
-// copies: `doctor` counts 1 and exits 3, on the open days, with `--full` and from the stored check of D. An event which
-// stayed is not in the number while it has a copy of import 3, and is in it again when import 3 goes. A later prune
-// that takes such an event takes it from the number too. Source of truth: docs/spec/data.md#prune-kept, the copies
-// deleted and imported here.
+// Property (restricted): `doctor` finds a lost copy of collect after a `prune --import` as before it: with the copies of an
+// event of collect gone it counts 1 and exits 3, on the open days, with `--full` and from the stored check of the day.
+// Source of truth: the copies imported and deleted here.
 #[tokio::test]
 async fn a_lost_copy_after_an_import_went() {
     use super::doctor::{check_closed, doctor_on};
-    for (came, kept) in [(0, Some(3)), (3, None)] {
-        let (db, events, relays) = setup().await;
-        let day = SEAL_MS / DAY_MS;
-        for (at, provenance) in [(0, "all"), (day + 1, "off"), (day + 2, "all")] {
-            super::doctor::config_start(&db, at * DAY_MS, provenance).await;
-        }
-        let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
-        let clock = testkit::Manual::new((day + came) * DAY_MS + 1_000);
-        let writer = import(&db, db.store(), TWO).await;
-        let mut writer = writer.with_clock(std::sync::Arc::new(clock));
-        let block = import_block(&own, relays[0]);
-        writer.block(block, |_| Checkpoint::new()).await.unwrap();
-        writer.finish().await.unwrap();
-        let doc = confirmed(db.store(), Action::Import(TWO)).await;
-        assert_eq!(doc.import.unwrap().events_kept, kept.unwrap_or(0));
-        doctor_clean(&db).await;
-        assert_eq!(kept_by_prune(&db).await, kept);
+    let (db, events, relays) = setup().await;
+    let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
+    imported(&db, TWO, import_block(&own, relays[0])).await;
+    confirmed(db.store(), Action::Import(TWO)).await;
+    doctor_clean(&db).await;
 
-        let lost = format!(
-            "DELETE FROM copy_changes WHERE id = unhex('{}')",
-            hex::encode(events[0].id.0)
-        );
-        db.clickhouse().query(&lost).execute().await.unwrap();
-        let day = i32::try_from(day).unwrap();
-        for stored in [false, true] {
-            if stored {
-                assert!(check_closed(&db, day + 1).await.contains(&day));
-            }
-            for full in [false, true] {
-                // Until its check is stored a plain run counts the day only while it is open.
-                let today = if stored { day + 1 } else { day };
-                let (code, doc) = doctor_on(&db, today, full).await;
-                let faults = doc.invariants.unwrap().events_without_copy;
-                let found = (code, faults, doc.events_kept_by_prune);
-                assert_eq!(found, (3, 1, kept), "stored {stored}, --full {full}");
-            }
+    let lost = format!(
+        "DELETE FROM copy_changes WHERE id = unhex('{}')",
+        hex::encode(events[0].id.0)
+    );
+    db.clickhouse().query(&lost).execute().await.unwrap();
+    let day = i32::try_from(SEAL_MS / DAY_MS).unwrap();
+    for stored in [false, true] {
+        if stored {
+            assert!(check_closed(&db, day + 1).await.contains(&day));
         }
-        if kept.is_some() {
-            let three = NonZeroU16::new(3).unwrap();
-            imported(&db, three, import_block(&own[2..], relays[1])).await;
-            assert_eq!(kept_by_prune(&db).await, Some(2));
-            confirmed(db.store(), Action::Import(three)).await;
-            assert_eq!(kept_by_prune(&db).await, kept);
-            confirmed(db.store(), Action::Id(own[0].id)).await;
-            assert_eq!(kept_by_prune(&db).await, Some(2));
-            prune_m(db.store()).await.unwrap();
-            assert_eq!(kept_by_prune(&db).await, None);
+        for full in [false, true] {
+            // Until its check is stored a plain run counts the day only while it is open.
+            let today = if stored { day + 1 } else { day };
+            let (code, doc) = doctor_on(&db, today, full).await;
+            let faults = doc.invariants.unwrap().events_without_copy;
+            assert_eq!((code, faults), (3, 1), "stored {stored}, --full {full}");
         }
     }
-}
-
-// Property (restricted): the events of a month whose copies `prune --provenance` removed stay when import 2, which
-// brought each of them again, goes, though provenance was `all` all the time: the plan counts them, and `doctor` exits 0
-// and names none, as no event of such a month needs a copy. Source of truth: the row of `prune --provenance` in the
-// table of docs/spec/data.md#prune-import-events, the events before the import.
-#[tokio::test]
-async fn import_keeps_the_events_of_a_month_with_no_provenance() {
-    let db = TempDb::new().await;
-    let own = synthetic_at(3, month("2024-11").start_s() + 1_000);
-    let relays = record(&db, &own).await;
-    super::doctor::config_start(&db, 0, "all").await;
-    let provenance = Action::Provenance {
-        month: month("2024-12"),
-        since: History::LiveOnly,
-        copies: Some(false),
-    };
-    confirmed(db.store(), provenance).await;
-    assert_eq!(ids_in(&db, "copy_changes", "1").await, BTreeSet::new());
-    imported(&db, TWO, import_block(&own, relays[0])).await;
-    assert_eq!(
-        ids_in(&db, "copy_changes", "import_id = 2").await,
-        ids(&own)
-    );
-
-    let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    assert_eq!(ids_in(&db, "events", "1").await, ids(&own));
-    assert_eq!(ids_in(&db, "copy_changes", "1").await, BTreeSet::new());
-    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
-    doctor_clean(&db).await;
-    assert_eq!(kept_by_prune(&db).await, None);
 }
 
 // Property (an empty input): an import with no event goes with its `imports` row and its job row, and nothing else of the
@@ -2981,7 +2821,7 @@ async fn import_takes_what_a_cut_epoch_left() {
     assert_eq!(count(journal).await, 1);
 
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(6), 0));
+    assert_eq!(doc.events, Some(6));
     assert_eq!(ids_in(&db, "events", "1").await, before);
     let done = db.writer().await.complete_journal().await.unwrap();
     let done: Vec<_> = done.iter().map(|c| (c.copies, c.not_found)).collect();
@@ -2993,30 +2833,6 @@ async fn import_takes_what_a_cut_epoch_left() {
 /// The time of the clock, Unix milliseconds.
 fn now_ms() -> i64 {
     i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap()
-}
-
-// Property (race): provenance goes `off` between the stop of a `prune --import 2` after step 0, 1 or 2 and the next
-// start, which finishes it, on the day after the insert day of the import. Collect can have received a copy of each
-// event of import 2 in between and written nothing, so each one stays, also one whose key step 1 wrote; the copies
-// of import 2 go. `prune_kept` names each one, so
-// `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
-#[tokio::test]
-async fn import_goes_on_after_provenance_went_off() {
-    for stop in [0u8, 1, 2] {
-        let (db, _, two) = Box::pin(two_imports()).await;
-        let before = checksums(&db).await;
-        prune::apply_with(db.store(), Action::Import(TWO), Hooks::killed(stop))
-            .await
-            .unwrap();
-        super::doctor::config_start(&db, now_ms() + DAY_MS, "off").await;
-        assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
-        let want = without_two(&before, &[]);
-        assert_eq!(checksums(&db).await, want, "step {stop}");
-        assert_eq!((imports(&db).await, keys_left(&db).await), (vec![1], 0));
-        doctor_clean(&db).await;
-        let kept = ids_in(&db, "prune_kept", "1").await;
-        assert_eq!(kept, ids(&two), "step {stop}");
-    }
 }
 
 // Property (race): a `prune --import 2` that stopped after step 0, 1 or 2 is finished by the next start, and an event of
@@ -3326,7 +3142,7 @@ async fn pause_freed_only_by_its_session() {
     assert!(!prune::pause_held(db.store()).await.unwrap());
 }
 
-// The forms of v0.5: `--provenance --before`, `--kinds [--to] [--before]`, `--author`, `--id`.
+// The forms of v0.5: `--kinds [--to] [--before]`, `--author`, `--id`.
 
 /// Per month of `MONTHS`, per author of the first three test keys and per kind of `kinds`, one event with content
 /// and two tags, at distinct seconds: 12 events of each kind.
@@ -4567,89 +4383,9 @@ async fn to_meta_equals_writer() {
     assert_eq!(event_rows(&rewritten).await, want);
 }
 
-/// `--provenance --before M` with `since` at M and `provenance = "all"`.
-fn provenance(before: &str) -> Action {
-    Action::Provenance {
-        month: month(before),
-        since: History::From(month(before).start_s()),
-        copies: Some(true),
-    }
-}
-
-// Property: `--provenance --before 2025-01` drops the copies of 2024-11 and 2024-12, with all their changes, and keeps
-// every event: its dry run gives those months and their rows and changes nothing; it writes one `provenance` row with
-// the two months, queues no rebuild (no locator reads copies) and marks no partition (a drop frees its space at
-// once); `doctor` exits 0 and counts no event of the two months as one without a copy (outside removed months),
-// while an event of a kept month with no copy still counts. A copy of an event that stays vanishes after it, in
-// 2024-11: the same command removes that row. Source of truth: docs/spec/data.md#write-chain
-// (`events_without_copy` outside removed months), the fixture.
-#[tokio::test]
-async fn provenance_drops_copies_only() {
-    let (db, events) = form_setup().await;
-    let before = record_rows(&db).await;
-    let plan = prune::apply(db.store(), provenance(M), None, true)
-        .await
-        .unwrap();
-    assert_eq!(
-        (plan.what.as_str(), plan.months.clone(), plan.rows),
-        ("provenance", vec![202_411, 202_412], 32)
-    );
-    assert_eq!(record_rows(&db).await, before);
-
-    let doc = confirmed(db.store(), provenance(M)).await;
-    assert_eq!((doc.id, doc.rows, doc.rebuilds.len()), (Some(1), 32, 0));
-    let removed: Vec<String> = before
-        .iter()
-        .filter(|r| {
-            r.starts_with("copy_changes")
-                && r.split(' ').nth(1).unwrap().parse::<u64>().unwrap() < m_start()
-        })
-        .cloned()
-        .collect();
-    assert_eq!(removed.len(), 32);
-    let kept: Vec<String> = before
-        .iter()
-        .filter(|r| !removed.contains(r))
-        .cloned()
-        .collect();
-    assert_eq!(record_rows(&db).await, kept);
-    assert_eq!(
-        forms_logged(&db).await,
-        vec![(
-            "provenance".to_owned(),
-            "[202411,202412]".to_owned(),
-            "copy_changes".to_owned(),
-            "done".to_owned(),
-            3
-        )]
-    );
-    assert!(jobs(&db).await.is_empty());
-    assert!(marked(&db).await.is_empty());
-    doctor_clean(&db).await;
-
-    changed(&db, RelayId(1), &[(&events[0], 1)]).await;
-    let doc = confirmed(db.store(), provenance(M)).await;
-    assert_eq!((doc.id, doc.months, doc.rows), (Some(2), vec![202_411], 1));
-    assert_eq!(record_rows(&db).await, kept);
-
-    db.known_by_the_rule().await;
-
-    // An event of 2025-01 that loses its copies by hand is still a fault.
-    let e = of(&events, |e| e.created_at >= m_start())[0];
-    db.clickhouse()
-        .query("DELETE FROM copy_changes WHERE id = unhex(?)")
-        .bind(hex::encode(e.id.0))
-        .execute()
-        .await
-        .unwrap();
-    let (code, doc) = doctor(&db).await;
-    assert_eq!(code, 3, "{doc:?}");
-    assert_eq!(doc.invariants.unwrap().events_without_copy, 1);
-}
-
 // Property (race, restricted): a form that removes events (`--id`) waits for the writer of collect inside the pause,
-// so beside a holder of the collect lock it exits 1 at the bound and writes no row; the forms that keep the bodies
-// (`--provenance`, `--to lean`) take no pause and run to `done` beside the same holder. Source of truth:
+// so beside a holder of the collect lock it exits 1 at the bound and writes no row; the form that keeps the bodies
+// (`--to lean`) takes no pause and runs to `done` beside the same holder. Source of truth:
 // docs/spec/collect.md#prune-pause (step 1: "A form that keeps the bodies takes no pause"), `prune_log` and
 // `pg_locks` through `pause_held`.
 #[tokio::test]
@@ -4670,29 +4406,22 @@ async fn only_forms_that_remove_events_pause() {
     assert!(log(&db).await.is_empty());
     assert_eq!(record_rows(&db).await, before);
 
-    for action in [
-        provenance(M),
-        kinds("4", Some(Poorer::Lean), None, Level::Lean),
-    ] {
-        let doc = prune::apply_with(db.store(), action.clone(), Hooks::bounded(Duration::ZERO))
-            .await
-            .unwrap();
-        assert!(doc.ok, "{action:?}");
-    }
+    let lean = kinds("4", Some(Poorer::Lean), None, Level::Lean);
+    let doc = prune::apply_with(db.store(), lean, Hooks::bounded(Duration::ZERO)).await;
+    assert!(doc.unwrap().ok);
     assert_eq!(
         forms_logged(&db)
             .await
             .iter()
             .map(|r| (r.0.clone(), r.3.clone()))
             .collect::<Vec<_>>(),
-        [("provenance", "done"), ("level", "done")].map(|(w, s)| (w.to_owned(), s.to_owned()))
+        [("level".to_owned(), "done".to_owned())]
     );
     drop(lock);
 }
 
 // Property: `--kinds 4 --to lean` while the file stores kind 4 `full`, `--kinds 4` while it stores kind 4 `lean`,
-// `--provenance --before M` while `provenance = "all"` and `since` asks history for months before M, `--kinds` from the
-// command tree without the levels of the file, a confirmation that is not the name, and (restricted) `--author` and
+// `--kinds` from the command tree without the levels of the file, a confirmation that is not the name, and (restricted) `--author` and
 // `--to lean` as the SQL user `collect`, each exit 2 and change nothing: no row, no job, no mark, the record as
 // before. Source of truth: docs/spec/config.md#prune (the stops of
 // `prune`), docs/spec/cli.md#exit-codes (2: `prune` refused).
@@ -4705,14 +4434,12 @@ async fn refusals_exit_2() {
         (kind(Some(Poorer::Lean), Level::Full), "4"),
         (kind(None, Level::Lean), "4"),
         (
-            Action::Provenance {
+            Action::Before {
                 month: month(M),
-                since: History::From(m_start() - 86_400),
-                copies: Some(true),
+                since: History::From(m_start()),
             },
-            M,
+            "2024-12",
         ),
-        (provenance(M), "2024-12"),
         (Action::Id(events[0].id), "4"),
     ];
     for (action, confirm) in cases {
@@ -4762,9 +4489,8 @@ async fn refusals_exit_2() {
 }
 
 // Property: each form writes its `prune_log` row with its `what` and `arg`, and each form with a lightweight delete
-// marks exactly the partitions of the tables where it removed rows: `--provenance --before 2024-12` drops the copies
-// of 2024-11 and marks nothing; `--kinds 1 --before 2025-01` marks the events of 2024-11 and 2024-12
-// and the copies of 2024-12 only; `--kinds 4 --to lean --before 2024-12` rewrites the 3 rows of
+// marks exactly the partitions of the tables where it removed rows: `--kinds 1 --before 2025-01` marks the events and the
+// copies of 2024-11 and 2024-12; `--kinds 4 --to lean --before 2024-12` rewrites the 3 rows of
 // 2024-11; `--author` of author 2 adds the events and copies of 2025-01 and 2025-02; `--id` of an event
 // of 2025-02 adds nothing new. Source of truth: the arg shapes of docs/spec/data.md#small-record, "Every form with a
 // lightweight delete sets repeats.pruned_at for each partition it touched" (docs/spec/data.md#prune), and the fixture.
@@ -4772,11 +4498,8 @@ async fn refusals_exit_2() {
 async fn removed_marker() {
     let (db, events) = form_setup().await;
     let a2 = events[4].pubkey;
-    confirmed(db.store(), provenance("2024-12")).await;
-    assert!(marked(&db).await.is_empty());
     confirmed(db.store(), kinds("1", None, Some(month(M)), Level::Skip)).await;
-    let mut want = marks(&["events"], &[202_411, 202_412]);
-    want.extend(marks(&["copy_changes"], &[202_412]));
+    let mut want = marks(&["events", "copy_changes"], &[202_411, 202_412]);
     assert_eq!(marked(&db).await, want);
     let lean = confirmed(
         db.store(),
@@ -4786,7 +4509,7 @@ async fn removed_marker() {
     assert_eq!((lean.rows, lean.months.clone()), (3, vec![202_411]));
     assert_eq!(marked(&db).await, want);
     let doc = confirmed(db.store(), Action::Author(a2)).await;
-    // Author 2 keeps kind 1 of 2025-01 and 2025-02 and kind 4 of every month; the copies of 2024-11 are gone.
+    // Author 2 keeps kind 1 of 2025-01 and 2025-02 and kind 4 of every month.
     assert_eq!(doc.events, Some(6));
     want.extend(marks(&["events"], &[202_501, 202_502]));
     want.extend(marks(&["copy_changes"], &[202_501, 202_502]));
@@ -4803,7 +4526,6 @@ async fn removed_marker() {
             .map(|r| (r.0.clone(), r.1.clone()))
             .collect::<Vec<_>>(),
         vec![
-            ("provenance".to_owned(), "[202411]".to_owned()),
             (
                 "kind".to_owned(),
                 r#"{"kinds":[1],"before":202501}"#.to_owned()

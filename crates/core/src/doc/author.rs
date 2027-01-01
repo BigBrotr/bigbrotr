@@ -46,13 +46,12 @@ pub struct AuthorDoc {
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
-    /// The relays where the author's events are found (`author_relay`), the most events first; null when one of the
-    /// events was first written on a day without provenance, for a one-time key, and with `events`.
+    /// The relays where the author's events are found (`author_relay`), the most events first; null for a one-time
+    /// key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
     /// On how many relays each event of the last 90 days was seen; null before the first closed day (`not_yet`), for a
-    /// one-time key (`not_measured`), when the record names a relay of none of them (`not_recorded`), when there is none
-    /// and collect does not run (`not_collected`), and alone when it does not fit the budget of the request
-    /// (`over_budget`).
+    /// one-time key (`not_measured`), when there is none and collect does not run (`not_collected`), and alone when it
+    /// does not fit the budget of the request (`over_budget`).
     pub relays_per_event: Option<RelaysPerEvent>,
     /// The newest requests of the author to delete, and what the relays did since; null when none is stored and kind 5 is
     /// not collected (`not_collected`), and it alone when it does not fit the budget of the request (`over_budget`) and
@@ -87,8 +86,7 @@ pub struct RelaysPerEvent {
     pub events: u64,
     /// The events of those 90 days, also those over the 1,000.
     pub of_events: u64,
-    /// Those of `events` of which the record names no relay (`[storage] provenance`, a prune of the sightings, an
-    /// import with none): in no other number here.
+    /// Those of `events` of which the record names no relay, as a restore found no copy of them: in no other number here.
     pub not_recorded: u64,
     /// The events by the number of relays, the fewest first, in the shape of `bigbrotr.stats.replication/1`.
     pub buckets: Vec<RelaysBucket>,
@@ -363,10 +361,7 @@ pub enum OutboxReason {
     /// The record holds no event of the span that names the relay as a write relay and that the relay still has to hold:
     /// the current version, neither deleted nor expired; the counts are 0.
     NoEvents,
-    /// Such events exist, and provenance was off on or after the insert day of each, so no relay of a copy was written
-    /// then; the counts are 0.
-    NotRecorded,
-    /// Recorded events exist, and a prune or `keep` removed each or its month; the counts are 0.
+    /// Such events exist, and a prune or `keep` removed each or its month; the counts are 0.
     Removed,
     /// Events that are not removed exist, and no session of the relay proves one of them; the counts are 0.
     NotCovered,

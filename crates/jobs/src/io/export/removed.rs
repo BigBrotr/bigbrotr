@@ -38,7 +38,6 @@ fn of(past: Vec<Past>, select: &Select) -> Vec<Removed> {
         let (none, no_kind) = (Months::new(), None::<u16>);
         let (gone, by, months, kind, before, to) = match took {
             Took::Months(of) => (Gone::Events, By::Month, named(of), no_kind, None, None),
-            Took::Provenance(of) => (Gone::Copies, By::Month, named(of), no_kind, None, None),
             Took::Kind { kind, before } if asked(kind, before) => {
                 (Gone::Events, By::Kind, none, Some(kind), before, None)
             }
@@ -95,7 +94,6 @@ pub(super) fn words(of: &Removed) -> String {
     };
     match (of.gone, of.to.as_deref()) {
         (Gone::Events, _) => format!("the events {whose}, with their copies"),
-        (Gone::Copies, _) => format!("the copies of the events {whose}"),
         (Gone::Content, Some("meta")) => {
             format!("the content, signature and tags of the events {whose}")
         }
@@ -144,7 +142,6 @@ mod tests {
         let took = [
             Took::Months(vec![month(202_412), month(0), month(202_411)]),
             Took::Months(vec![month(202_501), month(202_503)]),
-            Took::Provenance(vec![month(202_505)]),
             Took::Kind {
                 kind: 4,
                 before: Some(month(202_501)),
@@ -174,20 +171,19 @@ mod tests {
             ),
             (
                 "the events of kind 4 before 2025-01, with their copies",
-                4,
+                3,
             ),
-            ("the events of some authors, with their copies", 8),
-            ("the events named one by one, with their copies", 10),
+            ("the events of some authors, with their copies", 7),
+            ("the events named one by one, with their copies", 9),
             (
                 "the events that only an undone import had brought, with their copies",
-                11,
+                10,
             ),
-            ("the copies of the events of 2025-05", 3),
-            ("the content of the events of kinds 4, 1059", 6),
-            ("the content, signature and tags of the events of kind 7", 7),
+            ("the content of the events of kinds 4, 1059", 5),
+            ("the content, signature and tags of the events of kind 7", 6),
             (
                 "the content, signature and tags of the events that were deleted, expired or vanished",
-                12,
+                11,
             ),
         ]
         .map(|(text, at)| (text.to_owned(), at));

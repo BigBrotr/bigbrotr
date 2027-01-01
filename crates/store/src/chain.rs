@@ -12,7 +12,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, Pool};
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, RelayId, clock};
@@ -159,9 +158,7 @@ pub async fn run(
 /// its `Ack`: with no reader of it history would not see its own sessions, so every chain says where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
 /// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
 /// #collect-fence). So does `Err(NotSynced)`, when `migrate` turned the synced inserts off beside a collect with no
-/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Change` or a change of an
-/// `Item::Reading` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
-/// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
+/// call: its next start proves the disk again (docs/spec/flow.md#one-sync).
 pub async fn lane(
     mut items: impl futures_util::Stream<Item = Item> + Unpin,
     writer: Writer,
@@ -172,8 +169,7 @@ pub async fn lane(
     let mut cold = Cold::of(&writer);
     let (lane, bodies) = (writer.lane, writer.bodies.clone());
     let mut beside = bodies.acks_beside(lane);
-    let provenance = writer.provenance;
-    let mut open = Epoch::new(0, provenance);
+    let mut open = Epoch::new(0);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
     let deadline = |from: i64| from + i64::try_from(lane.epoch().as_millis()).unwrap_or(i64::MAX);
@@ -195,7 +191,7 @@ pub async fn lane(
             let now = clock.now_ms();
             cold.fill(&mut open, now, closed);
             open.seal(now, w_ms);
-            let mut sealed = std::mem::replace(&mut open, Epoch::new(0, provenance));
+            let mut sealed = std::mem::replace(&mut open, Epoch::new(0));
             bodies.sealed(lane, sealed.body_ids());
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
@@ -236,14 +232,6 @@ pub async fn lane(
                     Some(Item::Raised(a, insert_day, permit)) => {
                         cold.raised(&mut open, a, insert_day, permit, now);
                     }
-                    // A producer that sends a row of a relay with provenance `off` has a bug: the chain ends before the row
-                    // reaches an epoch, as a kill would.
-                    Some(Item::Change(..)) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { rows: 1 });
-                    }
-                    Some(Item::Reading(r)) if provenance == Provenance::Off && r.changes() > 0 => {
-                        return Err(Error::ProvenanceOffRow { rows: r.changes() });
-                    }
                     Some(Item::Change(c, relay, access)) => cold.change(&mut open, c, relay, access, now),
                     Some(Item::Reading(r)) => cold.reading(&mut open, *r),
                     // A refused row is a fault of collect: the chain logs it and goes on.
@@ -273,8 +261,7 @@ pub async fn lane(
     }
 }
 
-/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `NotSynced`, or `ProvenanceOffRow`: the
-/// errors that a retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced` or `NotSynced`: the errors that a retry cannot clear.
 /// Its number is taken once, from its seal time: each retry of the commit sends the epoch under the same number.
 async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
@@ -289,10 +276,7 @@ async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Er
 /// The wait before the next try of what failed with `e`; an error that a retry cannot clear comes back at once.
 pub(crate) async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(), Error> {
     match e {
-        Error::CollectLocked
-        | Error::CollectFenced
-        | Error::NotSynced { .. }
-        | Error::ProvenanceOffRow { .. } => Err(e),
+        Error::CollectLocked | Error::CollectFenced | Error::NotSynced { .. } => Err(e),
         e => {
             tracing::warn!(epoch, error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
             tokio::time::sleep(*wait).await;

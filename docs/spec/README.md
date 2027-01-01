@@ -15,7 +15,7 @@ This folder says how the product was designed until 31 December 2026, and it goe
 | [census.md](census.md) | discovery, the seed list, URL rules, aliases, validation, life cycle, checks and their rhythm, write probe, networks, geolocation |
 | [nip66.md](nip66.md) | what is stored and what is published: layer 1 (base tags), layer 2 (outcome tags), the opt-in extended tags, the monitor's own events, examples, the upstream proposal |
 | [nip85.md](nip85.md) | the NIP-85 assertions of the ranking: the derived service key, the tags and their counts, the floor set, signing on change, served and pushed as own events |
-| [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
+| [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
 | [web.md](web.md) | the web interface: pages, states, technology, operator view |
@@ -212,12 +212,11 @@ A name of this section is the name that a surface takes. Where a built document,
 | seed list | `config/seeds.txt`, shipped with each release: relays of the project's staging instance that are alive, answer, serve verified events, need no AUTH or payment, one URL per host, in coverage order. Its header carries the network rate, the bytes per kind, and per line the cumulative event share and the mean relays per event, which `init` reads for its estimates ([census.md#seeds](census.md#seeds)). | — | — | `init --relays seeds:N` | C D F | "bootstrap list" |
 | write probe | the optional test that writes an event to a relay and reads it back | `latest.write`, `[census] write_probe` | "write probe" | `relay check` | A C F | "write test" |
 
-**Collection and provenance**
+**Collection**
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
 | sighting | The fact "relay R served or announced event E", with `first_seen`, the method and the import run that brought it (`import_id`: `null` for this installation; the raw table keeps the storage key `src`, `0` for this installation). The table has one row per (event, relay, method, access, import run); the count of sightings, the same on every surface, has each event once for each relay ([statistics.md#sighting-count](statistics.md#sighting-count)). It always names the URL that produced it, imports included. | `sightings[]`; `bb.sighting`, `bb.sightings_of(id)`; `sightings/` | "which relays had it" as the heading; "first seen" | the table of `event` | all | "copy", "observation", "event_relay" |
-| provenance | The set of sightings of an event. Configured as `all` or `off`; with `off` no sighting is written. | `provenance`; `[collect] provenance` | "not recorded in this installation" when off | the same | A F W C | "tracking", "history" |
 | first seen | The first instant BigBrotr received or saw E from R, in milliseconds (seconds for imported rows). Different from `created_at` (signed by the author) and from the insert day. | `first_seen_ms` (JSON), `first_seen` (SQL, a timestamp) | "first seen (UTC)" | head `first seen (UTC)` | all | `seen_at`; "arrived" (an arrival is the first copy of an event anywhere) |
 | method | How a sighting is known: `live` (arrived on a live subscription), `req` (served on a history request), `neg` (announced in a NIP-77 set), `import` (from an import). | `method` | the word | head `method`; `--method` | all | "source", "type"; for how a relay serves history (that is its class) |
 | access | how the relay let this installation in: `anon`, or `auth` after NIP-42 | `access` | "anonymous", "with AUTH" | — | A S X | "auth" as a boolean (a third value may come) |
@@ -342,7 +341,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | its label ("not counted yet"), the one list of [web.md#states](web.md#states) | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | its label ("not counted yet"), the one list of [web.md#states](web.md#states) | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -378,7 +377,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | strict | a warning becomes exit 3 | — | — | `--strict` | C | `--fail-on-warn` |
 | the file | `bigbrotr.toml`: the one configuration file; only `init` writes it | `config_hash`; `bigbrotr.config.check/1` | "config 5e1d07c2 applied" | `config check`, `config env` | C F A | "settings", "the config" in a text for people |
 | default | The value of a key that the file does not write. One set only: the value the project runs itself, safe on the smallest supported machine, with its reason next to it. | — | "default" as the origin of a value | `config check` | C F | "preset", "profile" (a Compose word) |
-| default installation | What Enter at every `init` question gives: the key defaults, nothing else. The whole network (`"discovered"`: at v0.3 and v0.4 the seed list plus the relays the user adds; discovery from events from v0.5), every kind `full` except the encrypted kinds (`lean`), all history, provenance on, memory = the computed need ([config.md#defaults](config.md#defaults)). | — | — | `init --yes` | C D F | "standard profile", "preset" |
+| default installation | What Enter at every `init` question gives: the key defaults, nothing else. The whole network (`"discovered"`: at v0.3 and v0.4 the seed list plus the relays the user adds; discovery from events from v0.5), every kind `full` except the encrypted kinds (`lean`), all history, memory = the computed need ([config.md#defaults](config.md#defaults)). | — | — | `init --yes` | C D F | "standard profile", "preset" |
 | share (of memory) | The part of `memory` of one service: first what its work needs, then, for ClickHouse and collect, 69% and 31% of what is left, for collect up to what its relays use. Inside the collect share live sockets come first; the history pool takes what remains, never less than the history floor of 20 sockets ([config.md#shares](config.md#shares)). | `memory {…}` of `config check` | "collect 902 MB / 1.92 GB" | `status`, `config check` | C F A | "limit" for the part |
 | wrapper | `./bigbrotr`, the shell script that `config env` writes; it chooses where a command runs ([deploy.md#wrapper](deploy.md#wrapper)); in every other text the command is `bigbrotr` | — | — | `./bigbrotr` | C D | "script", "launcher" |
 | Compose profile | A set of optional Compose add-ons that the operator chooses: `observe` (Prometheus for graphs), `proxy` (HTTPS for a public instance), `cli` (only for `docker compose run`) ([deploy.md#services](deploy.md#services)). `collect` and `tor` are plain services that `config env` turns on or off from `bigbrotr.toml`. The only meaning of the word "profile" besides a ClickHouse settings profile. | `COMPOSE_PROFILES` | — | — | D F | "profile" for a preset or a user |
@@ -442,8 +441,8 @@ client accepts a value that it does not know.
 | write probe | `writes.word` | `refused`, `no_answer`, `accepted`, `stored`, `not_readable_yet`, `kept`, `gone`, `readable_late`, `not_readable` | yes |
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
-| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet`, `over_budget` | yes |
-| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | yes |
+| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `removed`, `not_covered`, `below_retention`, `not_yet`, `over_budget` | yes |
+| missing word | `missing.<path>` | `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `failed`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |
@@ -463,7 +462,6 @@ client accepts a value that it does not know.
 | headline change | `what` of `changes` | `revised`, `coverage_fell` | yes |
 | replication count | `count_by` | `seen_at_any_time`, `held_at_last_audit`, `content_groups` | yes |
 | count basis | `basis` | `distinct_ids`, `locator`, `statistics` | yes |
-| provenance | `provenance` | `all`, `off` | no |
 | role | the keys of `roles` | `collect`, `census`, `serve`, `maintain` | no |
 | role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `late`, `stale` | yes |
 | verdict | `verdict.state` | `ok`, `warn`, `fail`, `unknown` | no |

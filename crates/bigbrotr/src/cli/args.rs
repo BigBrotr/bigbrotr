@@ -41,9 +41,6 @@ pub(crate) struct InitArgs {
     /// The most content of an event of a kind that people do not read, as 16KiB; default: none, every content
     #[arg(long, value_name = "SIZE")]
     pub(crate) content_max: Option<String>,
-    /// off: no record of which relay sent which event
-    #[arg(long, value_enum, value_name = "off")]
-    pub(crate) provenance: Option<Off>,
     /// The kinds of the text search: text, all, a list as 1,30023, or off for no search
     #[arg(long, value_name = "KINDS")]
     pub(crate) search: Option<String>,
@@ -55,7 +52,7 @@ pub(crate) struct InitArgs {
     pub(crate) backup: Option<String>,
     /// Make the folder for a restore of the backups at this target; it asks nothing
     #[arg(long, value_name = "URL", conflicts_with_all = [
-        "relays", "relay", "store", "since", "kinds", "encrypted", "provenance", "search", "backup",
+        "relays", "relay", "store", "since", "kinds", "encrypted", "search", "backup",
     ])]
     pub(crate) restore: Option<String>,
     /// Ask nothing: every question without its flag takes its default
@@ -86,12 +83,6 @@ pub(crate) enum KeepLevel {
     Lean,
     Meta,
     Skip,
-}
-
-/// The one value of a flag that turns a default off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Off {
-    Off,
 }
 
 /// `event <ref> [--at T] [--raw] [--relays [--presence L] [--relay R]] [--scan --since D]` (docs/spec/cli.md#event).

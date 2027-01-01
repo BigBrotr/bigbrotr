@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::pin::pin;
 
-use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::Network;
 use bigbrotr_store::Store;
 use bigbrotr_store::client::Places;
@@ -142,7 +141,6 @@ async fn a_refused_statement_goes_out_again() {
     let start = ConfigStart {
         at_ms: 1_765_000_000_123,
         config_hash: [0xab; 32],
-        provenance: Provenance::All,
         levels: serde_json::json!({ "default": "full" }),
         since: 0,
         networks: vec![Network::Clearnet],

@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     EventDoc, EventPresence, EventRelay, EventRelaysDoc, Missing, MissingWord, Presence,
-    PresenceWord, Proof, Provenance, RelaySighting, RemovalCause, Verified,
+    PresenceWord, Proof, RelaySighting, RemovalCause, Verified,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
@@ -35,8 +35,6 @@ const SERVED: (Mark, &str) = (Mark::Full, "served");
 const ANNOUNCED: (Mark, &str) = (Mark::Half, "announced");
 const ABSENT: (Mark, &str) = (Mark::Ring, "absent");
 const UNKNOWN: (Mark, &str) = (Mark::Dotted, "unknown");
-
-const NOT_RECORDED: &str = "provenance not recorded in this period";
 
 fn marked(word: PresenceWord) -> (Mark, &'static str) {
     match word {
@@ -103,10 +101,7 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     }
     s.gap();
     let Some(presence) = &doc.presence else {
-        s.line(&match doc.provenance {
-            Provenance::Off => NOT_RECORDED.to_owned(),
-            Provenance::All => format!("provenance {}", MissingWord::NotScanned.label()),
-        });
+        s.line(&format!("relays {}", MissingWord::NotScanned.label()));
         return s.end();
     };
     match &doc.write_relays {
@@ -268,11 +263,12 @@ fn reasons(p: &Presence, style: &Style) -> Vec<String> {
 }
 
 /// `served 3, announced 1, absent 12, unknown 1 (not asked 1)`, and how to see the relays with a word that was not
-/// `asked`. `None` for the question about one relay, and where the installation records no relay.
+/// `asked`. `None` for the question about one relay.
 fn summary(page: &EventRelaysDoc, asked: &EventRelayFilter, style: &Style) -> Option<String> {
-    let (Some(p), EventRelayFilter::Words(asked)) = (&page.presence, asked) else {
+    let EventRelayFilter::Words(asked) = asked else {
         return None;
     };
+    let p = &page.presence;
     if p.relays == 0 {
         return Some(uncounted(page.at_ms));
     }
@@ -355,10 +351,6 @@ pub(crate) fn relays(
     listing: &mut Listing,
 ) -> String {
     let mut s = String::new();
-    if page.provenance == Provenance::Off {
-        let _ = writeln!(s, "{NOT_RECORDED}");
-        return s;
-    }
     if style.tty && listing.first() {
         for line in summary(page, asked, style)
             .iter()

@@ -343,7 +343,6 @@ mod tests {
             from_ms: 0,
             to_ms: None,
             config_hash: String::new(),
-            provenance: "all".to_owned(),
             levels: json!({"7": "lean", "content_max": 16_384, "default": "full"}),
         };
         assert_eq!(

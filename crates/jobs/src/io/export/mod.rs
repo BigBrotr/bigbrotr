@@ -973,7 +973,7 @@ fn on_screen(filter: &Filter) -> Filter {
 
 /// The configurations of `[collect]` that were in force up to the end of the day `as_of`.
 async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
-    let starts: Vec<(i64, String, String, String)> = run::rows(
+    let starts: Vec<(i64, String, String)> = run::rows(
         job,
         include_str!("sql/config.sql"),
         &[("as_of", as_of.into())],
@@ -981,14 +981,11 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
     )
     .await?;
     let mut periods: Vec<Period> = Vec::new();
-    for (from_ms, config_hash, provenance, levels) in starts {
+    for (from_ms, config_hash, levels) in starts {
         let levels: Value = serde_json::from_str(&levels)
             .map_err(|e| Stop::Text(format!("the levels of a config_log row are not JSON: {e}")))?;
         if let Some(last) = periods.last_mut() {
-            if last.config_hash == config_hash
-                && last.provenance == provenance
-                && last.levels == levels
-            {
+            if last.config_hash == config_hash && last.levels == levels {
                 continue;
             }
             last.to_ms = Some(from_ms);
@@ -997,7 +994,6 @@ async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
             from_ms,
             to_ms: None,
             config_hash,
-            provenance,
             levels,
         });
     }

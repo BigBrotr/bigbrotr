@@ -48,8 +48,8 @@ async fn two_months() -> TempDb {
     let mut writer = a.writers().await.bulk;
     testkit::commit(&mut writer, &mut epoch).await.unwrap();
     changed(&a, relays[0], &[(&events[1], 1)]).await;
-    let all = "INSERT INTO config_log (at, config_hash, provenance, levels) \
-               VALUES (now64(3) - 86400 * 400, '', 'all', '{}')";
+    let all = "INSERT INTO config_log (at, config_hash, levels) \
+               VALUES (now64(3) - 86400 * 400, '', '{}')";
     a.clickhouse().query(all).execute().await.unwrap();
     mutated(&a).await;
     a

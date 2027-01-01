@@ -4,9 +4,7 @@
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::doctor::{
-    Args, Day, DoctorDoc, closed_days, off_days, put_checks, run_with,
-};
+use bigbrotr_store::ops::doctor::{Args, Day, DoctorDoc, closed_days, put_checks, run_with};
 use bigbrotr_store::pg::rows::invariant_day::Invariant;
 use bigbrotr_store::testkit::TempDb;
 
@@ -73,8 +71,6 @@ pub(super) async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, Docto
 
 /// Stores the checks of the insert day `day` by a count of the tests, in the place of the day job.
 async fn check(db: &TempDb, day: Day) {
-    let of_day = u16::try_from(day).unwrap();
-    let off = off_days(db.store(), (of_day, of_day)).await.unwrap() == [of_day];
     let mut found = Vec::new();
     for (name, faults) in [
         (
@@ -87,11 +83,9 @@ async fn check(db: &TempDb, day: Day) {
         (
             Invariant::EventsWithoutCopy,
             format!(
-                "SELECT uniqExact(created_at, id) FROM events WHERE insert_day = {day} AND NOT {off} \
+                "SELECT uniqExact(created_at, id) FROM events WHERE insert_day = {day} \
                    AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes) \
-                   AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM prune_kept) \
-                   AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
-                                             FROM prune_log FINAL WHERE what = 'provenance')"
+                   AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM prune_kept)"
             ),
         ),
     ] {
@@ -125,20 +119,6 @@ pub(super) async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
         .unwrap();
     tokio::spawn(connection);
     client
-}
-
-/// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).
-pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
-    db.clickhouse()
-        .query(
-            "INSERT INTO config_log (at, config_hash, provenance, levels) \
-             VALUES (fromUnixTimestamp64Milli(?), '', ?, '{}')",
-        )
-        .bind(at_ms)
-        .bind(provenance)
-        .execute()
-        .await
-        .unwrap();
 }
 
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write

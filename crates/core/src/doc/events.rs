@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EventBody, KindRange, Marks, Missing, Page, Stored, present};
+use super::{EventBody, KindRange, Marks, Missing, Page, Stored};
 use crate::Method;
 
 use super::page::costed;
@@ -84,15 +84,10 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "i64")]
     pub arrived_ms: Option<i64>,
-    /// With `with=relays` alone: the sightings of the event, one per relay and method, by `first_seen_ms`. Null where
-    /// provenance was off when the event arrived (`not_recorded`).
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<Vec<SeenOn>>")]
-    pub relays: Option<Option<Vec<SeenOn>>>,
+    /// With `with=relays` alone: the sightings of the event, one per relay and method, by `first_seen_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<SeenOn>")]
+    pub relays: Option<Vec<SeenOn>>,
 }
 
 /// The first sighting of an event by one relay and method, of any access and import run.

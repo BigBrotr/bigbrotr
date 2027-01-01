@@ -13,8 +13,6 @@ use crate::{Error, Store, ch_error};
 pub enum Took {
     /// The events of whole months of `created_at`, with their copies.
     Months(Vec<Partition>),
-    /// The copies of whole months; the events stay.
-    Provenance(Vec<Partition>),
     /// The events of a kind; `before`: only those of the months before this one.
     Kind {
         kind: u16,
@@ -57,7 +55,7 @@ pub async fn past(store: &Store) -> Result<Vec<Past>, Error> {
         .clickhouse()
         .query(
             "SELECT id, toString(what) AS what, arg, toUnixTimestamp64Milli(at) AS at_ms FROM prune_log FINAL \
-             WHERE rows > 0 OR state = 'running' OR what IN ('months', 'keep', 'provenance') ORDER BY id",
+             WHERE rows > 0 OR state = 'running' OR what IN ('months', 'keep') ORDER BY id",
         )
         .fetch_all()
         .await
@@ -79,7 +77,6 @@ fn took(form: &Form) -> Took {
     let before = |month: Option<Month>| month.and_then(|m| Partition::new(m.value()));
     match form {
         Form::Months(_) | Form::Keep(_) => Took::Months(months(form.months())),
-        Form::Provenance(_) => Took::Provenance(months(form.months())),
         Form::Keys(Select::Kind { kind, before: of }) => Took::Kind {
             kind: *kind,
             before: before(*of),

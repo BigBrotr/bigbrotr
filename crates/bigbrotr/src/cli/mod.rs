@@ -156,7 +156,7 @@ pub(crate) enum Command {
     /// The relays: the registry, one relay, and what to collect
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// One event with its provenance (hex, note, nevent, naddr)
+    /// One event, and the relays where it was found (hex, note, nevent, naddr)
     Event(EventArgs),
     /// An author's summary (hex, npub, nprofile)
     Author(AuthorArgs),

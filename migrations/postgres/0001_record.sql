@@ -345,7 +345,7 @@ CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bo
   parts    integer NOT NULL DEFAULT 1,   -- how many rows the epoch has: a reader takes no part of it for the whole
   insert_day integer NOT NULL,             -- insert day of the epoch
   n        integer NOT NULL,             -- entries in rows
-  rows     bytea NOT NULL,                -- n entries of 89 B, one for each relay where a body of the epoch appeared: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, access 1, noticed_at 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method, access and noticed_at 0 for a body with no relay (provenance off)
+  rows     bytea NOT NULL,                -- n entries of 89 B, one for each relay where a body of the epoch appeared: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, access 1, noticed_at 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian
   PRIMARY KEY (epoch, part)
 );
 

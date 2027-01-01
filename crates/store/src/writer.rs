@@ -23,7 +23,7 @@ use std::future::Future;
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Network, Provenance};
+use bigbrotr_core::doc::Network;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
@@ -110,11 +110,6 @@ pub struct Epoch {
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     #[serde(skip)]
     permits: Vec<Permit>,
-    /// `Off`: no row of a relay; a copy that brings no new body row is only counted in `copies`
-    /// (docs/spec/collect.md#levels).
-    provenance: Provenance,
-    /// The copies counted and not written: with provenance `off`, every copy after the first of its id.
-    copies: u64,
 }
 
 /// A body row, and the stored `insert_day` of its id when the body store already holds it.
@@ -147,8 +142,8 @@ impl Body {
 }
 
 impl Epoch {
-    /// An open epoch of a writer with `provenance`; `seal` sets its seal time.
-    pub(crate) fn new(number: u64, provenance: Provenance) -> Epoch {
+    /// An open epoch; `seal` sets its seal time.
+    pub(crate) fn new(number: u64) -> Epoch {
         Epoch {
             number,
             w_ms: 0,
@@ -161,8 +156,6 @@ impl Epoch {
             checks: Vec::new(),
             readings: Vec::new(),
             permits: Vec::new(),
-            provenance,
-            copies: 0,
         }
     }
 
@@ -171,9 +164,8 @@ impl Epoch {
     }
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and that it is on
-    /// its relay. With provenance `off` a known id is only counted (`push_copy`). The chain asks the record for the body
-    /// of an `Unsure` copy first: when `events` holds it at the same level or a richer one, the body leaves the epoch
-    /// (`written`); a richer body takes the first insert day of the id.
+    /// its relay. The chain asks the record for the body of an `Unsure` copy first: when `events` holds it at the same
+    /// level or a richer one, the body leaves the epoch (`written`); a richer body takes the first insert day of the id.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
         self.push_copy(&a, seen, None);
     }
@@ -188,8 +180,7 @@ impl Epoch {
     }
 
     /// Returns the bytes that the rows of the copy hold in RAM: that it appeared, and its body row when it brings one (any
-    /// `seen` but `Known`); 0 for a copy of a `skip` kind, which stores nothing. With provenance `off` no row of the relay: a
-    /// copy that brings no new body row of this epoch adds 1 to `copies`.
+    /// `seen` but `Known`); 0 for a copy of a `skip` kind, which stores nothing.
     fn push_copy(&mut self, a: &Admitted, seen: Seen, stored: Option<u16>) -> u64 {
         if a.level() == Level::Skip {
             return 0;
@@ -197,16 +188,6 @@ impl Epoch {
         let e = a.event();
         let body = !matches!(seen, Seen::Known { .. });
         let unsure = seen == Seen::Unsure;
-        if self.provenance == Provenance::Off {
-            if !body || self.body_at.contains_key(&e.id.0) {
-                self.copies += 1;
-            }
-            return if body {
-                self.body(e, a.level(), content_len(e), stored, unsure)
-            } else {
-                0
-            };
-        }
         let mut bytes = CHANGE_BYTES;
         if body {
             bytes += self.body(e, a.level(), content_len(e), stored, unsure);
@@ -217,10 +198,9 @@ impl Epoch {
         bytes
     }
 
-    /// That the event of a copy is on its relay; `None` for a copy that writes no such row: of a `skip` kind, or with
-    /// provenance `off`.
+    /// That the event of a copy is on its relay; `None` for a copy of a `skip` kind.
     fn appeared(&self, a: &Admitted) -> Option<ChangeRow> {
-        if a.level() == Level::Skip || self.provenance == Provenance::Off {
+        if a.level() == Level::Skip {
             return None;
         }
         let e = a.event();
@@ -323,7 +303,6 @@ impl Epoch {
         b.unsure |= unsure;
     }
 
-    /// With provenance `off` such a row is a bug of the caller: it stays, so `Writer::commit` refuses the epoch.
     fn change(&mut self, row: ChangeRow) {
         self.changes
             .entry(row.key())
@@ -377,16 +356,6 @@ impl Epoch {
         Ok(())
     }
 
-    /// An error for an epoch of which no row may be written: a row of one relay with provenance `off`, a bug of the
-    /// producer.
-    fn check(&self) -> Result<(), Error> {
-        match self.changes.len() {
-            0 => Ok(()),
-            _ if self.provenance == Provenance::All => Ok(()),
-            rows => Err(Error::ProvenanceOffRow { rows: count(rows) }),
-        }
-    }
-
     /// It has `bytes` of `events` rows, or `rows` of one table (`Cold::is_full`).
     fn is_over(&self, bytes: u64, rows: usize) -> bool {
         count(self.body_bytes) >= bytes
@@ -396,9 +365,9 @@ impl Epoch {
             || self.checks.len() >= rows
     }
 
-    /// Nothing is in it: neither a row nor a copy to count.
+    /// No row is in it.
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows(&Found::new()) == 0 && self.copies == 0
+        self.rows(&Found::new()) == 0
     }
 
     /// The ids of its bodies.
@@ -467,13 +436,6 @@ impl Epoch {
             self.change(c);
         }
         self.permits.extend(other.permits);
-        self.copies += other.copies;
-    }
-
-    /// The rows pushed from now on follow provenance `off`; rows pushed before stay (`testkit::provenance_off`).
-    #[cfg(feature = "testkit")]
-    pub(crate) fn set_provenance_off(&mut self) {
-        self.provenance = Provenance::Off;
     }
 
     /// What its `epoch_journal` rows hold: every body row of this epoch with each relay where it appeared. `None` for an
@@ -597,9 +559,6 @@ pub struct Ack {
     pub w_ms: i64,
     pub rows: u64,
     pub chain_ms: u32,
-    /// The copies that the epoch counted and did not write: with provenance `off`, every copy after the first of its
-    /// id (docs/spec/collect.md#levels). 0 with provenance `all`.
-    pub copies: u64,
     pub unsure: UnsureBodies,
     /// The slowest of the four locator steps, in milliseconds: the lag of the read indexes
     /// (docs/spec/flow.md#status).
@@ -675,8 +634,6 @@ pub struct Writer {
     sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
-    /// The provenance of the epochs that `chain::run` makes for this writer (`with_provenance`).
-    pub(crate) provenance: Provenance,
     /// The cold bytes that `Cold` publishes.
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
@@ -873,7 +830,6 @@ impl Writer {
             last: Acked::default(),
             sighted,
             inputs: Inputs::default(),
-            provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes::default()),
             taken: watch::Sender::new(None),
             census: chain.of(Form::Census),
@@ -1080,14 +1036,6 @@ impl Writer {
         self
     }
 
-    /// The writer whose chain makes epochs with `provenance` (`[collect] provenance`, docs/spec/config.md#provenance);
-    /// without it `all`. With `off` no row of a relay is written and the copies after the first are only counted
-    /// (`Ack::copies`).
-    pub fn with_provenance(mut self, provenance: Provenance) -> Writer {
-        self.provenance = provenance;
-        self
-    }
-
     /// The cold bytes of each relay at each change: collect stops reading a relay at its part. Also since when each relay has
     /// cold rows, at each acknowledged change (`ColdBytes::pinned`).
     pub fn cold(&self) -> watch::Receiver<ColdBytes> {
@@ -1095,8 +1043,7 @@ impl Writer {
     }
 
     /// The time at which the chain of this writer (`chain::run`) took the epoch in flight, on the clock of its
-    /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight. A
-    /// chain that ends on `ProvenanceOffRow` with an epoch in flight leaves the time of that take: collect exits then.
+    /// inputs; `None` at its acknowledgement, when the chain ends on `CollectLocked`, and while no epoch is in flight.
     /// An epoch sent again after a failure keeps the time of its first take. collect tells from it how long the epoch in flight takes.
     pub fn chain_running(&self) -> watch::Receiver<Option<SystemTime>> {
         self.taken.subscribe()
@@ -1118,7 +1065,6 @@ impl Writer {
     /// the next take first deletes the rows that a lost answer can have left. `CollectLocked` when another writer has a
     /// journal row under the number.
     pub(crate) async fn take_number(&mut self, epoch: &mut Epoch) -> Result<(), Error> {
-        epoch.check()?;
         let start = Instant::now();
         let is_live = self.lane == Lane::Live;
         let is_kept = is_live && self.disk.is_one_call();
@@ -1200,7 +1146,6 @@ impl Writer {
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
-        epoch.check()?;
         let mut w = match self.written.take() {
             Some(w) if w.epoch == epoch.number => w,
             _ => Written::new(epoch.number, self.disk.since()),
@@ -1234,11 +1179,6 @@ impl Writer {
             w_ms: epoch.w_ms,
             rows,
             chain_ms: ms(earlier + start.elapsed()),
-            copies: epoch.copies
-                + match epoch.provenance {
-                    Provenance::Off => count(known),
-                    Provenance::All => 0,
-                },
             unsure,
             locators_ms: ms(locators),
         };
@@ -1570,15 +1510,9 @@ impl Writer {
             return Ok(Found::new());
         }
         let found = timed(m, self.lane.as_str(), "unsure", async {
-            let keys = match epoch.provenance {
-                Provenance::Off => keys,
-                Provenance::All => {
-                    let importing = known::importing(self.pg.lock().await.client().await?).await?;
-                    let (known, loose) = known::possible(&self.ch, importing, &keys).await?;
-                    [known, loose].concat()
-                }
-            };
-            fallback::stored(&self.ch, &keys).await
+            let importing = known::importing(self.pg.lock().await.client().await?).await?;
+            let (known, loose) = known::possible(&self.ch, importing, &keys).await?;
+            fallback::stored(&self.ch, &[known, loose].concat()).await
         })
         .await?;
         let mut found: Found = found.into_iter().map(|s| (s.id, s)).collect();

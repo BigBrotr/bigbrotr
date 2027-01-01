@@ -25,7 +25,6 @@
     "at": "admission"
   },
   "insert_day": "2026-11-28",
-  "provenance": "all",
   "sightings": {
     "rows": 27,
     "first_seen_ms": 1795874591412,

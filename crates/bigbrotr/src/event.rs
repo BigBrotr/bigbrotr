@@ -1,5 +1,5 @@
 //! `bigbrotr event <ref> [--at T] [--raw] [--relays …] [--scan --since D]` (docs/spec/cli.md#event): one event with its
-//! provenance and presence, read through the query core (docs/spec/api.md#res-event, #res-event-relays). The text is
+//! copies and presence, read through the query core (docs/spec/api.md#res-event, #res-event-relays). The text is
 //! `render::event` of `bigbrotr.event/1` and the first page of its `bigbrotr.event_relays/1`; `--json` prints the event
 //! document, `--relays` the pages of its relays, `--raw` the signed event as one line.
 

@@ -358,9 +358,8 @@ pub struct HistoryWaits {
 pub struct Seen {
     /// The new events: an event that the record held already is not one.
     pub events: u64,
-    /// The relays that gave or announced one of them. Null when it is not known: with `provenance = "off"` no row says
-    /// which relay gave an event.
-    pub relays: Option<u32>,
+    /// The relays that gave or announced one of them.
+    pub relays: u32,
     /// The first acknowledged epoch.
     pub since_ms: i64,
     /// The new events of the current and of the previous UTC day.
@@ -392,7 +391,7 @@ pub struct Imported {
 /// its end an answer can hold a part of what it removes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenPrune {
-    /// Its form, never what it removes: `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or
+    /// Its form, never what it removes: `months` (`--before`), `keep`, `kind`, `level`, `author`, `id` or
     /// `import`.
     pub what: String,
     pub started_ms: i64,

@@ -65,7 +65,6 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | What you see | Why | What to do |
 |---|---|---|
 | `cannot answer now: the id index is being rebuilt`, or "index incomplete" | a lookup table is being built: a new installation, a restore, a power loss | wait; `./bigbrotr doctor` names the table |
-| `not recorded` | `provenance = "off"` was set at that time | nothing brings it back |
 | `unknown` for a relay | nothing proves what the relay had | [Has a relay this event?](presence.md) |
 | `doctor` finds a problem | a fault of the program, of the memory or of a disk | the commands that it prints, in their order. If the problem comes back, [report it](#report) |
 

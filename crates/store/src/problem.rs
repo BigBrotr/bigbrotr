@@ -55,7 +55,6 @@ impl Error {
             | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::Unproved { .. }
-            | Error::ProvenanceOffRow { .. }
             | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }
@@ -198,11 +197,6 @@ impl Error {
             Error::Unproved { .. } => (
                 ProblemType::Internal,
                 "a reading says that an event vanished where it did not look",
-                "docker compose logs collect --tail 50",
-            ),
-            Error::ProvenanceOffRow { .. } => (
-                ProblemType::Internal,
-                "an epoch with provenance off holds rows of single relays",
                 "docker compose logs collect --tail 50",
             ),
             Error::LocatorRows { .. } => (
@@ -871,13 +865,6 @@ mod errors {
                 Error::Unproved { relay: 5 },
                 ("internal", 500, 1),
                 "a reading says that an event vanished where it did not look",
-                own,
-                &["docker compose logs collect --tail 50"],
-            ),
-            (
-                Error::ProvenanceOffRow { rows: 3 },
-                ("internal", 500, 1),
-                "an epoch with provenance off holds rows of single relays",
                 own,
                 &["docker compose logs collect --tail 50"],
             ),

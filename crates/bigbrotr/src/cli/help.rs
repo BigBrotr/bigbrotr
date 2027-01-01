@@ -15,8 +15,9 @@ use crate::render::screen::{WIDTH, pad, width, words};
 use crate::site::docs;
 
 /// What the program is, in the two lines of the first help.
-pub(super) const ABOUT: &str = "Discover, monitor and archive the Nostr network, with provenance,
-on your own machine.";
+pub(super) const ABOUT: &str =
+    "Discover, monitor and archive the Nostr network on your own machine,
+with the relays where each event was found.";
 
 /// The commands of the first help, in the order in which a person meets them.
 const GROUPS: [(&str, &[&str]); 8] = [

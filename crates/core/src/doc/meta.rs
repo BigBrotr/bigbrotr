@@ -7,9 +7,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    AccessMode, Links, Network, Provenance, Source, Vantage, every_key_required, thousands,
-};
+use super::{AccessMode, Links, Network, Source, Vantage, every_key_required, thousands};
 use crate::policy::KindRuns;
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
@@ -81,7 +79,6 @@ pub struct CollectPeriod {
     /// The first start with another one; null for the period of now.
     pub to_ms: Option<i64>,
     pub config_hash: String,
-    pub provenance: Provenance,
     /// The oldest day that history asks for, `YYYY-MM-DD`; `all`, or `none` with no history.
     pub since: String,
     /// The networks whose relays collect reads.

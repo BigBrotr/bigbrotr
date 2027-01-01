@@ -3,11 +3,9 @@
 //! the events. The end deletes what step 2 names again, then the `imports` row, and
 //! queues the rebuild of each statistics table: an import is not an observation.
 //!
-//! Which events go: the table of docs/spec/data.md#prune-import-events. Every step after the first names the keys that
-//! have no copy left and are not `local` now. So an event that collect or another import saw again, after an action
-//! that stopped in the middle, stays. `prune_kept` names each one that stays with no copy (`kept`): step 1 those that
-//! are `local` then, the end those that became it since. An import of a folder that did not end counts on events with no
-//! copy of its own yet, so each other one reads its source again from the start (`cut_off`).
+//! Every step after the first names the keys that have no copy left. So an event that collect or another import saw
+//! again, after an action that stopped in the middle, stays. An import of a folder that did not end counts on events
+//! with no copy of its own yet, so each other one reads its source again from the start (`cut_off`).
 
 use std::num::NonZeroU16;
 
@@ -15,12 +13,11 @@ use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::kept;
 use super::keys::{self, Rows};
 use super::room::{Next, Writes};
 use super::{COPIES, Form, Lock, Plan, Stop, freed, room};
 use crate::calendar::{date, day};
-use crate::ops::{OFF_DAYS, PER_PARTITION, bulk, rebuild};
+use crate::ops::{PER_PARTITION, bulk, rebuild};
 use crate::partition::only;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{self, State};
@@ -42,9 +39,6 @@ pub struct ImportDoc {
     pub day: Option<String>,
     /// The rows of `copy_changes` that it brought, each key once: all of them go.
     pub copies: u64,
-    /// The events with no copy but its own that stay: since they came, provenance was off or `prune --provenance`
-    /// took their copies, so collect can have received them too with no trace.
-    pub events_kept: u64,
     /// The other imports of a folder that did not end. The prune can take events that they count on, so each of them reads
     /// its source again from the start when it goes on.
     pub start_over: Vec<u16>,
@@ -97,64 +91,52 @@ pub(super) async fn hold(store: &Store, run: NonZeroU16) -> Result<Option<JobLoc
     JobLock::try_take(store, Key::import(run)).await
 }
 
-/// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its copies; `only`: no other
-/// source has a copy of the event; `local`: of these, one that collect can have received too (`local`).
-fn by_event(run: NonZeroU16, p: u32) -> String {
+/// Of the events of the partition `p`, those that a restore did not leave without a copy (`kept`): nothing says any more who
+/// brought such a one, so it goes with no import, whoever has a copy of it since.
+fn no_survivor(p: u32) -> String {
     let here = only(p);
+    format!("(created_at, id) NOT IN (SELECT created_at, id FROM prune_kept WHERE {here})")
+}
+
+/// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its copies; `only`: no other
+/// source brought the event.
+fn by_event(run: NonZeroU16, p: u32) -> String {
     format!(
-        "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
-           only AND (created_at, id) IN (SELECT created_at, id FROM events WHERE {here} AND {local}) AS local, \
+        "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AND {} AS only, \
            uniqExactIf((relay_url_id, change_number, method, with_auth), import_id = {run}) AS n \
-         FROM copy_changes WHERE {here} GROUP BY created_at, id",
-        local = local(p),
+         FROM copy_changes WHERE {} GROUP BY created_at, id",
+        no_survivor(p),
+        only(p)
     )
 }
 
-/// The bodies of the partition `p` that collect can have received with no trace: they were here on a day with
-/// provenance `off`, on which collect writes no copy of a new event and nothing for a copy of a known one, or
-/// before a prune took the copies of the month. No row says who else brought them. With no such day the limit is day
-/// 0, on which no body came.
-fn local(p: u32) -> String {
-    format!(
-        "(insert_day <= (SELECT max(off) FROM ({OFF_DAYS})) \
-           OR insert_day <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log \
-             FINAL WHERE what = 'provenance' AND has(JSONExtract(arg, 'Array(UInt32)'), {p})))"
-    )
-}
-
-/// The events of the partition `p` with no copy that came on the insert day `since` or later, and whether each is
-/// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a copy of
-/// each body, and another import that did not end writes its own again (`cut_off`).
+/// The events of the partition `p` with no copy that came on the insert day `since` or later. Inside the pause they are
+/// of the run that is undone: collect ends an epoch with a copy of each body, and another import that did not end writes
+/// its own again (`cut_off`).
 fn unseen(since: u16, p: u32) -> String {
     let rows = format!("{} AND insert_day >= {since}", only(p));
-    let copies = format!("{} AND insert_day >= {since}", only(p));
     format!(
-        "SELECT created_at, id, max({local}) AS local FROM events WHERE {rows} \
-           AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {copies}) GROUP BY created_at, id",
-        local = local(p),
+        "SELECT created_at, id FROM events WHERE {rows} AND {} \
+           AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {rows}) GROUP BY created_at, id",
+        no_survivor(p)
     )
 }
 
-/// The keys of the events of the partition `p` that no other source has, by whether collect can have received them too:
-/// those that are not `local` go with the run of `undo`, and the others stay.
-fn keys_sql(undo: &Undo, p: u32, local: bool) -> String {
-    let not = if local { "" } else { "NOT " };
+/// The keys of the events of the partition `p` that no other source has: they go with the run of `undo`.
+fn keys_sql(undo: &Undo, p: u32) -> String {
     let seen = format!(
-        "SELECT created_at, id FROM ({}) WHERE only AND {not}local",
+        "SELECT created_at, id FROM ({}) WHERE only",
         by_event(undo.import, p)
     );
     match undo.since {
         None => seen,
-        Some(since) => format!(
-            "{seen} UNION ALL SELECT created_at, id FROM ({}) WHERE {not}local",
-            unseen(since, p)
-        ),
+        Some(since) => format!("{seen} UNION ALL {}", unseen(since, p)),
     }
 }
 
 /// The key of `copy_changes` is the order of its rows, so a partition of any size is grouped as it is read
 /// (docs/spec/statistics.md#rebuild).
-pub(super) const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
+const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
 
 /// The partitions with a copy of the run `run`.
 async fn copied(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
@@ -239,31 +221,24 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     let ch = bulk::limited(store.clickhouse());
     let (mut events, mut copies) = (Vec::new(), Vec::new());
     let at = "count the rows of the import";
-    let mut kept = 0;
     for p in partitions(store, &undo).await? {
-        let (seen, mut n, mut stay): (u64, u64, u64) = ch
+        let (seen, mut n): (u64, u64) = ch
             .query(&format!(
-                "SELECT sum(n), countIf(only AND NOT local), countIf(local) FROM ({}) {IN_ORDER}",
+                "SELECT sum(n), countIf(only) FROM ({}) {IN_ORDER}",
                 by_event(run, p)
             ))
             .fetch_one()
             .await
             .map_err(ch_error(at))?;
         if let Some(since) = undo.since {
-            let (goes, stays): (u64, u64) = ch
-                .query(&format!(
-                    "SELECT countIf(NOT local), countIf(local) FROM ({})",
-                    unseen(since, p)
-                ))
-                .fetch_one()
+            n += ch
+                .query(&format!("SELECT count() FROM ({})", unseen(since, p)))
+                .fetch_one::<u64>()
                 .await
                 .map_err(ch_error(at))?;
-            n += goes;
-            stay += stays;
         }
         copies.push((p, seen));
         events.push((p, n));
-        kept += stay;
     }
     let of = |rows: &[(u32, u64)]| rows.iter().map(|(_, n)| n).sum::<u64>();
     let rows = of(&events) + of(&copies);
@@ -289,7 +264,6 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
             source,
             day,
             copies: of(&copies),
-            events_kept: kept,
             start_over,
         }),
         ..Plan::default()
@@ -310,32 +284,27 @@ pub(super) async fn cut_off(
     job::start_over(store.postgres()).await
 }
 
-/// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, and those of the events that stay with no
-/// copy, into `prune_kept`; one partition at a time.
+/// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`; one partition at a time.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: &Undo) -> Result<(), Error> {
     for p in partitions(store, undo).await? {
         lock.prove().await?;
         bulk::limited(store.clickhouse())
             .query(&format!(
                 "INSERT INTO prune_keys (run, part, created_at, id) SELECT {id}, {p}, created_at, id FROM ({}) {IN_ORDER}",
-                keys_sql(undo, p, false)
+                keys_sql(undo, p)
             ))
             .execute()
             .await
             .map_err(ch_error("write the keys of the import"))?;
-        kept::write(store, lock, p, &keys_sql(undo, p, true)).await?;
     }
     Ok(())
 }
 
-/// The keys of `id` of the partition `p` with no copy left, as a filter of what goes with them. `local` is asked
-/// again: collect can have run with provenance `off` since step 1, when the action stopped in the middle.
+/// The keys of `id` of the partition `p` with no copy left, as a filter of what goes with them.
 fn gone(id: u64, p: u32) -> String {
     let (here, keys) = (only(p), keys::keys(id, p));
     format!(
-        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {here} AND {keys}) \
-         AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {here} AND {keys} AND {local})",
-        local = local(p),
+        "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {here} AND {keys})"
     )
 }
 
@@ -370,7 +339,7 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
     let pg = store.postgres();
     let of = |p: u32| event_rows(id, &[p]);
     if let Some(job::Going { p, n, absent, top }) = job::going(pg, id).await? {
-        // With no event left to delete, each came back or stayed: their writers saw them again, or they are `local` now.
+        // With no event left to delete, each came back: its writer saw it again.
         let ran = went(store, id, p).await? > absent
             || of(p).count(store).await? == 0 && versions(store, p).await?.0 > top;
         lock.prove().await?;
@@ -394,20 +363,6 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
         }
     }
     Ok(removed)
-}
-
-/// The end: each event of the keys that is still here with no copy became `local` since step 1, and `prune_kept` names
-/// it too.
-pub(super) async fn left(store: &Store, lock: &Lock, id: u64) -> Result<(), Error> {
-    for p in keys::months(store, id).await? {
-        let (here, keys) = (only(p), keys::keys(id, p));
-        let left = format!(
-            "SELECT created_at, id FROM events WHERE {here} AND {keys} AND (created_at, id) NOT IN \
-             (SELECT created_at, id FROM copy_changes WHERE {here} AND {keys})"
-        );
-        kept::write(store, lock, p, &left).await?;
-    }
-    Ok(())
 }
 
 /// The next partition that the steps after `step` delete from, with its table. Before step 1 it is the smallest

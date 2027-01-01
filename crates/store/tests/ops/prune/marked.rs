@@ -854,7 +854,7 @@ async fn lowered_rows_of_a_stopped_run_go_onto_the_disk() {
     assert_eq!(stored(&db).await, stored(&twin).await);
 }
 
-// The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to
+// The other half of `prune_keeps_statistics`. Property: after `--marked` at both levels, `--kinds --to
 // lean`, `--kinds` and `--id`, every statistics table and every table that a prune does not name equals its value before;
 // the rows change only when maintain builds the table again. After `--author` each of them equals its value before
 // without the rows of that author: none of these is left, and no row of another author is gone or changed. Source of
@@ -868,14 +868,8 @@ async fn rewrites_keep_statistics() {
     let before = kept_tables(&db).await;
     assert!(before.values().all(|(rows, _)| *rows > 0));
     let others = kept_but(&db, author).await;
-    let since = History::LiveOnly;
     let of_kind = |to| kinds("1", to, None, to.map_or(Level::Skip, |_| Level::Lean));
     for action in [
-        Action::Provenance {
-            month: month("2024-12"),
-            since,
-            copies: Some(false),
-        },
         Action::Marked(Poorer::Lean),
         Action::Marked(Poorer::Meta),
         of_kind(Some(Poorer::Lean)),

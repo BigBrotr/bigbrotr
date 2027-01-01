@@ -710,7 +710,7 @@ async fn row_carries_collect_part() {
         .unwrap();
     // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived; the
     // `created_at` of the event is in the partition of every month before 2020, whole and in the past.
-    ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
+    ch.query("INSERT INTO config_log (at, config_hash, levels) VALUES (1, repeat('a', 32), '{}')")
         .execute()
         .await
         .unwrap();

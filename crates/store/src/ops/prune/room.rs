@@ -193,7 +193,7 @@ async fn next_refusal(
                 None => Ok(None),
             };
         }
-        Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => None,
+        Form::Months(_) | Form::Keep(_) => None,
     };
     match next {
         Some((table, p, writes)) => refusal(store, table, p, writes).await,

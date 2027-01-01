@@ -244,10 +244,6 @@ fn summary(doc: &InitDoc, host: &Host<'_>, with_answers: bool, style: &Style) ->
         };
         store[0].push_str(&format!(" for {word} {} only", kinds.replace(',', ", ")));
     }
-    store.push(format!(
-        "provenance {}",
-        if answers.provenance { "all" } else { "off" }
-    ));
     store.push(match answers.encrypted.as_str() {
         "full" => "encrypted content stored".to_owned(),
         "lean" => "encrypted content not stored".to_owned(),

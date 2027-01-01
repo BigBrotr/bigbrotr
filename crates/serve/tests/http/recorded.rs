@@ -83,7 +83,7 @@ async fn relays(db: &TempDb) {
     canon_loader(db).await;
     for sql in [
         format!(
-            "INSERT INTO config_log (at, provenance, levels, since) VALUES ({day}, 'all', '{{\"default\":\"full\"}}', 0)"
+            "INSERT INTO config_log (at, levels, since) VALUES ({day}, '{{\"default\":\"full\"}}', 0)"
         ),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \

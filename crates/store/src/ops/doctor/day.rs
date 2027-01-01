@@ -10,7 +10,6 @@ use crate::calendar;
 use crate::client::{Client, Query};
 use crate::lookup::Limit;
 use crate::ops::prune::kept;
-use crate::ops::{OFF_DAYS, must_have_copy};
 use crate::pg::Again;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -316,18 +315,13 @@ pub(super) fn read_before(unread: Option<Day>) -> String {
 }
 
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_copy` leaves out the
-/// insert days of `unread`, and those and the months whose bodies have no copy by design (`must_have_copy`). Each read of the
-/// check reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
+/// insert days of `unread`.
 fn read_rows(check: Invariant, days: Days) -> String {
     let rows = days.rows(keys_of(check).1);
     match check {
         Invariant::CopiesWithoutEvent => rows,
         Invariant::EventsWithoutCopy => {
-            format!(
-                "{rows}{} AND {}",
-                read_before(days.unread),
-                must_have_copy()
-            )
+            format!("{rows}{}", read_before(days.unread))
         }
     }
 }
@@ -336,11 +330,10 @@ fn read_rows(check: Invariant, days: Days) -> String {
 /// read one at a time or as one range give the same keys, and the stored days, the open days and `--full` count each
 /// fault once:
 /// - `copies_without_event`: a key whose first copy is on a day of the range and that has no body.
-/// - `events_without_copy`: a body of a day of the range with provenance `all` that has no copy. Its copies
+/// - `events_without_copy`: a body of a day of the range that has no copy. Its copies
 ///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
-///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). A body of a month
-///   whose copies `prune --provenance` removed is no fault: it counts "outside removed months"
-///   (docs/spec/data.md#write-chain). Nor is one that `prune --import` kept: `prune_kept` names each one.
+///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). One that a
+///   restore left without a copy is no fault: `prune_kept` names each one.
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
@@ -513,21 +506,6 @@ pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
         .await
         .map_err(ch_error("read the last prune action"))?;
     Ok((running == 0).then_some(last))
-}
-
-/// The insert days `from` to `to` on which collect wrote no copies for its bodies (`OFF_DAYS`), in order. A period
-/// with no end has every later day, more than one parameter of a statement can hold.
-pub async fn off_days(store: &Store, (from, to): (u16, u16)) -> Result<Vec<u16>, Error> {
-    store
-        .clickhouse()
-        .query(&format!(
-            "SELECT DISTINCT off FROM ({OFF_DAYS}) WHERE off BETWEEN ? AND ? ORDER BY off"
-        ))
-        .bind(from)
-        .bind(to)
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the days without provenance"))
 }
 
 /// Writes the two checks of each closed insert day of `days`, which one pass of the day job read together in `took`

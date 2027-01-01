@@ -5,8 +5,7 @@
 -- that bb.copy_at calls absent: the prunes and the sessions are read by its rules. Before the first test, the events
 -- that the relay no longer has to hold go (#outbox-counted). The events, the lists, the sessions and the checks are
 -- those up to {T}; the prunes, the horizons, the sightings, the current versions and the requests to delete are read
--- as they are now, as each can only take away a miss. So is {OFF_TO}, the last insert day without provenance: 0 when
--- it was never off, 65535 while it is.
+-- as they are now, as each can only take away a miss.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
@@ -50,7 +49,7 @@ WITH
   -- author, end at their start: an event that is newer came after them.
   prunes AS (
     SELECT toString(what) AS what, arg, toUnixTimestamp(at) AS at FROM bigbrotr.prune_log FINAL
-    WHERE what IN ('months', 'provenance', 'keep', 'kind', 'author', 'id')),
+    WHERE what IN ('months', 'keep', 'kind', 'author', 'id')),
   (SELECT groupArray((JSONExtract(arg, 'kinds', 'Array(UInt16)'),
                       if(JSONHas(arg, 'before'), JSONExtractUInt(arg, 'before'), 0), at))
    FROM prunes WHERE what = 'kind') AS kinds_removed,
@@ -66,14 +65,14 @@ WITH
        AND (e.created_at, e.kind, substring(e.id, 1, 8)) >= {OLDEST} AND e.insert_day <= {T}
      GROUP BY created_at, id)) AS newest,
   ev AS (
-    SELECT created_at, id, kind, d, insert_day > {OFF_TO} AS is_recorded,
+    SELECT created_at, id, kind, d,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS is_version,
            -- as bb.events: a number of more than 19 digits is never in the past, and 0 is no expiration
            match(expiration, '^0*[1-9][0-9]{0,18}$') AND toUInt64OrZero(expiration) <= {NOW}
              AS is_expired,
            toYYYYMM(toDateTime(created_at, 'UTC')) AS month,
            month NOT IN (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM prunes
-                         WHERE what IN ('months', 'provenance', 'keep'))
+                         WHERE what IN ('months', 'keep'))
            AND lower(hex(id)) NOT IN (SELECT arrayJoin(JSONExtract(arg, 'Array(String)')) FROM prunes WHERE what = 'id')
            AND created_at > assumeNotNull((SELECT max(at) FROM prunes
                                            WHERE what = 'author' AND startsWith(arg, concat('"', lower(hex({P}))))))
@@ -148,7 +147,7 @@ WITH
   -- those that the relay still has to hold. `current` can lack the coordinate of a removed event, which the test of the
   -- prunes takes out. The filter is here and not in `ev`: each use of `ev` would read those tables again.
   passed AS (
-    SELECT d.name AS name, d.is_recorded AS is_recorded, d.is_kept AS is_kept,
+    SELECT d.name AS name, d.is_kept AS is_kept,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM covered) AS is_covered,
            NOT arrayExists(r -> r.1 <= d.created_at AND d.created_at < r.2
                                 AND NOT arrayExists(k -> d.kind BETWEEN k.1 AND k.2, r.3), h.ranges) AS is_retained,
@@ -158,13 +157,13 @@ WITH
       AND d.created_at > assumeNotNull((SELECT max(until) FROM vanished WHERE name = ''))
       AND (NOT d.is_version OR NOT d.is_kept OR (d.created_at, d.id) IN (SELECT created_at, id FROM winners))),
   counts AS (
-    SELECT name, count() AS declared, countIf(is_recorded) AS recorded, countIf(is_recorded AND is_kept) AS kept,
-           countIf(is_recorded AND is_kept AND is_covered) AS covered,
-           countIf(is_recorded AND is_kept AND is_covered AND is_retained) AS expected,
-           countIf(is_recorded AND is_kept AND is_covered AND is_retained AND is_seen) AS seen
+    SELECT name, count() AS declared, countIf(is_kept) AS kept,
+           countIf(is_kept AND is_covered) AS covered,
+           countIf(is_kept AND is_covered AND is_retained) AS expected,
+           countIf(is_kept AND is_covered AND is_retained AND is_seen) AS seen
     FROM passed GROUP BY name)
 SELECT l.url AS url, l.marker AS marker, l.relay IN (SELECT relay FROM collected) AS collected, n.declared AS declared,
-       n.recorded AS recorded, n.kept AS kept, n.covered AS covered, n.expected AS expected, n.seen AS seen,
+       n.kept AS kept, n.covered AS covered, n.expected AS expected, n.seen AS seen,
        s.declared_since AS declared_since
 FROM lst AS l LEFT JOIN counts AS n ON n.name = l.name LEFT JOIN since AS s ON s.name = l.name
 ORDER BY url, marker

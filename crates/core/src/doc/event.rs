@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cost, Links, Missing, Presence, Provenance, WriteRelays, thousands};
+use super::{Cost, Links, Missing, Presence, WriteRelays, thousands};
 use crate::nip19::short;
 use crate::time::at_second;
 use crate::{Access, Method};
@@ -25,13 +25,12 @@ pub struct EventDoc {
     pub verified: Verified,
     /// The insert day of the first copy, `YYYY-MM-DD`.
     pub insert_day: String,
-    pub provenance: Provenance,
-    /// Null with provenance `off`, and in the answer of a scan.
+    /// Null in the answer of a scan.
     pub sightings: Option<SightingCounts>,
-    /// Null with provenance `off`, and in the answer of a scan.
+    /// Null in the answer of a scan.
     pub presence: Option<EventPresence>,
     /// Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at
-    /// `meta`, with provenance `off`, and in the answer of a scan.
+    /// `meta`, and in the answer of a scan.
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
     /// The requests that arrived up to here are in `marks`: a `false` says nothing of a later one. Null before the first
@@ -270,10 +269,7 @@ pub struct EventRelaysDoc {
     /// The instant that the answer is about, in Unix milliseconds.
     #[schemars(title = "At")]
     pub at_ms: i64,
-    pub provenance: Provenance,
-    /// Null with provenance `off`.
-    pub presence: Option<Presence>,
-    /// Empty with provenance `off`.
+    pub presence: Presence,
     pub items: Vec<EventRelay>,
     pub missing: Missing,
     pub next: Option<String>,
@@ -437,7 +433,7 @@ pub struct ProofReading {
 pub struct ProofPrune {
     /// The number of the action (`prune_log`).
     pub id: u64,
-    /// What it removed: `months`, `kind`, `author`, `id`, `keep` or `provenance`.
+    /// What it removed: `months`, `kind`, `author`, `id` or `keep`.
     pub what: String,
     pub at_ms: i64,
 }

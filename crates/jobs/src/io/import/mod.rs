@@ -882,7 +882,7 @@ impl<'s> Work<'s> {
     }
 
     /// A copy on the placeholder relay for each event of `file` that this run and collect have none of: an
-    /// installation that keeps no provenance exports such events, each event of the record has a copy, and
+    /// installation can hold an event that a restore left without one, each event that comes has a copy, and
     /// `prune --import` of another run must see that this one brought the event too
     /// (docs/spec/data.md#import-pseudo-relay).
     async fn unseen(
