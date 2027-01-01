@@ -4,9 +4,9 @@ use bigbrotr_core::url::{RelayUrl, canonical, reference};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{relay, relays};
-use bigbrotr_query::{Budget, Query, ReadError, RelayAsked};
+use bigbrotr_query::{ReadError, RelayAsked};
 
-use super::{Served, after, limit};
+use super::{By, Served, after, limit};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 
@@ -44,12 +44,8 @@ impl Served for Relay {
         Ok((params::part("url", url, named)?, asked))
     }
 
-    async fn answer(
-        query: &Query,
-        (url, asked): &Self::Asked,
-        budget: Budget,
-    ) -> Result<relay::Relay, ReadError> {
-        query.one_relay(url, asked, budget).await
+    async fn answer(by: By<'_>, (url, asked): &Self::Asked) -> Result<relay::Relay, Problem> {
+        Ok(by.query().one_relay(url, asked, by.budget()).await?)
     }
 
     fn page(answer: &relay::Relay, _: &Self::Asked) -> Page {
@@ -71,12 +67,11 @@ impl Served for Relays {
         Ok((chosen(relays::choices(), p), limit(p)))
     }
 
-    async fn answer(
-        query: &Query,
-        (asked, limit): &Self::Asked,
-        budget: Budget,
-    ) -> Result<relays::Relays, ReadError> {
-        query.all_relays(asked.clone(), *limit, budget).await
+    async fn answer(by: By<'_>, (asked, limit): &Self::Asked) -> Result<relays::Relays, Problem> {
+        Ok(by
+            .query()
+            .all_relays(asked.clone(), *limit, by.budget())
+            .await?)
     }
 
     fn page(answer: &relays::Relays, _: &Self::Asked) -> Page {

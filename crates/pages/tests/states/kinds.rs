@@ -519,7 +519,7 @@ fn on_all_relays() -> Copies {
                 .map(|from| from + 7_200),
             came,
         }),
-        in_relay_list,
+        in_relay_list: Some(in_relay_list),
     };
     let state = |i: usize| match i {
         0..214 => State::Found,

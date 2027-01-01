@@ -233,6 +233,57 @@ fn versions_are_counted_by_month() {
 }
 
 #[test]
+fn a_relay_has_an_older_version_only_when_one_is_older() {
+    let rows = [(30, id('c'), 1), (20, id('b'), 1), (10, id('a'), 1)];
+    let versions = |read: usize| Versions {
+        rows: rows.iter().take(read).cloned().collect(),
+        total: 3,
+        since: 10,
+    };
+    let change = Change {
+        at_ms: 1,
+        number: 0,
+        method: Method::Live,
+        with_auth: false,
+    };
+    let relay = Relay {
+        number: 7,
+        url: "wss://relay.example".to_owned(),
+        asked_ms: 5,
+        listed: 0,
+    };
+    // the relay has the version `held`, and the reader looks at `here`
+    for (held, here, read, state) in [
+        ('a', 'b', 3, State::OlderVersion),
+        ('c', 'b', 3, State::NotFound),
+        ('c', 'a', 3, State::NotFound),
+        // the event is not among the newest ones, which were read
+        ('c', 'a', 2, State::NotFound),
+        ('b', 'a', 2, State::NotFound),
+    ] {
+        let event = Signed {
+            id: id(here),
+            pubkey: id('f'),
+            created_at: 10,
+            kind: 0,
+            tags: Vec::new(),
+            content: None,
+            sig: String::new(),
+        };
+        let on = BTreeMap::from([(7, vec![change])]);
+        let copies = Copies::from([(id(held), on)]);
+        let on = on_relays(
+            &event,
+            std::slice::from_ref(&relay),
+            &copies,
+            Some(&versions(read)),
+            &[],
+        );
+        assert_eq!(on[0].state, state, "{held} {here} {read}");
+    }
+}
+
+#[test]
 fn a_list_is_read_in_pages() {
     let asked = |after: Option<&str>| EventAsked {
         after: after.map(str::to_owned),

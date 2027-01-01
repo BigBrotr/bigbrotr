@@ -5,10 +5,10 @@ use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
 use bigbrotr_pages::event::{self, ALL, State};
 use bigbrotr_pages::page::Page;
-use bigbrotr_query::{Budget, EventAsked, Query, ReadError};
+use bigbrotr_query::EventAsked;
 use serde_json::Value;
 
-use super::{Served, after, limit};
+use super::{By, Served, after, limit};
 use crate::http::Problem;
 use crate::http::api::instant;
 use crate::http::params::{self, Params};
@@ -70,12 +70,8 @@ impl Served for Event {
         asked(names, list, p)
     }
 
-    async fn answer(
-        query: &Query,
-        (id, asked): &Self::Asked,
-        budget: Budget,
-    ) -> Result<event::Event, ReadError> {
-        query.event(id, asked, budget).await
+    async fn answer(by: By<'_>, (id, asked): &Self::Asked) -> Result<event::Event, Problem> {
+        Ok(by.query().event(id, asked, by.budget()).await?)
     }
 
     fn page(answer: &event::Event, _: &Self::Asked) -> Page {
@@ -115,12 +111,8 @@ impl Served for Copies {
         Ok((id, asked))
     }
 
-    async fn answer(
-        query: &Query,
-        (id, asked): &Self::Asked,
-        budget: Budget,
-    ) -> Result<event::Event, ReadError> {
-        query.event(id, asked, budget).await
+    async fn answer(by: By<'_>, (id, asked): &Self::Asked) -> Result<event::Event, Problem> {
+        Ok(by.query().event(id, asked, by.budget()).await?)
     }
 
     fn page(answer: &event::Event, (_, asked): &Self::Asked) -> Page {

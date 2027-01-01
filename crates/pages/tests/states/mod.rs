@@ -114,7 +114,7 @@ fn copy(relay: &str, state: State, first: u64, last: u64, in_relay_list: bool) -
         first_seen_ms: Some(ms(first)),
         last_seen_ms: Some(ms(last)),
         days: Some(days.collect()),
-        in_relay_list,
+        in_relay_list: Some(in_relay_list),
         versions: None,
         versions_behind: None,
         deletion_request_ms: None,

@@ -95,25 +95,36 @@ fn key_of(contact: &str) -> Option<String> {
     }
 }
 
+async fn signer(app: &App, publication: Publication) -> Result<Option<Signer>, Problem> {
+    let signers = app.own_signers().await?;
+    Ok(signers.into_iter().find(|s| s.publication == publication))
+}
+
+/// The NIPs that the relay of this serve has.
+pub(crate) async fn nips(app: &App) -> Result<Vec<u16>, Problem> {
+    let nips = [
+        (1, true),
+        (11, true),
+        (42, true),
+        (45, true),
+        (50, app.has_search().await?),
+        (66, signer(app, Publication::Nip66).await?.is_some()),
+        (67, true),
+        (77, true),
+        (85, signer(app, Publication::Nip85).await?.is_some()),
+    ];
+    let nips = nips.into_iter();
+    Ok(nips
+        .filter_map(|(nip, is_served)| is_served.then_some(nip))
+        .collect())
+}
+
 async fn write(app: &App) -> Result<String, Problem> {
     let has_search = app.has_search().await?;
     let about = &app.installation.about;
     let contact = about.contact.as_deref();
     let key = contact.and_then(key_of);
-    let signers = app.own_signers().await?;
-    let of = |publication| signers.iter().find(|s| s.publication == publication);
-    let monitor = of(Publication::Nip66);
-    let supported_nips = [
-        (1, true),
-        (11, true),
-        (42, true),
-        (45, true),
-        (50, has_search),
-        (66, monitor.is_some()),
-        (67, true),
-        (77, true),
-        (85, of(Publication::Nip85).is_some()),
-    ];
+    let monitor = signer(app, Publication::Nip66).await?;
     let document = Document {
         name: app.installation.name().unwrap_or("a BigBrotr installation"),
         description: if has_search {
@@ -127,10 +138,7 @@ async fn write(app: &App) -> Result<String, Problem> {
         contact: contact.filter(|_| key.is_none()),
         pubkey: key,
         signs: monitor.map(|signer| hex::encode(signer.pubkey)),
-        supported_nips: supported_nips
-            .into_iter()
-            .filter_map(|(nip, is_served)| is_served.then_some(nip))
-            .collect(),
+        supported_nips: nips(app).await?,
         limitation: Limitation {
             max_message_length: MAX_MESSAGE,
             max_subscriptions: app.relay().limits.subscriptions,

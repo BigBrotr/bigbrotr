@@ -19,6 +19,7 @@ use crate::world::{R, registry};
 pub(crate) fn filled(path: &str) -> String {
     let path = path
         .replace("{relay}", "wss/r1.example")
+        .replace("{url}", "wss/r1.example")
         .replace("{id}", &id(1))
         .replace("{pubkey}", AUTHOR);
     match path.as_str() {
@@ -243,31 +244,28 @@ async fn relays_by_url() {
 
     for token in [OPS, READ] {
         for url in open {
-            let page = ask("/v1/relays?relay", url, token).await.ok();
-            let items = page["items"].as_array().unwrap();
-            assert_eq!(items.len(), 1, "{url}: {page}");
-            let path = items[0]["links"]["self"].as_str().unwrap();
+            let doc = ask("/v1/resolve?q", url, token).await.ok();
+            let path = doc["links"]["self"].as_str().unwrap();
             assert_eq!(
                 answer_to(addr, path, token).await.ok()["relay"],
                 url,
                 "{path}"
             );
-            let doc = ask("/v1/resolve?q", url, token).await.ok();
-            assert_eq!(doc["links"]["self"], path, "{doc}");
+            let list = ask("/v1/relays?name", url, token).await.ok();
+            assert_eq!(list["relays"]["rows"][0]["relay"], url, "{list}");
         }
     }
-    let page = ask("/v1/relays?relay", &secret, OPS).await.ok();
-    assert_eq!(page["items"][0]["relay"], secret, "{page}");
+    let list = ask("/v1/relays?name", "paid", OPS).await.ok();
+    assert_eq!(list["relays"]["rows"][0]["relay"], secret, "{list}");
     let doc = ask("/v1/resolve?q", &secret, OPS).await.ok();
     assert_eq!(
         (&doc["type"], &doc["id"]),
         (&json!("relay"), &json!(secret))
     );
-    let page = ask("/v1/relays?relay", &secret, READ).await;
-    assert_eq!(page.json()["items"], json!([]), "{}", page.text());
+    let list = ask("/v1/relays?name", "paid", READ).await;
     let doc = ask("/v1/resolve?q", &secret, READ).await;
     assert_eq!(doc.status, 404, "{}", doc.text());
-    assert!(!page.text().contains(&key[..12]) && !doc.text().contains(&key[..12]));
+    assert!(!list.text().contains(&key[..12]) && !doc.text().contains(&key[..12]));
 }
 
 // Property (`http::resolve_knows_candidates`): the registry, a candidate of the census and a URL that nobody named are

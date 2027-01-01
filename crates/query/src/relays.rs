@@ -81,9 +81,11 @@ impl Query {
         let today = day_of(now_ms);
         let first = today.saturating_sub(DAYS - 1);
         let all = self.registry(db, now_ms).await?;
-        let latest = db.part(|db| db.latest(None, today)).await;
+        // without the last checks every filter and every number here would be false, so there is no answer
+        let latest = db.latest(None, today).await?;
         let days = db.part(|db| db.days(None, first, today)).await;
-        let (latest, days) = (latest.unwrap_or_default(), days.unwrap_or_default());
+        // an empty list of days is "no data"
+        let days = days.unwrap_or_default();
         let one = |relay: &Registered| {
             let latest = latest.get(&relay.id);
             let document = latest.and_then(|last| stated::object(&last.document));

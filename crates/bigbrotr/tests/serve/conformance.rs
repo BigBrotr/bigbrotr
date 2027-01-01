@@ -209,7 +209,6 @@ pub(super) fn pairs(event: &str, author: &str, at: i64, _month: &str) -> Vec<Pai
         path,
         holds: (pointer, value),
     };
-    let page = "scope=known&sort=relay&limit=1";
     vec![
         of(
             "status",
@@ -253,13 +252,6 @@ pub(super) fn pairs(event: &str, author: &str, at: i64, _month: &str) -> Vec<Pai
             r#"query {"kinds":[1]} --count"#,
             "/v1/events/count?kinds=1".to_owned(),
             "/count",
-            3.into(),
-        ),
-        of(
-            "relays",
-            "relay list --scope known --sort relay --limit 1",
-            format!("/v1/relays?{page}"),
-            "/matching",
             3.into(),
         ),
         of(

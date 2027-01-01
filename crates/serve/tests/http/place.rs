@@ -166,13 +166,36 @@ async fn a_relay_has_a_page_and_its_data() {
     for text in [list.text(), page.text()] {
         assert!(!text.contains(SECRET), "{text}");
         for address in addresses(text) {
-            // the data of the whole list has the address of the list of before
-            if address.starts_with("/v1/relays") {
-                continue;
-            }
             let answer = get(addr, address.split('#').next().unwrap()).await;
             assert_eq!(answer.status, 200, "{address}");
         }
+    }
+    let data = get(addr, "/v1/relays").await.ok();
+    for row in data["relays"]["rows"].as_array().unwrap() {
+        let host = row["relay"].as_str().unwrap().split("//").nth(1).unwrap();
+        assert!(list.text().contains(host), "{row}");
+    }
+    let secret = format!("list=relays&format=csv&name=wss://nwc.example/{SECRET}");
+    for (path, name) in [
+        (
+            "relays?list=relays&format=csv&name=R1&order=name",
+            "relays-list-relays-name-r1-order-name",
+        ),
+        (
+            "relay/wss/r1.example?list=checks&format=tsv&limit=5",
+            "relay-wss-r1-example-list-checks",
+        ),
+        (
+            &format!("relays?{secret}"),
+            "relays-list-relays-name-wss-nwc-example-hidden",
+        ),
+    ] {
+        let file = get(addr, &format!("/v1/{path}")).await;
+        assert_eq!(file.status, 200, "{path}: {}", file.text());
+        let said = file.header("content-disposition").unwrap();
+        let end = if path.contains("tsv") { "tsv" } else { "csv" };
+        let whole = format!("attachment; filename=\"bigbrotr-{name}.{end}\"");
+        assert_eq!(said, whole, "{path}");
     }
     for (path, status) in [
         ("/relay/nobody.example", 404),

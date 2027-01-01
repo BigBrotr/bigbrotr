@@ -115,18 +115,10 @@ impl<S: Sync> FromRequestParts<S> for Counted {
 /// The parameters of a route that asks no filter. A handler takes each one by its name, then calls `done`: a name that
 /// it did not take and each value that was refused are `400 invalid-filter`, all of them in one answer.
 pub struct Params {
-    asked: AsFile,
     pairs: Vec<(String, String)>,
     /// The names that the route takes.
     known: Vec<String>,
     errors: Vec<ProblemField>,
-}
-
-/// A request that a file can answer: its path and its parameters, as they were given.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct AsFile {
-    pub(super) path: String,
-    pub(super) given: Vec<(String, String)>,
 }
 
 impl<S: Sync> FromRequestParts<S> for Params {
@@ -140,20 +132,12 @@ impl<S: Sync> FromRequestParts<S> for Params {
 impl Params {
     fn of(parts: &Parts) -> Result<Params, Problem> {
         let pairs = pairs(parts.uri.query().unwrap_or_default())?;
-        let asked = AsFile {
-            path: parts.uri.path().to_owned(),
-            given: pairs.clone(),
-        };
-        Ok(Params {
-            asked,
-            ..Params::given(pairs)
-        })
+        Ok(Params::given(pairs))
     }
 
     /// The same of parameters that were read before.
     pub(crate) fn given(pairs: Vec<(String, String)>) -> Params {
         Params {
-            asked: AsFile::default(),
             pairs,
             known: Vec::new(),
             errors: Vec::new(),
@@ -237,19 +221,6 @@ impl Params {
         Page {
             limit: limit.unwrap_or(DEFAULT_LIMIT),
             cursor: self.one("cursor", |text| Ok(text.to_owned())),
-            file: None,
-        }
-    }
-
-    /// `limit`, `cursor`, and the `format=csv` of a list that is a file too.
-    pub fn page_or_file(&mut self) -> Page {
-        let is_file = self.one("format", |text| match text {
-            "csv" => Ok(()),
-            _ => Err("not csv: with no format the answer is JSON".to_owned()),
-        });
-        Page {
-            file: is_file.map(|()| self.asked.clone()),
-            ..self.page()
         }
     }
 
@@ -303,8 +274,6 @@ impl Params {
 pub struct Page {
     pub limit: u16,
     cursor: Option<String>,
-    /// The request, where it asks for the page as a file.
-    pub(super) file: Option<AsFile>,
 }
 
 impl Default for Page {
@@ -313,7 +282,6 @@ impl Default for Page {
         Page {
             limit: DEFAULT_LIMIT,
             cursor: None,
-            file: None,
         }
     }
 }

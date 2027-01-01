@@ -3,29 +3,51 @@
 //! `Served` and in its answer, and `/openapi.json` is made from them.
 
 mod event;
+mod installation;
 mod relay;
 mod waiting;
 
 use std::future::Future;
+use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::RawPathParams;
+use axum::extract::{RawPathParams, State};
 use axum::http::{HeaderValue, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{Link, slug};
+use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_pages::lists::{self, JsonSchema};
 use bigbrotr_pages::page::Page;
-use bigbrotr_query::{Budget, Query, ReadError};
+use bigbrotr_query::{Budget, Query};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::http::params::{self, Params};
-use crate::http::{Caller, Document, Pages, Problem, Routes};
-use crate::web::{Html, Visit};
+use crate::http::{App, Caller, Document, Pages, Problem, Routes};
+use crate::web::{Context, Html};
 
 /// The most rows of a list in one answer.
 const MOST: u16 = 500;
+
+/// Who asks, and the serve that answers.
+#[derive(Clone, Copy)]
+pub(crate) struct By<'a> {
+    pub(crate) app: &'a App,
+    pub(crate) caller: &'a Caller,
+    /// The address of this installation as the reader wrote it: `https://observatory.example.org`.
+    pub(crate) origin: Option<&'a str>,
+}
+
+impl<'a> By<'a> {
+    pub(crate) fn query(self) -> &'a Query {
+        self.caller.query()
+    }
+
+    pub(crate) fn budget(self) -> Budget {
+        self.caller.budget()
+    }
+}
 
 /// A place: what names it, what a reader can ask of it, its answer and its page.
 pub(crate) trait Served: 'static {
@@ -51,10 +73,9 @@ pub(crate) trait Served: 'static {
     ) -> Result<Self::Asked, Problem>;
 
     fn answer(
-        query: &Query,
+        by: By<'_>,
         asked: &Self::Asked,
-        budget: Budget,
-    ) -> impl Future<Output = Result<Self::Answer, ReadError>> + Send;
+    ) -> impl Future<Output = Result<Self::Answer, Problem>> + Send;
 
     fn page(answer: &Self::Answer, asked: &Self::Asked) -> Page;
 
@@ -68,14 +89,15 @@ pub(crate) fn pages(pages: Pages) -> Pages {
     let pages = page_of::<event::Event>(pages);
     let pages = page_of::<event::Copies>(pages);
     let pages = page_of::<relay::Relays>(pages);
+    let pages = page_of::<installation::Installation>(pages);
     let pages = page_of::<relay::Relay>(pages);
     waiting::pages(pages)
 }
 
 pub(crate) fn routes(routes: Routes) -> Routes {
     let routes = routes.place::<event::Event>().place::<event::Copies>();
-    // `relay::Relays` takes `/v1/relays` when the list of before leaves it
-    routes.place::<relay::Relay>()
+    let routes = routes.place::<relay::Relays>().place::<relay::Relay>();
+    routes.place::<installation::Installation>()
 }
 
 fn page_of<P: Served>(pages: Pages) -> Pages {
@@ -103,7 +125,9 @@ fn names(path: &RawPathParams) -> Vec<String> {
 }
 
 async fn page<P: Served>(
-    visit: Visit,
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    context: Context,
     path: RawPathParams,
     mut p: Params,
 ) -> Result<Html, Problem> {
@@ -111,7 +135,12 @@ async fn page<P: Served>(
     let asked = P::asked(&names(&path), list, &mut p);
     p.done()?;
     let asked = asked?;
-    let answer = P::answer(visit.query(), &asked, visit.budget()).await?;
+    let by = By {
+        app: &app,
+        caller: &caller,
+        origin: context.origin.as_deref(),
+    };
+    let answer = P::answer(by, &asked).await?;
     Ok(Html::of(&P::page(&answer, &asked)))
 }
 
@@ -148,7 +177,9 @@ fn form(p: &mut Params, has_list: bool) -> Form {
 }
 
 pub(crate) async fn data<P: Served>(
+    State(app): State<Arc<App>>,
     caller: Caller,
+    context: Context,
     uri: Uri,
     path: RawPathParams,
     mut p: Params,
@@ -162,7 +193,12 @@ pub(crate) async fn data<P: Served>(
     );
     p.done()?;
     let asked = asked?;
-    let answer = P::answer(caller.query(), &asked, caller.budget()).await?;
+    let by = By {
+        app: &app,
+        caller: &caller,
+        origin: context.origin.as_deref(),
+    };
+    let answer = P::answer(by, &asked).await?;
     if form == Form::Signed {
         let signed = P::signed(&answer).ok_or_else(|| {
             let reason = "this installation does not keep the whole event";
@@ -184,14 +220,8 @@ pub(crate) async fn data<P: Served>(
     };
     *response.body_mut() = Body::from(lists::file(&answer, &list, separator).map_err(failed)?);
     let given = params::pairs(uri.query().unwrap_or_default())?;
-    let asked = given
-        .iter()
-        .filter(|(name, _)| !["format", "limit"].contains(&name.as_str()));
-    let asked: String = asked
-        .map(|(name, value)| format!("-{name}-{value}"))
-        .collect();
-    let asked = slug(&(uri.path().replacen("/v1/", "", 1) + &asked), 200);
-    let name = format!("attachment; filename=\"bigbrotr-{asked}.{end}\"");
+    let name = file_name::<P>(&names(&path), &given);
+    let name = format!("attachment; filename=\"bigbrotr-{name}.{end}\"");
     let more = next.map(|next| {
         let given = given.iter().filter(|(name, _)| name != "after");
         let same = given.fold(Link::to(uri.path()), |link, (name, value)| {
@@ -205,6 +235,26 @@ pub(crate) async fn data<P: Served>(
     headers.extend(text(name).map(|name| (header::CONTENT_DISPOSITION, name)));
     headers.extend(more.and_then(text).map(|more| (header::LINK, more)));
     Ok(response)
+}
+
+/// What a file is of, in the characters of a file name: the place, its names, and what the reader chose. A path of a relay
+/// that can be a secret is not in it: a file goes on to others.
+fn file_name<P: Served>(names: &[String], given: &[(String, String)]) -> String {
+    let shown = |text: &str| match params::relay(text) {
+        Ok(relay) if relay.secret_path() => relay.shown().replace(HIDDEN_PATH, "/hidden"),
+        _ => text.to_owned(),
+    };
+    let words = P::PATH.split('/').filter(|word| !word.starts_with('{'));
+    let asked = given
+        .iter()
+        .filter(|(name, _)| !["format", "limit"].contains(&name.as_str()));
+    let asked = asked.map(|(name, value)| format!("{name}-{}", shown(value)));
+    let words = words.map(str::to_owned);
+    let all: Vec<String> = words
+        .chain(names.iter().map(|name| shown(name)))
+        .chain(asked)
+        .collect();
+    slug(&all.join("-"), 200)
 }
 
 /// The parameters that the place takes: those that its question looks for when nothing is asked.

@@ -39,7 +39,8 @@ pub struct Copy {
     pub last_seen_ms: Option<i64>,
     /// The last check that says something of this event; `null` when there was none.
     pub last_check: Option<Question>,
-    pub in_relay_list: bool,
+    /// The author's relay list names the relay for writing; `null` when the list was not read.
+    pub in_relay_list: Option<bool>,
 }
 
 /// One question to a relay, and what came.
@@ -154,7 +155,7 @@ fn table(c: &Copies) -> Table {
                 .map_or(String::new(), |check| how(check, c.as_of))
                 .into(),
             check.map_or(vec![].into(), answer),
-            if copy.in_relay_list { "yes" } else { "" }.into(),
+            crate::page::yes(copy.in_relay_list),
         ]
     };
     let columns = vec![

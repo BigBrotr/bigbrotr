@@ -105,8 +105,8 @@ pub struct OnRelay {
     pub last_seen_ms: Option<i64>,
     /// For each of the last days whether it was found; `null` for a day without a check.
     pub days: Option<Vec<Option<bool>>>,
-    /// The author's relay list names the relay for writing.
-    pub in_relay_list: bool,
+    /// The author's relay list names the relay for writing; `null` when the list was not read.
+    pub in_relay_list: Option<bool>,
     /// How many versions it has sent.
     pub versions: Option<u64>,
     /// How many versions newer than that of the relay there are.
@@ -738,7 +738,7 @@ fn on_relays(e: &Event, copies: &[OnRelay]) -> Table {
             .into(),
             Cell::Signs(days.collect()),
             copy.versions.map_or(String::new(), say::count).into(),
-            if copy.in_relay_list { "yes" } else { "" }.into(),
+            crate::page::yes(copy.in_relay_list),
             request.into(),
             if copy.older_than_all == Some(true) {
                 "older than all that the relay has"

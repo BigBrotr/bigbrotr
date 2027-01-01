@@ -189,12 +189,15 @@ async fn data_routes_equal_query() {
     let target = "/v1/coverage?relay=wss://r1.example&month=2026-11";
     same(addr, target, doc, "\"covered_of_asked\":1.0").await;
     let f = CoverageFilter::default();
+    // the newest month is that of the clock
+    let today = bigbrotr_core::clock::now_ms() / 86_400_000;
+    let month = bigbrotr_core::time::Date::from_days(today).to_string();
     let doc = q.coverage(By::Month, &f, 1, None, ANSWER).await;
     same(
         addr,
         "/v1/coverage?by=month&limit=1",
         doc,
-        "\"month\":\"2026-12\"",
+        &format!("\"month\":\"{}\"", &month[.."2026-12".len()]),
     )
     .await;
 }
@@ -228,21 +231,6 @@ async fn relay_routes_equal_query() {
     let app = app(&db).await;
     let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
     let q = &query(&db, &db.reader().await).await;
-
-    let f = RelayFilter {
-        scope: Some(Scope::Known),
-        state: vec![RelayState::Dormant, RelayState::Active],
-        q: Some("r1".to_owned()),
-        sort: Some(Sort::Relay),
-        ..RelayFilter::default()
-    };
-    let doc = q.relays(&f, 4, None, ANSWER).await;
-    let next = doc.as_ref().unwrap().next.clone().unwrap();
-    let list = "/v1/relays?scope=known&state=active,dormant&q=r1&sort=relay";
-    same(addr, &format!("{list}&limit=4"), doc, "\"matching\":11").await;
-    let doc = q.relays(&f, 4, Some(&next), ANSWER).await;
-    let target = format!("{list}&limit=4&cursor={next}");
-    same(addr, &target, doc, "wss://r14.example").await;
 
     for n in 1..=20 {
         let doc = q.relay(&relay(n), ANSWER).await;
@@ -285,22 +273,6 @@ async fn relay_routes_equal_query() {
     let doc = q.relay_counts(&f, RelaysBy::Country, ANSWER).await;
     let target = "/v1/relays/count?by=country&country=de,US";
     same(addr, target, doc, "\"total\":0").await;
-
-    // r19 is dormant, so the default scope lacks it
-    for (url, found) in [
-        ("wss://r19.example", json!(["/v1/relays/wss/r19.example"])),
-        (
-            "WSS://R19.example:443/",
-            json!(["/v1/relays/wss/r19.example"]),
-        ),
-        ("wss://nowhere.example", json!([])),
-        ("wss://r19.example&scope=collected", json!([])),
-    ] {
-        let page = answer(addr, &format!("/v1/relays?relay={url}")).await.ok();
-        let links = page["items"].as_array().unwrap().iter();
-        let links: Vec<_> = links.map(|i| i["links"]["self"].clone()).collect();
-        assert_eq!(json!(links), found, "{url}: {page}");
-    }
 
     let at = 1_796_774_400_000;
     let body = br#"{"name":"r1","fees":{}}"#;
@@ -357,11 +329,11 @@ async fn refused_by_name() {
             json!(["by", "cursor"]),
         ),
         (
-            "/v1/relays?limit=501&sort=marker&scope=all&nip=%2B1&foo=1".to_owned(),
-            json!(["scope", "nip", "sort", "limit", "foo"]),
+            format!("{checks}?limit=501&type=marker&foo=1"),
+            json!(["type", "limit", "foo"]),
         ),
-        ("/v1/relays?limit=1&limit=2".to_owned(), json!(["limit"])),
-        ("/v1/relays?limit=0".to_owned(), json!(["limit"])),
+        (format!("{checks}?limit=1&limit=2"), json!(["limit"])),
+        (format!("{checks}?limit=0"), json!(["limit"])),
         (format!("{checks}?type=marker"), json!(["type"])),
         (
             "/v1/relays/count?by=marker&country=DEU&sort=relay".to_owned(),
@@ -486,6 +458,7 @@ async fn each_route_has_its_mark() {
     for (path, methods) in paths {
         let target = path
             .replace("{relay}", "wss/r1.example")
+        .replace("{url}", "wss/r1.example")
             .replace("{id}", &id(1))
             .replace("{sha256}", &id(1))
             .replace("{pubkey}", AUTHOR);

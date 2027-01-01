@@ -365,6 +365,7 @@ fn installation() -> Installation {
     let signs = |nip, about, signed| Signs {
         nip,
         about,
+        is_on: signed.is_some(),
         signed,
         last_at: signed.map(|_| NOW - 120),
         pubkey: signed.map(|_| hex("Marta Quill")),
@@ -381,7 +382,7 @@ fn installation() -> Installation {
         as_of: NOW,
         name: Some("Lowmarsh".into()),
         contact: Some("ops@lowmarsh.example".into()),
-        since: 1_675_209_600,
+        since: Some(1_675_209_600),
         version: "0.5.0".into(),
         public: true,
         names: names(),
@@ -516,10 +517,10 @@ fn for_operator() -> Installation {
             to_do: vec![ToDo {
                 title: "Backup refused".into(),
                 words: "The target answers 403: the key is not taken any more. Put a new one in secrets/backup_credentials, then:".into(),
-                since: NOW - 25_000,
+                since: Some(NOW - 25_000),
                 commands: vec!["bigbrotr backup run".into()],
             }],
-            readers: Readers { pages: 41_204, api: 18_402, refused: 212, searches: 2_204 },
+            readers: Some(Readers { pages: 41_204, api: 18_402, refused: 212, searches: 2_204 }),
             tokens: list(2, vec![token("operator", "everything", Some(NOW)), token("study", "SQL", None)]),
             settings: "[site]\naccess = \"public\"\n\n[backup]\nkey = \"(set)\"".into(),
         }),
@@ -546,7 +547,7 @@ fn small_installation() -> Installation {
     Installation {
         name: None,
         contact: None,
-        since: NOW - 8 * 3_600,
+        since: Some(NOW - 8 * 3_600),
         public: false,
         events: 264_118,
         copies: None,
@@ -576,6 +577,7 @@ fn small_installation() -> Installation {
         signs: vec![Signs {
             nip: "66",
             about: "relays",
+            is_on: false,
             signed: None,
             last_at: None,
             pubkey: None,

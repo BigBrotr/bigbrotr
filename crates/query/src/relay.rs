@@ -78,29 +78,23 @@ impl Query {
             found.map_err(|e| of_relay(e, url, db.rest.budget, Vec::new()))
         };
         may_see(url)?;
-        let all = self.registry(db, now_ms).await?;
-        let Some(relay) = main_of(&all, url.as_str()) else {
+        let Some(relay) = self.main_of(url.as_str(), now_ms, db).await? else {
             let candidate = lookup::candidate(&self.store, url.as_str());
             let candidate = db.registry(candidate).await?;
             let candidate = candidate.ok_or_else(|| ReadError::NoRelay { url: url.clone() })?;
-            return Ok(never_answered(
-                &candidate,
-                &self.near(&all, url.as_str()),
-                now_ms,
-            ));
+            let near = self.near(url.as_str(), db).await;
+            return Ok(never_answered(&candidate, near, now_ms));
         };
+        let relay = &relay;
         let main = canonical(&relay.url).unwrap_or_else(|_| url.clone());
         may_see(&main)?;
 
         let today = day_of(now_ms);
         let id = relay.id;
-        let aliases = || {
-            let of = move |other: &&Registered| other.alias_of.as_deref() == Some(&relay.url);
-            all.iter().filter(of)
-        };
-        let urls: Vec<u32> = aliases().map(|other| other.id).chain([id]).collect();
-        let latest = db.part(|db| db.latest(Some(id), today)).await;
-        let latest = latest.and_then(|mut all| all.remove(&id));
+        let others = db.registry(lookup::addresses(&self.store, id)).await?;
+        let urls: Vec<u32> = others.iter().map(|other| other.id).chain([id]).collect();
+        // without the last checks nobody knows how it stands, and "not checked" would be false
+        let latest = db.latest(Some(id), today).await?.remove(&id);
         let first = today.saturating_sub(DAYS - 1);
         let days = db.part(|db| db.days(Some(id), first, today)).await;
         let days = last_days(days.as_ref().and_then(|all| all.get(&id)), first);
@@ -142,15 +136,16 @@ impl Query {
             found_in: Some(found_in(&relay.discovered_source)),
             nearly_the_same: match has_answered {
                 true => Vec::new(),
-                false => self.near(&all, &relay.url),
+                false => self.near(&relay.url, db).await,
             },
             names,
             found: found(relay, latest.as_ref(), readings.as_ref(), certificate),
             stated,
-            other_addresses: aliases()
+            other_addresses: others
+                .iter()
                 .map(|other| OtherAddress {
                     url: self.shown(&other.url),
-                    since: seconds(other.alias_at_ms.unwrap_or(other.discovered_ms)),
+                    since: seconds(other.since_ms),
                 })
                 .collect(),
             hosting_company: latest.as_ref().and_then(|last| text(&last.company)),
@@ -200,14 +195,41 @@ impl Query {
         }
     }
 
-    /// The relays whose address is that of `url` but for a letter or two.
-    fn near(&self, all: &[Registered], url: &str) -> Vec<String> {
-        let near = all.iter().filter(|other| {
-            other.state != Life::Alias && other.url != url && is_near(url, &other.url)
-        });
-        near.take(NEAR)
-            .map(|other| self.shown(&other.url))
-            .collect()
+    /// The relay that the address `url` belongs to.
+    async fn main_of(
+        &self,
+        url: &str,
+        now_ms: i64,
+        db: Reader<'_>,
+    ) -> Result<Option<Registered>, ReadError> {
+        let one = async |url: &str| {
+            let one = lookup::registered_one(&self.store, url, &self.collect, now_ms);
+            db.registry(one).await
+        };
+        let mut relay = one(url).await?;
+        // an address of an address is rare; a circle would be a fault of the registry
+        for _ in 0..4 {
+            let Some(main) = relay.as_ref().and_then(|relay| relay.alias_of.clone()) else {
+                break;
+            };
+            relay = one(&main).await?.or(relay);
+        }
+        Ok(relay)
+    }
+
+    /// The relays whose address is that of `url` but for a letter or two behind its first third. The whole registry has no
+    /// place here: any stranger can ask for an address that does not answer.
+    async fn near(&self, url: &str, db: Reader<'_>) -> Vec<String> {
+        let Some((start, [shortest, longest])) = near_to(url) else {
+            return Vec::new();
+        };
+        let read = lookup::starting(&self.store, &start, shortest, longest);
+        // a help beside the answer: with none nothing false is said
+        let all = db.part(|db| db.registry(read)).await.unwrap_or_default();
+        let near = all
+            .iter()
+            .filter(|other| *other != url && is_near(url, other));
+        near.take(NEAR).map(|other| self.shown(other)).collect()
     }
 
     /// The name of the pubkey that a relay states.
@@ -242,8 +264,8 @@ impl Query {
             read.map_err(|e| db.refused(e))
         });
         let read = read.await?;
-        let cut_short = db.part(|db| db.cut_short(urls)).await.unwrap_or_default();
-        let first_event = db.part(|db| db.first_event(urls)).await.flatten();
+        let cut_short = db.part(|db| db.cut_short(urls)).await?;
+        let first_event = db.part(|db| db.first_event(urls)).await?;
         let is_live = relay.socket == Some(Socket::Connected) && relay.no_live.is_none();
         let month_ago = now_ms - 30 * 86_400_000;
         Some(reach::read_back(
@@ -257,22 +279,8 @@ impl Query {
     }
 }
 
-/// The relay that the address `url` belongs to.
-fn main_of<'r>(all: &'r [Registered], url: &str) -> Option<&'r Registered> {
-    let by_url = |url: &str| all.iter().find(|relay| relay.url == url);
-    let mut relay = by_url(url)?;
-    // an address of an address is rare; a circle would be a fault of the registry
-    for _ in 0..4 {
-        match relay.alias_of.as_deref().and_then(by_url) {
-            Some(main) => relay = main,
-            None => break,
-        }
-    }
-    Some(relay)
-}
-
 /// An address that was named, and that has not answered as a relay yet.
-fn never_answered(candidate: &Candidate, near: &[String], now_ms: i64) -> Relay {
+fn never_answered(candidate: &Candidate, near: Vec<String>, now_ms: i64) -> Relay {
     Relay {
         as_of: seconds(now_ms),
         url: candidate.url.clone(),
@@ -291,7 +299,7 @@ fn never_answered(candidate: &Candidate, near: &[String], now_ms: i64) -> Relay 
         excluded_since: None,
         known_since: seconds(candidate.discovered_ms),
         found_in: Some(found_in(&candidate.source)),
-        nearly_the_same: near.to_vec(),
+        nearly_the_same: near,
         names: Names::new(),
         stated: None,
         found: Found::default(),
@@ -366,7 +374,7 @@ fn found(
 
 /// The events that are not kept because something is wrong with them: one that is too large for this installation, or that
 /// it does not want, is not among them.
-fn not_valid(rejected: &[(String, u64)]) -> Counts {
+pub(crate) fn not_valid(rejected: &[(String, u64)]) -> Counts {
     let words = |reason: &str| {
         Some(match reason {
             "bad_sig" => "wrong signature",
@@ -417,6 +425,23 @@ fn median(all: &[u32]) -> Option<u64> {
     all.get(all.len().checked_sub(1)? / 2)
         .copied()
         .map(u64::from)
+}
+
+/// What the URLs near `url` start with, and how many letters they have. `None`: it is too short to compare.
+fn near_to(url: &str) -> Option<(String, [i32; 2])> {
+    let all = url.chars().count();
+    let name = url.split_once("://").map_or(url, |(_, name)| name);
+    let letters = name.chars().count();
+    let scheme = all - letters;
+    let lengths = [all.saturating_sub(LETTERS), all + LETTERS];
+    (letters >= LONG_ENOUGH).then_some(())?;
+    Some((
+        url.chars().take(scheme + letters / 3).collect(),
+        [
+            i32::try_from(lengths[0]).ok()?,
+            i32::try_from(lengths[1]).ok()?,
+        ],
+    ))
 }
 
 /// Whether at most `LETTERS` letters have to change, to go or to come between two addresses.

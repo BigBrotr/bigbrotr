@@ -324,7 +324,7 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.status.hours/1` | what the installation received and used over time, by hour, day or two weeks | — (the charts of the status page) | `GET /v1/status/hours` | object ([The status over time](#res-status-hours)) |
 | `bigbrotr.event/1` | one event, its presence summary, the author's write relays at its `created_at` | `bigbrotr event <id>` (v0.3) | `GET /v1/events/{id}` | object ([Event](#res-event)) |
 | `bigbrotr.event_relays/1` | every relay that collect read, or that an import names, of one event: its presence word, its sightings and its proof | `bigbrotr event <id> --relays` (v0.4) | `GET /v1/events/{id}/relays` | page ([Relays of an event](#res-event-relays)) |
-| `bigbrotr.relays/1` | relays matching a filter | `bigbrotr relay list` (v0.3) | `GET /v1/relays` | page ([Relays](#res-relays)) |
+| `bigbrotr.relays/1` | relays matching a filter | `bigbrotr relay list` (v0.3) | — | page ([Relays](#res-relays)) |
 | `bigbrotr.relay/1` | one relay | `bigbrotr relay show <url>` (v0.3) | `GET /v1/relays/{relay}` | object ([Relay](#res-relay)) |
 | `bigbrotr.sessions/1` | the sessions of one relay | `bigbrotr relay show <url> --sessions` (v0.3) | `GET /v1/relays/{relay}/-/sessions` | page |
 | `bigbrotr.events/1` | events matching a filter | `bigbrotr query` (v0.4) | `GET /v1/events`, `POST /v1/events/query` | page ([Event list](#res-events)) |
@@ -545,7 +545,7 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/events?…` | page of events, newest first or by arrival | by filter | v0.4 |
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
 | `GET /v1/events/count?…` | exact count of the events of a filter, and its basis | by filter | v0.4 |
-| `GET /v1/relays?…` | page of relays with filters, and the counts of the registry | registry, `candidate`, `relay_status`, `check_day`, `docs`, `checks` (the countries), statistics | v0.3 (state, health, collection, `counts`); v0.4 (`events_30d`, `seen_on_no_other`); v0.5 (checks, `removals`, `sort=unexplained_share`) |
+| `GET /v1/relays?…` | the relays that a choice holds: the data of the page "Relays" ([web.md#pages](web.md#pages)) | registry, `candidate`, `check_day`, `docs`, `ip_info` | v0.10 |
 | `GET /v1/relays/count?by=…` | number of relays per state, health, network or country | registry, `check_day`, `docs`, `checks` (the countries) | v0.3 (`state`, `health`, `network`); v0.5 (`country`) |
 | `GET /v1/relays/{relay}` | one relay | registry, `relay_status`, `sessions`, `alert_state`, `check_day`, `docs`, checks, statistics | v0.3; v0.4 statistics; v0.5 checks and removals |
 | `GET /v1/relays/{relay}/-/sessions` | sessions of the relay | `sessions` | v0.3 |
@@ -731,12 +731,12 @@ The body is one filter, a JSON object with the keys of [Query encoding](#query-e
 <a id="res-relays"></a>
 ### Relays
 
-`GET /v1/relays` also takes `relay=<relay URL>` (v0.6): the page then holds the one relay of that URL, or no item, with its `links.self`; it looks in the whole registry, unless `scope` is given too. A client that will not build a relay path by hand ([Relay paths](#relay-path)) asks the list; for a relay with no `%`, no IPv6 literal and no path segment `-`, the path is the URL with `://` written as `/`. For the full URL of a relay with `secret_path` it gives no item to a caller that is no `ops` token ([Access modes](#access)).
+The document `bigbrotr.relays/1` is the answer of `bigbrotr relay list --json`. `GET /v1/relays` is the data of the page "Relays" and has the form of that page ([web.md#pages](web.md#pages)).
 
-`GET /v1/relays` filters: `scope` (`collected`: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; the default is `collected`, and `known` where that holds no relay of the filter: where collect does not run, with `relay`, and with a `state` other than `active`), `state`, `health`, `socket` (what the live socket of collect does: `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit`), `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software` (the text that the relay states, or the last part of its URL without `.git`, the name that the pages print, in any case: `strfry`), `requires` (`auth`, `payment`: the relays whose `access.asks` holds it), `writes` (one or more words of `writes.word`), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last; `events`: the events of the whole record seen on the relay, highest first, the order of a list that names none where collect does not run), `limit`, `cursor`, `format=csv`.
+Its filters, which `GET /v1/relays/count` has too: `scope` (`collected`: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; the default is `collected`, and `known` where that holds no relay of the filter: where collect does not run, with `relay`, and with a `state` other than `active`), `state`, `health`, `socket` (what the live socket of collect does: `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit`), `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software` (the text that the relay states, or the last part of its URL without `.git`, the name that the pages print, in any case: `strfry`), `requires` (`auth`, `payment`: the relays whose `access.asks` holds it), `writes` (one or more words of `writes.word`), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last; `events`: the events of the whole record seen on the relay, highest first, the order of a list that names none where collect does not run).
 
 ```text
-$ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
+$ bigbrotr relay list --scope known --network tor --limit 2 --json
 {
   "format": "bigbrotr.relays/1",
   "scope": "known", "matching": 693,
@@ -805,7 +805,6 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
 - `declared_nips` is what NIP-11 states; `tested_nips` is what this installation saw work ([census.md#checks](census.md#checks)).
 - `reach` (v0.10) is the relay's item of `/v1/stats/relay-reach` with the default read parameters: `reachable_share`, `measured_s` (`reachable_s + unreachable_s`) and `unknown_s`, and beside them `place`, the place of the share among the `places` relays of its network that have one (from 1; relays with one share have one place), also for a relay that collect does not read; `null` with `"missing": {"reach": "not_measured"}` when that item has no share, or when there is none, and with `not_yet` before the census has ended its first day (`relay_reach`, [statistics.md#relay-reach](statistics.md#relay-reach)).
 - At v0.3 and v0.4 the census runs the `open` and `read` checks only: `health`, `open_p50_ms` and `last_check_*` are measured, and `tested_nips` holds 42 and 77 when seen; `software`, `version`, `declared_nips`, `country` and the facts of a choice are measured from v0.5.
-- `format=csv` returns the same page as a file, one row per relay, by the one CSV rule of [Statistics](#res-stats) ("As a file, and against another period").
 
 <a id="relay-facts"></a>
 **The facts of a choice.** Who chooses a relay asks whether it lets a stranger in, whether it takes and keeps an event, and who names it. Each item of `/v1/relays` and the document of the relay have the same five fields, from one read of all the relays of the page. Every surface prints the words of this table and works out none.

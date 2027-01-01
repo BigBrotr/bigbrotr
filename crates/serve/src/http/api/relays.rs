@@ -1,24 +1,21 @@
-//! The relays (docs/spec/api.md#res-relays, #res-relay).
+//! One relay, and the counts of all (docs/spec/api.md#res-relay).
 
 use axum::extract::Path;
 use bigbrotr_core::doc::{
     ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc, RelaysBy,
-    RelaysDoc,
 };
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_query::{CheckFilter, ReadingFilter, RelayFilter, country_code};
 
 use super::given::{
-    Between, CheckKind, CountedPer, LooksAtOf, Matching, OneRelay, Outcome, Paged, PagedOrFile,
-    RelayOrder, Version,
+    Between, CheckKind, CountedPer, LooksAtOf, Matching, OneRelay, Outcome, Paged, Version,
 };
-use super::{Answer, Listed, clock};
+use super::{Answer, clock};
 use crate::http::params::{self, Params};
-use crate::http::{Caller, Document, List, Relay, Routes};
+use crate::http::{Caller, Document, Relay, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
     routes
-        .public(__path_relays, relays)
         .public(__path_counts, counts)
         .public(__path_relay, relay)
         .public(__path_checks, checks)
@@ -45,19 +42,6 @@ pub(crate) fn matching(p: &mut Params) -> RelayFilter {
         q: p.one("q", text),
         ..RelayFilter::default()
     }
-}
-
-/// The relays of the registry, with the counts of all of them
-#[utoipa::path(get, path = "/v1/relays", params(Matching, RelayOrder, PagedOrFile))]
-async fn relays(caller: Caller, mut p: Params) -> Listed<RelaysDoc> {
-    let mut filter = matching(&mut p);
-    filter.sort = p.one("sort", params::word);
-    let page = p.page_or_file();
-    p.done()?;
-    let core = caller.query();
-    let doc = core.relays(&filter, page.limit, page.after(), caller.budget());
-    let doc = doc.await?;
-    Ok(List::of(page, core.source(), doc))
 }
 
 /// The number of relays per state, health, network or country, with their distinct addresses

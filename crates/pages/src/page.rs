@@ -280,6 +280,15 @@ pub fn no_data() -> Bit {
     sign(Sign::Unknown, "No data")
 }
 
+/// Whether something is so, in a table: empty for "no".
+pub(crate) fn yes(so: Option<bool>) -> Cell {
+    match so {
+        Some(true) => "yes".into(),
+        Some(false) => "".into(),
+        None => no_data().into(),
+    }
+}
+
 /// Under what was drawn with a gap.
 pub(crate) fn gap() -> Bit {
     sign(Sign::Unknown, "no data")

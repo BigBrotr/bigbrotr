@@ -238,7 +238,7 @@ pub async fn all(
 }
 
 /// The relay of `url` at `now_ms`, as `all` reads it; `None` when the registry has no such relay.
-pub(super) async fn one(
+pub async fn one(
     store: &Store,
     url: &str,
     collect: &Collect,
@@ -260,6 +260,71 @@ pub(super) async fn one(
         .await?;
     row.map(|r| Ok(registered(&r, at)?.shown(collect)))
         .transpose()
+}
+
+/// Another address of a relay.
+#[derive(Clone, Debug)]
+pub struct Address {
+    pub id: u32,
+    pub url: String,
+    /// When it became one; of an address whose time nobody wrote, when it was found.
+    pub since_ms: i64,
+}
+
+/// The other addresses of the relay `id`, in the order of their ids.
+pub async fn addresses(store: &Store, id: u32) -> Result<Vec<Address>, Error> {
+    let at = "read the other addresses of a relay";
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            let sql = "SELECT id, url, coalesce(alias_at, discovered_at) FROM relay_url \
+                       WHERE alias_of = $1 AND state = 'alias' ORDER BY id";
+            c.query(sql, &[&id.cast_signed()])
+                .await
+                .map_err(pg_error(at))
+        })
+        .await?;
+    let address = |r: &PgRow| {
+        Ok(Address {
+            id: get::<i32>(r, 0, at)?.cast_unsigned(),
+            url: get(r, 1, at)?,
+            since_ms: unix_ms(get::<SystemTime>(r, 2, at)?),
+        })
+    };
+    rows.iter().map(address).collect()
+}
+
+/// The relays that the operator excluded, by their URLs.
+pub async fn excluded(store: &Store) -> Result<Vec<String>, Error> {
+    let sql = "SELECT url FROM relay_url WHERE state = 'excluded' AND host IS NOT NULL ORDER BY url COLLATE \"C\"";
+    urls(store, "read the excluded relays", sql, &[]).await
+}
+
+/// The URLs of relays that start with `start` and have `shortest` to `longest` letters, 2,000 at most: what an address
+/// that nobody knows is compared with, and not the whole registry.
+pub async fn starting(
+    store: &Store,
+    start: &str,
+    shortest: i32,
+    longest: i32,
+) -> Result<Vec<String>, Error> {
+    let sql = "SELECT url FROM relay_url WHERE starts_with(url, $1) AND length(url) BETWEEN $2 AND $3 \
+               AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000";
+    let of: [&(dyn ToSql + Sync); 3] = [&start, &shortest, &longest];
+    urls(store, "read the relays near an address", sql, &of).await
+}
+
+async fn urls(
+    store: &Store,
+    at: &'static str,
+    sql: &str,
+    of: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<String>, Error> {
+    let rows = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query(sql, of).await.map_err(pg_error(at))
+        })
+        .await?;
+    rows.iter().map(|r| get(r, 0, at)).collect()
 }
 
 /// The keys of the rows of a relay.

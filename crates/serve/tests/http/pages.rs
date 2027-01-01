@@ -219,7 +219,7 @@ async fn robots_and_noindex() {
     let of_relays: Vec<&String> = paths.iter().filter(|p| p.starts_with("/relay/")).collect();
     assert_eq!(
         of_relays,
-        ["/relay/wss/a.example/x%26y", "/relay/wss/b.example"]
+        ["/relay/wss/a.example/x&y", "/relay/wss/b.example"]
     );
     for path in [
         "/events",

@@ -13,6 +13,8 @@ mod session;
 mod sync;
 mod tail;
 
+pub(crate) use nip11::nips;
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};

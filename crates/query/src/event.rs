@@ -24,6 +24,7 @@ use self::copies::{Change, Copy};
 use self::rows::{Reader, Requested, Versions};
 use self::thread::{Post, is_id};
 use crate::filter::invalid;
+use crate::presence::DELETION;
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// So many versions, replies and ancestors of an event are read: the newest versions, the oldest replies.
@@ -166,10 +167,11 @@ impl Query {
         let list = db.part(|db| db.write_relays(&signed.pubkey)).await;
         let copies = {
             let versions = versions.iter().flat_map(|versions| &versions.rows);
-            let versions = versions.map(|(at, id, _)| (*at, id.as_str()));
+            let versions = versions.map(|(at, id, _)| (signed.kind, *at, id.as_str()));
             let requests = requests.iter().flatten();
-            let requests = requests.map(|(id, at, _)| (*at, id.as_str()));
-            let here = [(signed.created_at, signed.id.as_str())];
+            // those to delete and those to vanish stand together
+            let requests = requests.map(|(id, at, _)| (DELETION, *at, id.as_str()));
+            let here = [(signed.kind, signed.created_at, signed.id.as_str())];
             let all: BTreeSet<_> = versions.chain(requests).chain(here).collect();
             db.part(|db| db.copies(&all, at_ms)).await
         };
@@ -225,7 +227,7 @@ impl Query {
         };
         if let (Some(relays), Some(copies)) = (&relays, &copies) {
             let requests = requests.as_deref().unwrap_or_default();
-            let all = on_relays(&e.event, relays, copies, versions.as_ref(), requests);
+            let mut all = on_relays(&e.event, relays, copies, versions.as_ref(), requests);
             e.first_seen = seen(
                 all.iter()
                     .filter_map(|on| Some((on, on.first_seen_ms?)))
@@ -241,12 +243,15 @@ impl Query {
                 .map(|relay| relay.listed.saturating_sub(1))
                 .sum();
             let is_there = |on: &&OnRelay| {
-                on.in_relay_list && matches!(on.state, State::Found | State::IdOnly)
+                on.in_relay_list == Some(true) && matches!(on.state, State::Found | State::IdOnly)
             };
             e.relay_list = list.as_ref().map(|list| RelayList {
                 relays: whole(list.len()).saturating_sub(twice),
                 found_on: whole(all.iter().filter(is_there).count()),
             });
+            if list.is_none() {
+                all.iter_mut().for_each(|on| on.in_relay_list = None);
+            }
             e.copies = Some(all.iter().map(|on| on.state).collect());
             let mut shown = all;
             shown.retain(|on| match asked.state {
@@ -355,7 +360,9 @@ fn on_relays(
                 .iter()
                 .position(|v| Copy::of(of(v), 0).is_there());
             let here = versions.rows.iter().position(|(_, id, _)| *id == event.id);
-            if matches!(copy.state, State::NotFound | State::NotChecked) && held > here {
+            // an event that is not among the versions read is older than each of them
+            let is_older = held.zip(here).is_some_and(|(held, here)| held > here);
+            if matches!(copy.state, State::NotFound | State::NotChecked) && is_older {
                 copy.state = State::OlderVersion;
                 behind = held.map(whole);
             }
@@ -368,7 +375,7 @@ fn on_relays(
             first_seen_ms: copy.first_seen_ms,
             last_seen_ms: copy.last_seen_ms,
             days: None,
-            in_relay_list: relay.listed > 0,
+            in_relay_list: Some(relay.listed > 0),
             versions: sent,
             versions_behind: behind,
             deletion_request_ms: requests.iter().filter_map(request).min(),

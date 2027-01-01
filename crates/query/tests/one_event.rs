@@ -178,6 +178,64 @@ async fn get(q: &Query, n: u8, asked: &EventAsked) -> Event {
     q.event(&input(n), asked, ANSWER).await.unwrap()
 }
 
+// Property: the five kinds that have a partition of their own are found whatever their time, with their copies and the
+// requests of their author, and a removal of their month takes nothing from what a reading before it proves; of another
+// kind it does. Source of truth: the rows that are written here.
+#[tokio::test]
+async fn an_old_profile_is_found_and_outlives_its_month() {
+    const PROFILE: u8 = 50;
+    const TEXT: u8 = 51;
+    const REQUEST: u8 = 52;
+    let db = record().await;
+    // more than a year before every other event, and a request of the same month
+    let old = AT - 400 * 86_400;
+    let event = |n: u8, kind: u16, at: u64, tags: &str| {
+        format!(
+            "({kind}, unhex('{A3}'), {at}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '', 0, 'full', {INS})",
+            id(n)
+        )
+    };
+    let names = format!("[['e', '{}'], ['e', '{}']]", id(PROFILE), id(TEXT));
+    let events = [
+        event(PROFILE, 0, old, "[]"),
+        event(TEXT, 1, old, "[]"),
+        event(REQUEST, 5, old + 60, &names),
+    ];
+    let copies = [PROFILE, TEXT].map(|n| change((n, old), 1, 0, "req", 400));
+    let requested = change((REQUEST, old + 60), 1, 0, "req", 400);
+    let kinds = |row: String, kind: u16| row.replace(", 1)", &format!(", {kind})"));
+    let month = bigbrotr_core::time::Partition::of(old).value();
+    for sql in [
+        format!("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}", events.join(", ")),
+        format!(
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, first, kind) VALUES {}, {}, {}",
+            kinds(copies[0].clone(), 0), copies[1], kinds(requested, 5)
+        ),
+        // after every reading of `record`
+        format!(
+            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+             (1, now64(3), 'months', '[{month}]', ['events'], 'done', 3, 0, now64(3))"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let every = EventAsked {
+        every_relay: true,
+        ..EventAsked::default()
+    };
+    for (n, on_two) in [(PROFILE, State::NotFound), (TEXT, State::NotChecked)] {
+        let e = get(&q, n, &every).await;
+        let states = states(&e);
+        assert!(states.contains(&("one", State::Found)), "{n}: {states:?}");
+        assert!(states.contains(&("two", on_two)), "{n}: {states:?}");
+        let requests = e.deletion_requests.unwrap();
+        let requests: Vec<&str> = requests.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(requests, [id(REQUEST)], "{n}");
+    }
+}
+
 /// Each relay that is shown, by the name of its host, with its state.
 fn states(e: &Event) -> Vec<(&str, State)> {
     let rows = e.relays.iter().flat_map(|relays| &relays.rows);
@@ -219,10 +277,10 @@ async fn an_event_has_what_the_record_says_of_it() {
     let relays = e.relays.as_ref().unwrap();
     assert_eq!(
         seen(&relays.rows[0]),
-        (ms(1), ms(900), true),
+        (ms(1), ms(900), Some(true)),
         "two URLs, one relay"
     );
-    assert_eq!(seen(&relays.rows[1]), (ms(2), ms(2), false));
+    assert_eq!(seen(&relays.rows[1]), (ms(2), ms(2), Some(false)));
     assert_eq!(relays.rows[1].deletion_request_ms, ms(45));
     let list = e.relay_list.as_ref().unwrap();
     assert_eq!(

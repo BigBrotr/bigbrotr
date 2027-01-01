@@ -37,6 +37,7 @@ mod short;
 mod sightings;
 mod slice;
 pub mod status;
+mod this_installation;
 mod untagged;
 mod wait;
 mod walk;

@@ -76,7 +76,7 @@ fn no_relay(path: &str) -> Problem {
         "/relays"
     };
     Problem::no_route("the path names no relay URL")
-        .with_fix(word.map(|word| format!("GET {list}?q={word}")))
+        .with_fix(word.map(|word| format!("GET {list}?name={word}")))
 }
 
 /// On an answer with an error status whose page a handler wrote itself (`web::answer`).

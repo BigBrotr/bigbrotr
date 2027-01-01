@@ -59,7 +59,10 @@ pub use evidence::{LimitedCount, limited_rounds};
 pub use latest::{Keys, at_once, d_of, latest, versioned};
 pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, ReadingFilter};
-pub use registry::{Collect, Log, Registered, Relays, all as registered, silent};
+pub use registry::{
+    Address, Collect, Log, Registered, Relays, addresses, all as registered, excluded, one as registered_one,
+    silent, starting,
+};
 pub use relay::{
     LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF, place, silent_word,
 };

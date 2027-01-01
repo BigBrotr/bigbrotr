@@ -242,12 +242,12 @@ async fn near_names() {
         .unwrap()
         .strip_prefix("GET ")
         .unwrap();
-    let list = parsed(&both.got(&format!("{way}&scope=known")).2);
+    let list = parsed(&both.got(way).2);
     assert_eq!(
-        list["items"][0]["relay"], "wss://quiet.example.com",
+        list["relays"]["rows"][0]["relay"], "wss://quiet.example.com",
         "{list}"
     );
-    assert_eq!(list["matching"], 1, "{list}");
+    assert_eq!(list["relays"]["total"], 1, "{list}");
 
     for (path, field, meant) in [
         ("/v1/events?kind=1", "kind", "kinds"),

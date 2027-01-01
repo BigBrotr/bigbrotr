@@ -21,7 +21,8 @@ pub struct Installation {
     pub as_of: u64,
     pub name: Option<String>,
     pub contact: Option<String>,
-    pub since: u64,
+    /// When it began; `null` before it has looked at anything.
+    pub since: Option<u64>,
     pub version: String,
     /// Everybody can read it.
     pub public: bool,
@@ -106,7 +107,7 @@ pub struct Signs {
     pub nip: &'static str,
     /// `relays`, `pubkeys`
     pub about: &'static str,
-    /// `null` when it is off.
+    pub is_on: bool,
     pub signed: Option<u64>,
     pub last_at: Option<u64>,
     pub pubkey: Option<String>,
@@ -163,7 +164,7 @@ pub struct Disk {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Operator {
     pub to_do: Vec<ToDo>,
-    pub readers: Readers,
+    pub readers: Option<Readers>,
     pub tokens: List<Token>,
     /// What is set, without a secret: the TOML that `bigbrotr config` prints.
     pub settings: String,
@@ -174,7 +175,8 @@ pub struct Operator {
 pub struct ToDo {
     pub title: String,
     pub words: String,
-    pub since: u64,
+    /// `null` for a part that was never set up.
+    pub since: Option<u64>,
     /// What to type or to write, line by line.
     pub commands: Vec<String>,
 }
@@ -193,6 +195,7 @@ pub struct Token {
     pub name: String,
     /// `everything`, `read`, `SQL`
     pub may: String,
+    /// `null`: this serve does not know it.
     pub last_used: Option<u64>,
 }
 
@@ -327,7 +330,7 @@ fn facts(i: &Installation) -> Vec<Fact> {
             .clone()
             .map(|contact| Fact::new("Contact", contact)),
     );
-    facts.push(Fact::new("Since", day(i.since)));
+    facts.push(Fact::of("Since", i.since, |at| Fact::new("Since", day(at))));
     facts.push(Fact::new("BigBrotr", i.version.clone()));
     facts
 }
@@ -480,7 +483,12 @@ fn signs(i: &Installation, at: At) -> Section {
                 quiet(format!(" {}", things::nip(one.nip))),
             ]
             .into(),
-            one.signed.map_or("off".to_owned(), say::count).into(),
+            match one.signed {
+                _ if !one.is_on => quiet("off"),
+                Some(signed) => text(say::count(signed)),
+                None => crate::page::no_data(),
+            }
+            .into(),
             one.last_at
                 .map_or(String::new(), |last| say::near(last, at.now))
                 .into(),
@@ -509,10 +517,12 @@ fn to_do(operator: &Operator, now: u64) -> Vec<Part> {
     for one in &operator.to_do {
         parts.push(Part::Message(Message {
             title: one.title.clone(),
-            text: vec![
-                quiet(format!("Since {}. ", say::minute(one.since, now))),
-                text(one.words.clone()),
-            ],
+            text: one
+                .since
+                .map(|since| quiet(format!("Since {}. ", say::minute(since, now))))
+                .into_iter()
+                .chain([text(one.words.clone())])
+                .collect(),
             ways: vec![],
             failed: false,
         }));
@@ -541,7 +551,10 @@ fn well(i: &Installation, at: At) -> Vec<Vec<Section>> {
             Fact::new("Statistics", format!("done {}", say::near(done, at.now)))
                 .more(took.into_iter().collect::<Line>())
         }
-        None => Fact::new("Statistics", "not counted yet"),
+        None => match i.counted_to {
+            Some(day) => Fact::new("Statistics", format!("as of {}", say::day(day))),
+            None => Fact::new("Statistics", "not counted yet"),
+        },
     });
     let mut work = vec![Part::Facts(facts)];
     if !w.parts.is_empty() {
@@ -651,16 +664,18 @@ fn disk_facts(d: Disk) -> Vec<Fact> {
 }
 
 fn for_operator(o: &Operator, now: u64) -> Vec<Section> {
-    let readers = vec![
-        Fact::new("Pages", say::count(o.readers.pages)),
-        Fact::new("API", say::many(o.readers.api, "question", "questions")),
-        Fact::new("Searches", say::count(o.readers.searches)),
-        Fact::new("Refused", say::count(o.readers.refused)).more(quiet("over the limit")),
-    ];
+    let readers = Section::of("readers", "Readers", "", o.readers.as_ref(), |readers| {
+        vec![Part::Facts(vec![
+            Fact::new("Pages", say::count(readers.pages)),
+            Fact::new("API", say::many(readers.api, "question", "questions")),
+            Fact::new("Searches", say::count(readers.searches)),
+            Fact::new("Refused", say::count(readers.refused)).more(quiet("over the limit")),
+        ])]
+    });
     let row = |one: &Token| -> Vec<Cell> {
         let last = one
             .last_used
-            .map_or("not used".to_owned(), |at| say::near(at, now));
+            .map_or_else(crate::page::no_data, |at| text(say::near(at, now)));
         vec![one.name.clone().into(), one.may.clone().into(), last.into()]
     };
     let columns = vec![
@@ -679,7 +694,7 @@ fn for_operator(o: &Operator, now: u64) -> Vec<Section> {
         ..Section::new("tokens", "Tokens", tokens)
     };
     vec![
-        Section::new("readers", "Readers", vec![Part::Facts(readers)]).note("Operator. 24 hours."),
+        readers.note("Operator. 24 hours."),
         tokens.count(o.tokens.total).note("Operator"),
         Section::new(
             "settings",
