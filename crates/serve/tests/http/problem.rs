@@ -88,7 +88,11 @@ async fn quota_is_named() {
         last.header("ratelimit-policy"),
         Some("\"logins\";q=10;w=3600")
     );
-    assert!(last.text().contains("Too many questions"), "{}", last.text());
+    assert!(
+        last.text().contains("Too many questions"),
+        "{}",
+        last.text()
+    );
 
     // Beside the full quota of its site the token reads on, to the end of its own.
     let bearer = format!("authorization: Bearer {OPS}");

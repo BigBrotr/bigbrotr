@@ -4,7 +4,7 @@ use bigbrotr_core::url::{RelayUrl, canonical, reference};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::page::Page;
 use bigbrotr_pages::{relay, relays};
-use bigbrotr_query::{ReadError, RelayAsked};
+use bigbrotr_query::RelayAsked;
 
 use super::{By, Served, after, limit};
 use crate::http::Problem;

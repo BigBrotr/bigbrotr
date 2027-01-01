@@ -2,16 +2,16 @@
 //! faults that its readings met, as one answer. PostgreSQL has most of it, so the page stays while ClickHouse is away.
 
 use bigbrotr_core::doc::{
-    AccessMode, CallerLimits, CollectionOf, CollectionRole, LevelRule, MetaDoc, RelayState as Life,
-    Sought, StatusDoc,
+    AccessMode, CallerLimits, CollectionOf, CollectionRole, LevelRule, MetaDoc, Sought, StatusDoc,
 };
 use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::installation as place;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::overview::ReadingBack;
+use bigbrotr_pages::page::Step;
 use bigbrotr_pages::say::Unit;
-use bigbrotr_pages::shape::{Count, Counts, Course, Moved, OverTime, Step};
+use bigbrotr_pages::shape::{Count, Counts, Course, Moved, OverTime};
 use bigbrotr_pages::things::Names;
 use bigbrotr_store::lookup;
 use serde_json::Value;
@@ -48,8 +48,8 @@ impl Query {
         let mut answer = of(&status, &meta, &config, &excluded);
         answer.not_valid = db.part(|db| db.rejected(status.as_of_ms)).await;
         answer.work.checks_in_24_hours = db.part(|db| db.checks_in_a_day(status.as_of_ms)).await;
-        let read =
-            db.part(|_| self.coverage(By::Month, &CoverageFilter::default(), MONTHS, None, budget));
+        let every = CoverageFilter::default();
+        let read = db.part(|_| self.coverage(By::Month, &every, MONTHS, None, budget));
         answer.read_by_month = read.await.and_then(|read| by_month(read.items));
         answer.operator = is_operator.then(|| operator(&status, &config));
         Ok(answer)

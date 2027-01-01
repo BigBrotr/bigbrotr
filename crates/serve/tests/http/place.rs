@@ -3,7 +3,7 @@
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::common::{READ, asked, get};
+use crate::common::{OPS, READ, asked, get};
 use crate::public::open;
 use crate::recorded::AUTHOR;
 use crate::story::{NOTE, SECRET, WRITTEN, id, story};
@@ -206,4 +206,97 @@ async fn a_relay_has_a_page_and_its_data() {
     ] {
         assert_eq!(get(addr, path).await.status, status, "{path}");
     }
+}
+
+// Property: a stranger never gets the secret path of a relay from a place, as a page, as data or as a file: not of a relay
+// that has the event, not of another address of a relay, and no address leads to it by its path. The operator sees both, so
+// they are there to be hidden. An event is as its author signed it, so the list that names one is not among these. Source
+// of truth: docs/spec/security.md, "Hostile reader", and the two relays that are written here.
+#[tokio::test]
+async fn a_stranger_sees_no_secret_path() {
+    const OTHER: &str = "q4w8e1r7t3y9u2i6o5p0a4s8d1f7g3";
+    let db: TempDb = story("mara", "text").await;
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (40, 'nwc.example', 'clearnet'); \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, health_until, state_at, alias_of, \
+                                    alias_at, discovered_at, discovered_source, secret_path) OVERRIDING SYSTEM VALUE VALUES \
+             (40, 'wss://nwc.example/{SECRET}', 1, 40, 'clearnet', 'active', 'down', now() + interval '1 day', now(), NULL, NULL, now(), 'event', true), \
+             (41, 'wss://r1.example/{OTHER}', 1, 1, 'clearnet', 'alias', 'unknown', NULL, now(), 1, now(), now(), 'event', true)"
+        ))
+        .await
+        .unwrap();
+    let note = id(NOTE);
+    for sql in [
+        format!(
+            "INSERT INTO relay_urls (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) VALUES \
+             (40, 'wss://nwc.example/{SECRET}', 'clearnet', 40, 1, 1, now64(3), 'event'), \
+             (41, 'wss://r1.example/{OTHER}', 'clearnet', 1, 1, 1, now64(3), 'event')"
+        ),
+        "INSERT INTO relay_of_url (relay_url_id, relay_id, version) VALUES (41, 1, 9)".to_owned(),
+        // the first relay that had the note, and the last
+        format!(
+            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+             SELECT created_at, id, 40, 'live', (insert_day, fromUnixTimestamp64Milli(toInt64(created_at * 1000 + 1)), ''), kind \
+             FROM events WHERE id = unhex('{note}')"
+        ),
+        format!("SYSTEM RELOAD DICTIONARY {}.relay_of_url_now", db.name()),
+    ] {
+        crate::record::run(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+
+    // each address, and whether the operator finds a secret path at it
+    for (address, has_one) in [
+        (format!("/event/{note}"), true),
+        (format!("/event/{note}/relays"), true),
+        ("/relays".to_owned(), true),
+        ("/relays?now=no_answer".to_owned(), true),
+        ("/relays?name=nwc".to_owned(), true),
+        ("/relay/r1.example".to_owned(), true),
+        ("/installation".to_owned(), false),
+    ] {
+        let (path, question) = address.split_once('?').unwrap_or((&address, ""));
+        let list = match path {
+            path if path.starts_with("/event") || path == "/relays" => "relays",
+            path if path.starts_with("/relay/") => "other_addresses",
+            _ => "looks_at.excluded",
+        };
+        for target in [
+            address.clone(),
+            format!("/v1{address}"),
+            format!("/v1{path}?{question}&list={list}&format=csv"),
+            format!("/v1{path}?{question}&list={list}&format=tsv"),
+        ] {
+            let target = target.replace("?&", "?");
+            let told = |text: &str| [SECRET, OTHER].iter().any(|secret| text.contains(secret));
+            let stranger = get(addr, &target).await;
+            assert_eq!(stranger.status, 200, "{target}: {}", stranger.text());
+            assert!(!told(stranger.text()), "{target}: {}", stranger.text());
+            for header in ["link", "content-disposition"] {
+                let header = stranger.header(header).unwrap_or_default();
+                assert!(!told(header), "{target}: {header}");
+            }
+            let operator = asked(addr, &target, OPS).await;
+            assert_eq!(operator.status, 200, "{target}: {}", operator.text());
+            assert_eq!(told(operator.text()), has_one, "{target}");
+        }
+    }
+    // the path itself opens nothing, and the answer is that of a relay that nobody knows
+    for path in [
+        format!("nwc.example/{SECRET}"),
+        format!("r1.example/{OTHER}"),
+    ] {
+        for of in ["/relay/wss/", "/v1/relay/wss/"] {
+            let target = format!("{of}{path}");
+            let unknown = format!("{of}{}", path.replace("example/", "example/x"));
+            let [stranger, nobody] = [get(addr, &target).await, get(addr, &unknown).await];
+            assert_eq!((stranger.status, nobody.status), (404, 404), "{target}");
+            let operator = asked(addr, &target, OPS).await;
+            assert_eq!(operator.status, 200, "{target}: {}", operator.text());
+        }
+    }
+    // a filter by the path finds nothing that tells it
+    let found = get(addr, &format!("/v1/relays?name={SECRET}")).await.ok();
+    assert_eq!(found["relays"]["total"], 0, "{found}");
 }

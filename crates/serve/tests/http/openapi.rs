@@ -203,7 +203,7 @@ async fn parameters_are_the_ones_read() {
     for (path, method, operation) in operations {
         let target = path
             .replace("{relay}", "wss/r1.example")
-        .replace("{url}", "wss/r1.example")
+            .replace("{url}", "wss/r1.example")
             .replace("{pubkey}", &"ab".repeat(32))
             .replace("{id}", &"ab".repeat(32))
             .replace("{sha256}", &"ab".repeat(32));

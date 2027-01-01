@@ -458,7 +458,7 @@ async fn each_route_has_its_mark() {
     for (path, methods) in paths {
         let target = path
             .replace("{relay}", "wss/r1.example")
-        .replace("{url}", "wss/r1.example")
+            .replace("{url}", "wss/r1.example")
             .replace("{id}", &id(1))
             .replace("{sha256}", &id(1))
             .replace("{pubkey}", AUTHOR);

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::reading::LooksAt;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
-use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket, Sort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{

@@ -206,10 +206,15 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
     let kinds = |row: String, kind: u16| row.replace(", 1)", &format!(", {kind})"));
     let month = bigbrotr_core::time::Partition::of(old).value();
     for sql in [
-        format!("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}", events.join(", ")),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+            events.join(", ")
+        ),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, import_id, first, kind) VALUES {}, {}, {}",
-            kinds(copies[0].clone(), 0), copies[1], kinds(requested, 5)
+            kinds(copies[0].clone(), 0),
+            copies[1],
+            kinds(requested, 5)
         ),
         // after every reading of `record`
         format!(

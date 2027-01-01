@@ -5,8 +5,8 @@ use bigbrotr_core::doc::AccessMode;
 use bigbrotr_pages::installation::{self as place, ItsRelay, Signs, Token};
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::page::Page;
+use bigbrotr_query::Publication;
 use bigbrotr_query::filter::MAX_LIMIT;
-use bigbrotr_store::pg::rows::own_events::Publication;
 
 use super::{By, Served};
 use crate::http::Problem;

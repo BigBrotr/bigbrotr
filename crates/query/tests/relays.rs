@@ -427,3 +427,63 @@ async fn a_secret_path_is_not_shown_to_all() {
         .await;
     assert!(matches!(found, Err(ReadError::NoRelay { .. })));
 }
+
+#[tokio::test]
+#[ignore = "a measure"]
+async fn measure_near() {
+    let db = record().await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
+               SELECT n, 'relay.' || left(md5(n::text), 8) || '.example', 'clearnet' FROM generate_series(101, 20100) n; \
+             INSERT INTO relay_url (id, url, norm_version, host, network, state, health, state_at, discovered_at, discovered_source) OVERRIDING SYSTEM VALUE \
+               SELECT n, 'wss://relay.' || left(md5(n::text), 8) || '.example', 1, n, 'clearnet', 'active', 'down', now(), now(), 'event' \
+               FROM generate_series(101, 20100) n; ANALYZE relay_url; ANALYZE host;",
+        )
+        .await
+        .unwrap();
+    for sql in [
+        "SELECT url FROM relay_url WHERE starts_with(url, 'wss://relay.ab') AND length(url) BETWEEN 26 AND 30 AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000",
+        "SELECT url FROM relay_url WHERE starts_with(url, 'wss://relay.') AND length(url) BETWEEN 26 AND 30 AND state <> 'alias' AND host IS NOT NULL ORDER BY url COLLATE \"C\" LIMIT 2000",
+        "SELECT id, url, coalesce(alias_at, discovered_at) FROM relay_url WHERE alias_of = 101 AND state = 'alias' ORDER BY id",
+    ] {
+        for _ in 0..2 {
+            let plan = db
+                .postgres()
+                .query(&format!("EXPLAIN (ANALYZE, BUFFERS) {sql}"), &[])
+                .await
+                .unwrap();
+            for row in plan {
+                println!("{}", row.get::<_, String>(0));
+            }
+        }
+    }
+    let q = query(&db).await;
+    let first: String = db
+        .postgres()
+        .query_one("SELECT url FROM relay_url WHERE id = 101", &[])
+        .await
+        .unwrap()
+        .get(0);
+    for _ in 0..4 {
+        let at = std::time::Instant::now();
+        let r = q
+            .one_relay(&url(&first), &RelayAsked::default(), ANSWER)
+            .await
+            .unwrap();
+        println!(
+            "{first} {:?} near {}",
+            at.elapsed(),
+            r.nearly_the_same.len()
+        );
+        let at = std::time::Instant::now();
+        q.one_relay(
+            &url("wss://tidewater.example"),
+            &RelayAsked::default(),
+            ANSWER,
+        )
+        .await
+        .unwrap();
+        println!("one that answers {:?}", at.elapsed());
+    }
+}

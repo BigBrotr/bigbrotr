@@ -10,7 +10,7 @@ use super::reach::read_back;
 use super::rows::{Checked, Latest};
 use super::standing::{of_check, standing, words};
 use super::stated::{changes, stated};
-use super::{DAYS, answered, check, is_near, last_days, main_of, median, not_valid};
+use super::{DAYS, answered, check, is_near, last_days, median, near_to, not_valid};
 use bigbrotr_core::doc::{Health, Network, RelayState as Life};
 use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_store::lookup::Registered;
@@ -78,6 +78,15 @@ fn a_check_says_one_thing() {
     assert_eq!(words("http 502", 0), words("http", 502));
 }
 
+/// What it shows, the relay, its last check, and the state with the time since when.
+type Case<'l> = (
+    &'static str,
+    Registered,
+    Option<&'l Latest>,
+    RelayState,
+    Option<u64>,
+);
+
 #[test]
 fn the_registry_speaks_before_the_last_check() {
     let up = registered("wss://one.example");
@@ -87,7 +96,7 @@ fn the_registry_speaks_before_the_last_check() {
         relay
     };
     let failed = last("fail", "timeout");
-    let cases: [(&str, Registered, Option<&Latest>, RelayState, Option<u64>); 9] = [
+    let cases: [Case; 9] = [
         (
             "one failed check",
             up.clone(),
@@ -338,13 +347,12 @@ fn small_decisions() {
     ];
     let counts = not_valid(&rejected.map(|(reason, n)| (reason.to_owned(), n)));
     assert_eq!((counts.total, counts.whole), (2, Some(5)));
+}
 
-    let mut alias = registered("wss://two.example");
-    alias.alias_of = Some("wss://one.example".to_owned());
-    let all = [registered("wss://one.example"), alias];
-    assert_eq!(
-        main_of(&all, "wss://two.example").unwrap().url,
-        "wss://one.example"
-    );
-    assert!(main_of(&all, "wss://three.example").is_none());
+#[test]
+fn an_address_is_compared_with_those_of_its_first_third() {
+    let (start, lengths) = near_to("wss://tidewatr.example").unwrap();
+    assert_eq!((start.as_str(), lengths), ("wss://tidew", [20, 24]));
+    // a short one is near to many
+    assert_eq!(near_to("wss://nos.lol"), None);
 }

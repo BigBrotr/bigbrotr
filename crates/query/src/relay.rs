@@ -223,7 +223,7 @@ impl Query {
         let Some((start, [shortest, longest])) = near_to(url) else {
             return Vec::new();
         };
-        let read = lookup::starting(&self.store, &start, shortest, longest);
+        let read = Box::pin(lookup::starting(&self.store, &start, shortest, longest));
         // a help beside the answer: with none nothing false is said
         let all = db.part(|db| db.registry(read)).await.unwrap_or_default();
         let near = all
