@@ -99,7 +99,7 @@ impl Format {
 /// The arguments of `sql`: a statement and the file of its rows, or nothing for the client.
 #[derive(clap::Args, Debug)]
 pub struct SqlCmd {
-    /// The statement, sent to ClickHouse as written; without one, the ClickHouse client opens as reader
+    /// The statement, sent to ClickHouse as written; without one, the way to the ClickHouse client
     pub statement: Option<String>,
     /// Write the rows to FILE: Parquet when it ends in .parquet, CSV when it ends in .csv
     #[arg(long, value_name = "FILE", value_parser = Format::of_file)]
@@ -578,7 +578,9 @@ pub fn client(
             std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
         .ok_or_else(|| Error::SqlRefused {
-            reason: "no clickhouse program on PATH to open the client with".to_owned(),
+            reason:
+                "no clickhouse program is on PATH: the client is in the container of ClickHouse"
+                    .to_owned(),
             fix: container_command(database),
         })?;
     let mut command = Command::new(program);
@@ -591,11 +593,12 @@ pub fn client(
     Ok(command)
 }
 
-/// The command that opens the client in the ClickHouse container, which asks for the password.
+/// The command that opens the client in the ClickHouse container, with the password in its environment, never in an argument.
 fn container_command(database: Option<&str>) -> String {
     let database = database.map_or_else(String::new, |d| format!(" --database {d}"));
     format!(
-        "docker compose exec clickhouse clickhouse client --user {USER}{database} --ask-password"
+        "CLICKHOUSE_PASSWORD=\"$(cat secrets/ch_reader)\" docker compose exec -e CLICKHOUSE_PASSWORD clickhouse clickhouse \
+         client --user {USER}{database}"
     )
 }
 

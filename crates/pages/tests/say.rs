@@ -42,17 +42,6 @@ fn a_number_has_its_unit() {
         ["0 replies", "1 reply", "2 replies"]
     );
     assert_eq!(
-        [1, 184, 65_536, 2_621_440, 4_294_967_296, 3_298_534_883_328].map(size),
-        [
-            "1 byte",
-            "184 bytes",
-            "64 KB",
-            "2.5 MB",
-            "4.0 GB",
-            "3.00 TB"
-        ]
-    );
-    assert_eq!(
         [
             0,
             840,
@@ -81,7 +70,7 @@ fn a_number_has_its_unit() {
         (22_060_000.0, Unit::Count, "22.1 M"),
         (0.43, Unit::Share, "43.0 %"),
         (1.2, Unit::Seconds, "1.2 s"),
-        (1_024.0, Unit::Bytes, "1 KB"),
+        (1_024.0, Unit::Bytes, "1.0 kB"),
     ] {
         assert_eq!(amount(value, unit), words);
     }
@@ -114,14 +103,14 @@ fn a_time_is_told_from_now() {
         ),
         (
             NOW + 3 * DAY,
-            "in 3 days",
-            "in 3 days",
+            "3 days ahead",
+            "3 days ahead",
             "3 Jan 2027, 20:58:11",
         ),
         (
             u64::MAX,
-            "in 584,942,417 years",
-            "in 584,942,417 years",
+            "584,942,417 years ahead",
+            "584,942,417 years ahead",
             "after year 9999",
         ),
     ] {
@@ -210,7 +199,7 @@ fn a_step_says_its_unit_once() {
         (Some(5), Some(60), Unit::Seconds, "5 s to 1 min"),
         (Some(1), Some(5), Unit::Seconds, "1 to 5 s"),
         (Some(86_400), None, Unit::Seconds, "more than 1 day"),
-        (Some(1_024), None, Unit::Bytes, "1 KB or more"),
+        (Some(1_024), None, Unit::Bytes, "1 kB or more"),
     ] {
         assert_eq!(range(from, to, unit), words);
     }

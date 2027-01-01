@@ -73,14 +73,10 @@ pub(crate) fn words() -> Vec<&'static str> {
 }
 
 /// The options that name a part of the page of `word`: its sections, and the places under it.
-///
-/// A parameter of the same name wins: `pubkeys --rank 1000`.
 fn parts(word: &str) -> Vec<&'static str> {
-    let given = parameters(word);
     let mut parts: Vec<&str> = of(word)
         .flat_map(|known| known.sections.iter().map(|(id, _)| *id).chain(under(known)))
         .collect();
-    parts.retain(|part| !given.iter().any(|(name, _)| name == part));
     parts.sort_unstable();
     parts.dedup();
     parts
@@ -453,6 +449,7 @@ async fn ask(cmd: &PlaceCmd, known: &Known, asked: &Asked, app: &App) -> Result<
         let names = names.zip(asked.names.iter().map(String::as_str));
         let given = asked.parameters.iter();
         let given = given.map(|(name, value)| (name.as_str(), value.as_str()));
+        let given = given.chain(asked.filter.iter().map(|text| ("", text.as_str())));
         Failure::place(problem.into_doc(), cmd.word).finds(names.chain(given))
     })
 }
@@ -566,6 +563,24 @@ mod tests {
         }
     }
 
+    /// A screen names its parts as options, so none of them is the name of a parameter.
+    #[test]
+    fn a_part_and_a_parameter_have_two_names() {
+        for word in words() {
+            let parts = parts(word);
+            let given = parameters(word);
+            let both = given.iter().filter(|(name, _)| {
+                let name = name.replace('_', "-");
+                parts.contains(&name.as_str())
+            });
+            assert_eq!(
+                both.collect::<Vec<_>>(),
+                Vec::<&(String, String)>::new(),
+                "{word}"
+            );
+        }
+    }
+
     /// The address of a place, its section and its parameters, each as a person types it.
     #[test]
     fn a_command_is_the_address_of_its_place() {
@@ -594,7 +609,7 @@ mod tests {
             ("kind 7 --relays --json", "/kind/{kind}", Some("relays")),
             ("tag t --values", "/tag/{name}", Some("values")),
             ("tag t ferry", "/tag/{name}/{value}", None),
-            ("pubkeys --rank 1000 --csv", "/pubkeys", None),
+            ("pubkeys --rank-up-to 1000 --csv", "/pubkeys", None),
             (
                 "statistic events-in-common --pairs",
                 "/statistic/{name}",

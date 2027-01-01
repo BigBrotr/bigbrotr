@@ -136,7 +136,8 @@ fn no_secret(text: &str) -> String {
 
 /// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
 /// (`maintain` before `rebuild ids`): that command. `--compare` where no number stands for it: the questions that
-/// have one. A word that is no command of a group (`schema nope`): all the commands of the group; clap names only one
+/// have one. A place with no name: the command that shows the names. A word that is no command of a group (`schema
+/// nope`): all the commands of the group; clap names only one
 /// that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
     let tip = match e.get(ContextKind::InvalidArg) {
@@ -144,6 +145,7 @@ fn suggest_command(e: &mut clap::Error) {
             .find_subcommand(word)
             .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
         _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
+        _ if e.kind() == ErrorKind::MissingRequiredArgument => shows_names(e),
         _ => None,
     };
     if let Some(tip) = tip {
@@ -152,6 +154,23 @@ fn suggest_command(e: &mut clap::Error) {
             ContextValue::StyledStrs(vec![tip.into()]),
         );
     }
+}
+
+/// The command that shows what a place can be asked for, for one that was asked with no name.
+fn shows_names(e: &clap::Error) -> Option<String> {
+    let Some(ContextValue::StyledStr(usage)) = e.get(ContextKind::Usage) else {
+        return None;
+    };
+    let usage = usage.to_string();
+    let shows = match usage.split_whitespace().skip(2).take(2).collect::<Vec<_>>()[..] {
+        ["relay", "[OPTIONS]"] => "relays",
+        ["kind", _] => "kinds",
+        ["tag", _] => "tags",
+        ["statistic", _] => "statistics",
+        ["pubkey" | "event", _] => "search WORDS",
+        _ => return None,
+    };
+    Some(format!("'bigbrotr {shows}' shows what you can give here"))
 }
 
 /// The commands of the group in the usage line of `e`, "Usage: bigbrotr schema [OPTIONS] <COMMAND>"; `None` for a word

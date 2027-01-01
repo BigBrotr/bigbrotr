@@ -1,5 +1,6 @@
 {
   "address": "https://lowmarsh.example",
+  "with_token": false,
   "counted_to": "2026-12-30",
   "name": "Lowmarsh",
   "relay": "wss://lowmarsh.example/relay",

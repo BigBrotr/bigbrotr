@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::events::{self, Latest};
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, pairs, quiet, text};
+use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, pairs, quiet, text, way};
 use crate::say;
 use crate::shape::{self, At, Counts, Moved, OverTime, over_time};
 use crate::things::{self, Names, tag_meaning};
@@ -96,7 +96,7 @@ pub fn page(t: &Tag) -> Page {
     } else {
         format!("{}. ", say::capital(what))
     };
-    let latest = of_events(&t.tag, t.tag.clone()).map(|to| text("Latest events").to(to));
+    let latest = of_events(&t.tag, t.tag.clone()).map(|to| way("Latest events").to(to));
     Page {
         to: t.asked.to(Place::Tag(t.tag.clone())),
         title: text(format!("Tag {}", t.tag)).into(),

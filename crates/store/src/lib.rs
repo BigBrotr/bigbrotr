@@ -826,7 +826,7 @@ pub enum StoreCmd {
     Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
-    /// Run SQL, or open the ClickHouse client, as the reader user
+    /// Run SQL as the reader user
     Sql(sql::SqlCmd),
 }
 

@@ -33,6 +33,8 @@ pub const MAX_BODY: usize = 64 * 1024;
 pub struct About {
     pub software: Software,
     pub access_mode: AccessMode,
+    /// `[serve] port`: its pages and its API on its own machine.
+    pub port: u32,
     /// `[identity] contact`.
     pub contact: Option<String>,
     /// The surfaces that serve opens.

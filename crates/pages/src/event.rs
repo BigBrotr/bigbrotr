@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use bigbrotr_core::num::disk_size;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Kind, visible_json};
@@ -622,7 +623,7 @@ fn facts(e: &Event) -> Vec<Fact> {
             _ if e.characters > Some(0) => characters.into(),
             _ => vec![],
         };
-        facts.push(Fact::new("Size", say::size(e.size)).more(more));
+        facts.push(Fact::new("Size", disk_size(e.size)).more(more));
     }
     let kind = e.event.kind;
     facts.push(Fact::new("Kind", things::kind(kind)).more(quiet(things::class(kind))));
@@ -1163,7 +1164,7 @@ fn signed(e: &Event) -> Section {
     let part = if e.size > INLINE {
         Part::Line(vec![
             text("Open the file").to(file),
-            quiet(format!(" {}", say::size(e.size))),
+            quiet(format!(" {}", disk_size(e.size))),
         ])
     } else {
         Part::Text(Text::Code(json(&e.event)))

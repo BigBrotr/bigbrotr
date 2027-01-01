@@ -77,10 +77,11 @@ pub fn moved(now: f64, before: f64, unit: Unit) -> String {
     format!("{sign}{:.1}{percent}", by.abs())
 }
 
-/// A step of a number: `1`, `2 to 4`, `100 or more`, `1 to 24 h`, `1 KB or more`.
+/// A step of a number: `1`, `2 to 4`, `100 or more`, `1 to 24 h`, `1 kB or more`.
 pub fn range(from: Option<u64>, to: Option<u64>, unit: Unit) -> String {
     let one = |n: u64| match unit {
         Unit::Seconds => span(n * 1000).replace(".0 ", " "),
+        Unit::Bytes => num::disk_size(n).replace(".0 ", " "),
         unit => amount(num::float(n), unit),
     };
     match (from, to) {
@@ -108,20 +109,6 @@ pub fn share(ratio: f64) -> String {
         p if p > 0.0 && p < 0.01 => "< 0.01 %".to_owned(),
         p if p > 0.0 && p < 0.1 => format!("{p:.2} %"),
         p => format!("{p:.1} %"),
-    }
-}
-
-/// The size of an event or of a message: `184 bytes`, `64 KB`, `1.2 MB`. 1 KB is 1,024 bytes, as relays state their limits.
-pub fn size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    match bytes {
-        0..KB => many(bytes, "byte", "bytes"),
-        KB..1_048_576 => format!("{} KB", count((bytes + KB / 2) / KB)),
-        1_048_576..1_073_741_824 => format!("{:.1} MB", num::float(bytes) / 1_048_576.0),
-        1_073_741_824..1_099_511_627_776 => {
-            format!("{:.1} GB", num::float(bytes) / 1_073_741_824.0)
-        }
-        _ => format!("{:.2} TB", num::float(bytes) / 1_099_511_627_776.0),
     }
 }
 
@@ -154,10 +141,10 @@ fn days(n: u64) -> String {
     }
 }
 
-/// `41 s ago`, `1 h ago`, `yesterday`, `47 days ago`; `in 3 days` for a time that an author wrote ahead. Unix seconds.
+/// `41 s ago`, `1 h ago`, `yesterday`, `47 days ago`; `3 days ahead` for a time that the clock has not reached. Unix seconds.
 pub fn ago(at: u64, now: u64) -> String {
     if at > now {
-        return format!("in {}", span((at - now).saturating_mul(1000)));
+        return format!("{} ahead", span((at - now).saturating_mul(1000)));
     }
     match (now - at, now / DAY - at / DAY) {
         (s @ 0..MINUTE, _) => format!("{s} s ago"),
@@ -264,7 +251,7 @@ pub fn amount(value: f64, unit: Unit) -> String {
         Unit::Average => format!("{value:.1}"),
         Unit::Share => share(value),
         Unit::Seconds => span(num::whole(value * 1000.0)),
-        Unit::Bytes => size(num::whole(value)),
+        Unit::Bytes => num::disk_size(num::whole(value)),
     }
 }
 

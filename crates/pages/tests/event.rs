@@ -82,18 +82,15 @@ fn a_list_is_a_file_with_a_row_for_each_thing() {
         lists::file(&event, &list, ',').unwrap()
     };
     assert_eq!(
-        file("cited_by.kinds"),
+        file("cited_by.kinds").unwrap(),
         "\"kind\",\"events\"\r\n7,2402\r\n6,388\r\n9735,61\r\n1,53\r\n"
     );
-    let thread = file("thread");
+    let thread = file("thread").unwrap();
     assert!(thread.starts_with(
         "\"depth\",\"id\",\"event.pubkey\",\"event.created_at\",\"event.text\"\r\n0,"
     ));
-    assert!(file("event.tags").starts_with("\""));
-    assert!(
-        file("versions").ends_with("\"tags\"\r\n"),
-        "no data: the names stand alone"
-    );
+    assert!(file("event.tags").unwrap().starts_with("\""));
+    assert_eq!(file("versions"), None, "no data is no table without rows");
 
     let alone = lists::json(&event, "cited_by.kinds").unwrap();
     assert_eq!(alone["cited_by.kinds"][0]["kind"], 7);

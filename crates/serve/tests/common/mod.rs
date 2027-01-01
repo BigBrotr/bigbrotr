@@ -191,6 +191,7 @@ fn about() -> About {
             commit: None,
         },
         access_mode: AccessMode::Private,
+        port: 7070,
         contact: Some("mailto:ops@example.org".to_owned()),
         api: true,
         web: true,

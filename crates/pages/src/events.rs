@@ -171,7 +171,7 @@ pub fn page(e: &Events) -> Page {
     about.extend(e.newest_ms.map(|ms| {
         text(format!(
             "The newest came {}. ",
-            say::ago(things::seconds(ms), e.as_of)
+            say::ago(things::seconds(ms).min(e.as_of), e.as_of)
         ))
     }));
     about.extend(e.not_kept.before.map(older).map(text));

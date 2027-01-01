@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::filter::Filter;
 use bigbrotr_core::near::near;
-use bigbrotr_core::url::{RelayUrl, reference};
+use bigbrotr_core::url::{RelayUrl, UrlError, reference};
 use bigbrotr_query::meta::MAX_BODY;
 use bigbrotr_query::{ReadError, invalid};
 use serde::de::value::{Error as WordError, StrDeserializer};
@@ -188,16 +188,22 @@ pub fn word<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     })
 }
 
-/// A number of `T`, written with digits alone.
-pub fn number<T: std::str::FromStr>(text: &str) -> Result<T, String> {
+/// The number of a kind, written with digits alone.
+pub fn kind(text: &str) -> Result<u16, String> {
     let digits = text.bytes().all(|b| b.is_ascii_digit());
     let number = text.parse().ok().filter(|_| digits);
-    number.ok_or_else(|| "not a whole number in its range".to_owned())
+    number.ok_or_else(|| "not a kind, from 0 to 65535".to_owned())
 }
 
 /// A relay in any of its forms.
 pub fn relay(text: &str) -> Result<RelayUrl, String> {
-    reference(text).map_err(|e| format!("not a relay, as nos.lol or wss://nos.lol: {e}"))
+    reference(text).map_err(|e| match e {
+        // a word is no address of another scheme
+        UrlError::Scheme if !text.contains("://") => {
+            "not a relay, as nos.lol or wss://nos.lol".to_owned()
+        }
+        e => format!("not a relay, as nos.lol or wss://nos.lol: {e}"),
+    })
 }
 
 /// `400 invalid-filter` on one parameter.

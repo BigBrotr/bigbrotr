@@ -333,7 +333,7 @@ impl ReadError {
                     Sought::Relay,
                     "Not found".to_owned(),
                     format!("no relay {url} in the registry"),
-                    vec!["look for it in the relay list of scope known".to_owned()],
+                    vec!["GET /v1/relays has the relays that this installation knows".to_owned()],
                 )
             }
             ReadError::RelayWaits { url } => {

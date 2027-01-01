@@ -1,11 +1,13 @@
 //! Everything as files, from the API and with SQL.
 
+use bigbrotr_core::typed;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::list::List;
 use crate::page::{
     AsOf, Cell, Column, CountedTo, Fact, Page, Part, Role, Section, Table, Text, code, quiet, text,
+    way,
 };
 use crate::say;
 use crate::to::{Place, To};
@@ -15,6 +17,8 @@ use crate::to::{Place, To};
 pub struct Data {
     /// Where it stands, for the commands: `https://lowmarsh.example`.
     pub address: String,
+    /// Each request needs a token.
+    pub with_token: bool,
     pub name: Option<String>,
     pub version: String,
     /// Up to when it is counted; `null` before the first count.
@@ -73,16 +77,26 @@ pub fn page(d: &Data) -> Page {
             .more(quiet("each route, its choices and its answer")),
     );
     let a = &d.address;
+    let (token, curl) = match d.with_token {
+        true => (
+            format!(
+                "# {} prints a token\nTOKEN=…\n",
+                typed("bigbrotr token new NAME")
+            ),
+            r#"curl -H "Authorization: Bearer $TOKEN""#,
+        ),
+        false => (String::new(), "curl"),
+    };
     let api = format!(
-        "curl {a}/v1/relay/tidewater.example\n\
-         curl '{a}/v1/kind/1?list=over_time&format=csv'\n\
-         curl {a}/v1/statistic/copies-per-event\n\
+        "{token}{curl} {a}/v1/relays\n\
+         {curl} '{a}/v1/kind/1?list=over_time&format=csv'\n\
+         {curl} {a}/v1/statistic/copies-per-event\n\
          # with the relays of each event\n\
-         curl '{a}/v1/events?kind=1&with=relays&list=events&format=csv'\n\
+         {curl} '{a}/v1/events?kind=1&with=relays&list=events&format=csv'\n\
          # only new events: each answer has the cursor for the next question\n\
-         curl '{a}/v1/events?order=arrival&after=CURSOR'\n\
+         {curl} '{a}/v1/events?order=arrival&after=CURSOR'\n\
          # a filter as relays take it (NIP-01)\n\
-         curl {a}/v1/events --json '{{\"kinds\":[1],\"#t\":[\"ferry\"],\"limit\":50}}'"
+         {curl} {a}/v1/events --json '{{\"kinds\":[1],\"#t\":[\"ferry\"],\"limit\":50}}'"
     );
     let api = Section::new(
         "api",
@@ -131,7 +145,7 @@ pub fn page(d: &Data) -> Page {
         title: text("Data").into(),
         about: vec![
             text("Everything on these pages, as files, from the API, or with SQL. "),
-            text("Ask with an AI agent").to(guide),
+            way("Ask with an AI agent").to(guide),
         ],
         as_of: d.counted_to.map_or(AsOf::Now, AsOf::Counted),
         rows,
@@ -141,13 +155,12 @@ pub fn page(d: &Data) -> Page {
 
 fn files() -> Section {
     let says = "The whole record as files. It runs on the machine of this installation.";
-    let command = "bigbrotr export --to DIR".to_owned();
     Section::new(
         "files",
         "Files",
         vec![
             Part::Line(text(says).into()),
-            Part::Text(Text::Code(command)),
+            Part::Text(Text::Code(typed("bigbrotr export --to DIR"))),
         ],
     )
 }
@@ -167,7 +180,7 @@ fn tables(d: &Data) -> Section {
             Column::new("Cost", Role::Less),
         ];
         let table = Table::new(columns, tables.rows.iter().map(row).collect());
-        vec![Part::Text(Text::Code(SQL.to_owned())), Part::Table(table)]
+        vec![Part::Text(Text::Code(typed(SQL))), Part::Table(table)]
     });
     let section = section.note("Read only, on the machine of this installation.");
     match &d.tables {

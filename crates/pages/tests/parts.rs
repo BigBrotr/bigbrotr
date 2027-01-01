@@ -203,6 +203,22 @@ fn a_table_gives_up_its_lesser_columns_first() {
     ));
     assert!(page.contains(r#"<td role="cell" class="lo nb" data-l="software">"#));
 
+    // the column that the rows stand by stays, though it is the last
+    let columns = ["Relay", "Kind", "Found on"].map(|name| Column::new(name, Role::Side));
+    let written = Column::number("Written", Role::Main).ordered(Order::Down);
+    let wide = || "w".repeat(20);
+    let long = [wide(), wide(), wide(), "9 s ago".into()]
+        .map(Cell::from)
+        .into();
+    let narrow = Table::new(columns.into_iter().chain([written]).collect(), vec![long]);
+    on_screen(
+        Part::Table(narrow),
+        &[
+            &format!("{:<20}  {:<20}  Written ↓", "Relay", "Kind"),
+            &format!("{0}  {0}    9 s ago", wide()),
+        ],
+    );
+
     let many = || {
         table((0..50).map(|i| row(&format!("r{i}"))).collect()).pages(
             51,
@@ -273,13 +289,13 @@ fn a_time_without_data_is_a_gap_and_no_zero() {
     let table = || Part::Table(Table::over_time("Count", vec![row("Relays")]));
     on_page(
         table(),
-        &["<small", "No data"].map(|_| ">4<span class=\"mu\"> 14 Nov 2026</span>"),
+        &["<small", "No data"].map(|_| ">4<span class=\"mu\"> · 14 Nov 2026</span>"),
     );
     on_screen(
         table(),
         &[
-            "Count   Now  Change          First  14 Nov",
-            "Relays    9      +5  4 14 Nov 2026  ▃░▆",
+            "Count   Now  Change            First  14 Nov",
+            "Relays    9      +5  4 · 14 Nov 2026  ▃░▆",
             "░ no data",
         ],
     );
@@ -326,9 +342,9 @@ fn a_drawing_begins_at_the_first_step_with_data() {
     on_screen(
         Part::Table(Table::over_time("Count", rows)),
         &[
-            "Count  Now          First  16 Nov",
-            "Zaps     9  1 17 Nov 2026  ░▆",
-            "Notes    9  4 16 Nov 2026  ▆▂",
+            "Count  Now            First  16 Nov",
+            "Zaps     9  1 · 17 Nov 2026  ░▆",
+            "Notes    9  4 · 16 Nov 2026  ▆▂",
             "░ no data",
             "",
             "No data before 16 Nov 2026.",
@@ -516,6 +532,10 @@ fn what_only_a_browser_can_use_is_not_printed() {
         (
             Part::Search(HOSTILE.into()),
             vec![r#"value="&lt;/p&gt;&lt;script&gt;"#],
+        ),
+        (
+            Part::Line(vec![way("Compare").to(Place::Events)]),
+            vec![r#"<a href="/events">Compare</a>"#],
         ),
         (
             Part::Ways(vec![text("All 214").to(Place::Events), text("None")]),

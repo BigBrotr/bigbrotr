@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::events::{Row, start};
 use crate::filter::{AS_OF, Asked, Choice};
-use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, Text, pairs, text};
+use crate::page::{AsOf, CountedTo, Fact, Page, Part, Section, Text, pairs, text, way};
 use crate::say;
 use crate::shape::{self, At, Counts, Has, Moved, OverTime, over_time};
 use crate::things::{self, KindInfo, Names};
@@ -142,10 +142,7 @@ pub fn page(k: &Kind) -> Page {
             format!("Kind {n}")
         })
         .into(),
-        about: vec![
-            text(about),
-            text("Latest events").to(of_this(Place::Events)),
-        ],
+        about: vec![text(about), way("Latest events").to(of_this(Place::Events))],
         as_of: AsOf::Now,
         rows,
         groups: vec![],

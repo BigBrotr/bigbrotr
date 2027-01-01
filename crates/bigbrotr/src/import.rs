@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::num::disk_size;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Access, Method, RelayId, clock, num, shell_word};
@@ -241,7 +242,7 @@ impl<'a> Work<'a> {
                 "import {run}: {name}, {}, {}\n\
                  each event is checked, its id and its signature; Ctrl-C stops, the same command goes on\n",
                 say::many(count(left.len()), "file", "files"),
-                say::size(bytes),
+                disk_size(bytes),
             )
         });
         let mut work = Work {
@@ -714,8 +715,8 @@ fn no_room(need: u64, missing: u64) -> Failure {
         "the disk has no room for this import".to_owned(),
         format!(
             "it needs about {}, and {} are missing above what disk_free of [machine] keeps free; nothing was written",
-            say::size(need),
-            say::size(missing)
+            disk_size(need),
+            disk_size(missing)
         ),
         vec!["a shorter [keep] in bigbrotr.toml frees space".to_owned()],
     )

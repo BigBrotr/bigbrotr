@@ -409,6 +409,8 @@ pub enum Look {
     Quiet,
     /// An id, an address, a command.
     Code,
+    /// A word that only leads on to another page; a terminal leaves it out.
+    Way,
     /// A word that asks for care: "no answer", "to do".
     Care,
     Sign(Sign),
@@ -464,6 +466,10 @@ pub fn quiet(text: impl Into<String>) -> Bit {
 
 pub fn code(text: impl Into<String>) -> Bit {
     Bit::new(text, Look::Code)
+}
+
+pub fn way(text: impl Into<String>) -> Bit {
+    Bit::new(text, Look::Way)
 }
 
 pub fn care(text: impl Into<String>) -> Bit {
@@ -779,7 +785,7 @@ impl Table {
             let known = series.values.iter().enumerate();
             let first = known.into_iter().find_map(|(i, v)| v.map(|v| (i, v)));
             let first = first.map_or(vec![], |(i, v)| {
-                let at = quiet(format!(" {}", series.at(i)));
+                let at = quiet(format!(" · {}", series.at(i)));
                 vec![text(say::amount(v, series.unit)), at]
             });
             let is_known = series.is_known();

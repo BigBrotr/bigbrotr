@@ -1,6 +1,8 @@
 //! This installation: whether its numbers can be trusted, its own relay, and, for the operator, whether it is well.
 
+use bigbrotr_core::num::disk_size;
 use bigbrotr_core::time::Date;
+use bigbrotr_core::typed;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -10,7 +12,7 @@ use crate::page::{
     AsOf, Cell, Column, CountedTo, FIRST_COUNT, Fact, Line, Message, Page, Part, Role, Section,
     Table, Text, care, code, groups, pairs, quiet, text,
 };
-use crate::say::{self, Unit};
+use crate::say;
 use crate::shape::{At, Counts, OverTime};
 use crate::things::{self, Names, relay, seconds};
 use crate::to::{Place, To};
@@ -149,7 +151,8 @@ pub struct Disk {
 pub struct Operator {
     pub to_do: Vec<ToDo>,
     pub readers: Option<Readers>,
-    pub tokens: List<Token>,
+    /// `null` where the file with them cannot be read: a command that has no secret.
+    pub tokens: Option<List<Token>>,
     /// What is set, without a secret: the TOML that `bigbrotr config` prints.
     pub settings: String,
 }
@@ -302,9 +305,12 @@ pub fn page(i: &Installation) -> Page {
 fn facts(i: &Installation) -> Vec<Fact> {
     let l = &i.looks_at;
     let day = |at| say::date(at).map_or(String::new(), say::day);
-    let newest = i
-        .newest_ms
-        .map(|ms| quiet(format!("the newest {}", say::ago(seconds(ms), i.as_of))));
+    let newest = i.newest_ms.map(|ms| {
+        quiet(format!(
+            "the newest {}",
+            say::ago(seconds(ms).min(i.as_of), i.as_of)
+        ))
+    });
     let mut facts = Vec::new();
     if !i.record_answers {
         let what =
@@ -406,18 +412,13 @@ fn looks_at(i: &Installation) -> Section {
     }
     facts.extend(
         l.memory_limit
-            .map(|n| Fact::new("Memory", bytes(n)).more(quiet("at most"))),
+            .map(|n| Fact::new("Memory", disk_size(n)).more(quiet("at most"))),
     );
     facts.extend(
         l.traffic_limit_a_month
-            .map(|n| Fact::new("Traffic", bytes(n)).more(quiet("a month, at most"))),
+            .map(|n| Fact::new("Traffic", disk_size(n)).more(quiet("a month, at most"))),
     );
     Section::new("looks-at", "What it looks at", vec![Part::Facts(facts)])
-}
-
-/// `3.19 TB`, for disks and machines.
-fn bytes(n: u64) -> String {
-    say::amount(bigbrotr_core::num::float(n), Unit::Bytes)
 }
 
 fn its_relay(i: &Installation) -> Section {
@@ -594,7 +595,7 @@ fn backup_facts(b: &Backup, now: u64) -> Vec<Fact> {
         b.goes_to
             .map(|day| Fact::new("Goes to", format!("the end of {}", say::day(day)))),
     );
-    facts.extend(b.size.map(|size| Fact::new("Size", bytes(size))));
+    facts.extend(b.size.map(|size| Fact::new("Size", disk_size(size))));
     let place = if b.outside_this_machine {
         text("outside this machine")
     } else {
@@ -612,20 +613,20 @@ fn backup_facts(b: &Backup, now: u64) -> Vec<Fact> {
 fn disk_facts(d: Disk) -> Vec<Fact> {
     let growth = d
         .growth_a_month
-        .map(|n| quiet(format!("at {} a month", bytes(n))));
+        .map(|n| quiet(format!("at {} a month", disk_size(n))));
     let full = d.full_in_ms.map_or("not known yet".to_owned(), |ms| {
         format!("in about {}", say::span(ms))
     });
     vec![
-        Fact::new("Free", bytes(d.free)).more(quiet(format!("of {}", bytes(d.total)))),
+        Fact::new("Free", disk_size(d.free)).more(quiet(format!("of {}", disk_size(d.total)))),
         Fact::new("Full", full).more(growth.into_iter().collect::<Line>()),
         Fact::new(
             "Reading back stops",
-            format!("at {} free", bytes(d.reading_stops_at)),
+            format!("at {} free", disk_size(d.reading_stops_at)),
         ),
         Fact::new(
             "Collecting stops",
-            format!("at {} free", bytes(d.collecting_stops_at)),
+            format!("at {} free", disk_size(d.collecting_stops_at)),
         ),
     ]
 }
@@ -650,19 +651,23 @@ fn for_operator(o: &Operator, now: u64) -> Vec<Section> {
         Column::new("May", Role::Side),
         Column::number("Last used", Role::Main),
     ];
-    let tokens = vec![
-        Part::Table(Table::new(columns, o.tokens.rows.iter().map(row).collect())),
-        Part::Text(Text::Code(
-            "bigbrotr token new NAME\nbigbrotr token remove NAME".to_owned(),
-        )),
-    ];
+    let list = o.tokens.as_ref();
+    let table = list.map(|list| Table::new(columns, list.rows.iter().map(row).collect()));
+    let commands = match table {
+        Some(_) => "bigbrotr token new NAME\nbigbrotr token remove NAME",
+        None => "bigbrotr token",
+    };
+    let commands = Part::Text(Text::Code(typed(commands)));
+    let tokens = table.map(Part::Table).into_iter().chain([commands]);
     let tokens = Section {
-        list: "operator.tokens".to_owned(),
-        ..Section::new("tokens", "Tokens", tokens)
+        list: list.map_or("", |_| "operator.tokens").to_owned(),
+        ..Section::new("tokens", "Tokens", tokens.collect())
     };
     vec![
         readers.note("Operator. 24 hours."),
-        tokens.count(o.tokens.total).note("Operator"),
+        tokens
+            .count(list.and_then(|list| list.total))
+            .note("Operator"),
         Section::new(
             "settings",
             "Settings",

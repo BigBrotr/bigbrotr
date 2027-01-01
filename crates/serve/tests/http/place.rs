@@ -12,7 +12,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::upkeep::keep::{self, Taken};
 use serde_json::{Value, json};
 
-use crate::common::{OPS, READ, access, asked, get, installation, query, start};
+use crate::common::{HOUR, OPS, READ, access, asked, get, installation, query, start};
 use crate::public::open;
 use crate::recorded::AUTHOR;
 use crate::story::{NOTE, SECRET, WRITTEN, id, story};
@@ -450,16 +450,18 @@ pub(crate) async fn collect_runs(db: &TempDb) {
 }
 
 // Property: each place gives the terminal what `/v1` gives the operator: the whole answer, each list of a section, and the
-// same list as a file; each section prints, and none is an option that leads to nothing. Source of truth: the answers of
-// `/v1` on the record that `story` writes.
+// same list as a file, where one that is not known is a problem and no empty file; each section prints, and none is an option
+// that leads to nothing. Source of truth: the answers of `/v1` on the record that `story` writes.
 #[tokio::test]
 async fn the_terminal_has_the_answers_of_the_api() {
     let db: TempDb = story("mara", "text").await;
     collect_runs(&db).await;
     let about = installation(&db.postgres_url()).await;
     let app = App::private(access(), query(&db, &db.reader().await).await, about);
-    let app = Arc::new(app);
+    // a part that a full host reads late would be `null` in one of the two answers
+    let app = Arc::new(app.limited(HOUR));
     let addr = start(Arc::clone(&app), http::api(), web::pages()).await;
+    let (mut known_lists, mut unknown, mut absent) = (0, 0, 0);
     let screen = Screen {
         width: 80,
         color: false,
@@ -519,13 +521,34 @@ async fn the_terminal_has_the_answers_of_the_api() {
             let said = ask(of, Form::Json).await.unwrap();
             assert_eq!(lasting(&said), lasting(alone.text()), "{what}");
             let file = asked(addr, &format!("{address}&format=csv"), OPS).await;
-            assert_eq!(
-                ask(of, Form::Rows(',')).await.unwrap(),
-                file.text(),
-                "{what}"
-            );
+            let said = ask(of, Form::Rows(',')).await;
+            let json = alone.json();
+            if json[*list].is_null() {
+                // a note is no follow list and has no versions, now and later
+                let never =
+                    known.address == "/event/{id}" && ["versions", "follows"].contains(list);
+                let (status, kind) = match never {
+                    true => (400, "/guide#invalid-filter"),
+                    false => (503, "/guide#list-unknown"),
+                };
+                *if never { &mut absent } else { &mut unknown } += 1;
+                assert_eq!(file.status, status, "{what}");
+                let problem = file.json();
+                assert_eq!(problem["type"], kind, "{what}");
+                let doc = said.expect_err("no file of an unknown list").into_doc();
+                assert_eq!(
+                    (doc.status, &json!(doc.kind)),
+                    (status, &problem["type"]),
+                    "{what}"
+                );
+            } else {
+                known_lists += 1;
+                assert_eq!(said.unwrap(), file.text(), "{what}");
+            }
         }
     }
+    assert!(known_lists > 0 && unknown > 0, "{known_lists} {unknown}");
+    assert_eq!(absent, 2, "the follows and the versions of a note");
 }
 
 // Property: the first page and its data say what the last night counted, of each month and of each kind, and no count of a

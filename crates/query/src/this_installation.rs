@@ -4,8 +4,8 @@
 use bigbrotr_core::doc::{
     AccessMode, CallerLimits, CollectionOf, CollectionRole, LevelRule, MetaDoc, Sought, StatusDoc,
 };
-use bigbrotr_core::num;
 use bigbrotr_core::time::Date;
+use bigbrotr_core::{num, typed};
 use bigbrotr_pages::installation as place;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::overview::ReadingBack;
@@ -340,19 +340,13 @@ fn operator(status: &StatusDoc, config: &ConfigDoc) -> place::Operator {
             title: title.to_owned(),
             words: words.to_owned(),
             since: None,
-            commands: gap.fix.clone(),
+            commands: gap.fix.iter().map(|line| typed(line)).collect(),
         }
     }));
     place::Operator {
         to_do,
         readers: None,
-        tokens: List {
-            approximate: false,
-            total: Some(0),
-            first: 1,
-            rows: Vec::new(),
-            next: None,
-        },
+        tokens: None,
         settings: settings(config),
     }
 }

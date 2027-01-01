@@ -257,11 +257,11 @@ fn choices(asked: &Asked) -> Result<Choices, ReadError> {
                 }
                 _ => choices.called = Some(value.to_owned()),
             },
-            "rank" => match value {
+            "rank_up_to" => match value {
                 "1000" | "10000" | "100000" => {
                     choices.filter += &format!(" AND position BETWEEN 1 AND {value}");
                 }
-                _ => return Err(refused("rank", "1000, 10000 or 100000")),
+                _ => return Err(refused("rank_up_to", "1000, 10000 or 100000")),
             },
             "order" => {
                 choices.order = match value {
@@ -297,7 +297,7 @@ mod tests {
             (&[][..], "", usual),
             (&[("order", "rank")], "", "position = 0, position"),
             (
-                &[("rank", "1000"), ("name", "")],
+                &[("rank_up_to", "1000"), ("name", "")],
                 " AND position BETWEEN 1 AND 1000",
                 usual,
             ),
@@ -315,8 +315,8 @@ mod tests {
             );
         }
         for asked in [
-            ("rank", "1 OR 1"),
-            ("rank", "none"),
+            ("rank_up_to", "1 OR 1"),
+            ("rank_up_to", "none"),
             ("order", "events"),
             ("active", "30d"),
         ] {

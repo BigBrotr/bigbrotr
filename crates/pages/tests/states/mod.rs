@@ -802,7 +802,7 @@ fn made<A: Serialize + JsonSchema>(name: &'static str, answer: &A, page: fn(&A) 
         json,
         file: Box::new(move |name| {
             let list = lists::find::<A>(name)?;
-            Some(lists::file(&whole, &list, ',').unwrap())
+            lists::file(&whole, &list, ',').unwrap()
         }),
     }
 }

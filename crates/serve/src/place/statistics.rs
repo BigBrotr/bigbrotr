@@ -42,7 +42,9 @@ impl Served for Statistics {
 fn named(text: &str) -> Result<&'static str, String> {
     let words = statistics::words().filter(|word| *word != "groups-of-relays");
     let words: Vec<&'static str> = words.collect();
-    let found = words.iter().find(|word| **word == text);
+    // also as the page of all of them writes it: `Most cited events`
+    let slug = text.to_lowercase().replace(' ', "-");
+    let found = words.iter().find(|word| **word == slug);
     found.copied().ok_or_else(|| {
         let all = words.join(", ");
         format!("no statistic; they are {all}")

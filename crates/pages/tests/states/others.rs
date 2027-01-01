@@ -528,10 +528,10 @@ fn for_operator() -> Installation {
                 title: "Backup refused".into(),
                 words: "The target answers 403: the key is not taken any more. Put a new one in secrets/backup_credentials, then:".into(),
                 since: Some(NOW - 25_000),
-                commands: vec!["bigbrotr backup now".into()],
+                commands: vec!["./bigbrotr backup now".into()],
             }],
             readers: Some(Readers { pages: 41_204, api: 18_402, refused: 212, searches: 2_204 }),
-            tokens: list(2, vec![token("operator", "everything", Some(NOW)), token("study", "SQL", None)]),
+            tokens: Some(list(2, vec![token("operator", "everything", Some(NOW)), token("study", "SQL", None)])),
             settings: "[site]\naccess = \"public\"\n\n[backup]\nkey = \"(set)\"".into(),
         }),
         ..installation()
@@ -632,6 +632,7 @@ fn data() -> Data {
     };
     Data {
         address: "https://lowmarsh.example".into(),
+        with_token: false,
         name: Some("Lowmarsh".into()),
         version: "0.5.0".into(),
         counted_to: Some(CountedTo::Day(yesterday())),

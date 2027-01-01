@@ -1,5 +1,6 @@
 //! All relays, each on one line.
 
+use bigbrotr_core::num::disk_size;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -282,7 +283,7 @@ fn table(r: &Relays) -> Table {
                 .map_or(String::new(), |s| say::amount(s, Unit::Seconds))
                 .into(),
             stated(|terms| terms.writes.clone()),
-            stated(|terms| terms.max_message_length.map(say::size)),
+            stated(|terms| terms.max_message_length.map(disk_size)),
             stated(|terms| terms.max_limit.map(say::count)),
             stated(|terms| terms.software.clone()),
             one.country.clone().unwrap_or_default().into(),

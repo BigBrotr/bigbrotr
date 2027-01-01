@@ -107,6 +107,11 @@ pub(crate) trait Served: 'static {
         None
     }
 
+    /// Why this thing never has the list `name`, which is `null` in its answer.
+    fn never_has(_: &Self::Answer, _name: &str) -> Option<&'static str> {
+        None
+    }
+
     /// The signed Nostr event that the place is about, where it has one.
     fn signed(_: &Self::Answer) -> Option<Value> {
         None
@@ -270,6 +275,19 @@ pub(crate) async fn answer_data<P: Served>(
     answered::<P>(&answer, list, form, &uri, &names(&path))
 }
 
+/// One list of `answer` as a file. It has no place for a `null`, and without rows it would say that there are none.
+fn file<P: Served>(
+    answer: &P::Answer,
+    list: &(String, Vec<String>),
+    separator: char,
+) -> Result<String, Problem> {
+    let file = lists::file(answer, list, separator).map_err(|_| Problem::internal())?;
+    file.ok_or_else(|| match P::never_has(answer, &list.0) {
+        Some(reason) => params::refused("list", reason).into(),
+        None => Problem::list_unknown(),
+    })
+}
+
 /// `answer` in the form that the reader asked for.
 fn answered<P: Served>(
     answer: &P::Answer,
@@ -297,7 +315,7 @@ fn answered<P: Served>(
         Format::Tsv => ('\t', "text/tab-separated-values; charset=utf-8", "tsv"),
         Format::Json | Format::Signed => return Ok(response),
     };
-    *response.body_mut() = Body::from(lists::file(answer, &list, separator).map_err(failed)?);
+    *response.body_mut() = Body::from(file::<P>(answer, &list, separator)?);
     let given = params::pairs(uri.query().unwrap_or_default())?;
     let name = file_name::<P>(names, &given);
     let name = format!("attachment; filename=\"bigbrotr-{name}.{end}\"");
@@ -353,7 +371,7 @@ pub(crate) fn schema<P: Served>() -> Value {
 /// The rows of each list.
 fn limit(p: &mut Params) -> u16 {
     let limit = p.one("limit", |text| {
-        let n = params::number::<u16>(text).ok();
+        let n = params::kind(text).ok();
         let n = n.filter(|n| (1..=MOST).contains(n));
         n.ok_or_else(|| format!("not a number from 1 to {MOST}"))
     });

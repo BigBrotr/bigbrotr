@@ -2,6 +2,7 @@
 //! another type than the NIP gives it is not stated.
 
 use bigbrotr_core::doc::{KindRange, RetentionEntry, software_name};
+use bigbrotr_core::num::disk_size;
 use bigbrotr_pages::relay::{Change, Stated};
 use bigbrotr_pages::say;
 use serde_json::{Map, Value};
@@ -122,7 +123,7 @@ impl Kept {
     fn in_short(&self) -> String {
         match self {
             Kept::Whole(document) => say::many(whole(fields(document).len()), "field", "fields"),
-            Kept::TooLong(bytes) => format!("{}, too long to keep", say::size(*bytes)),
+            Kept::TooLong(bytes) => format!("{}, too long to keep", disk_size(*bytes)),
         }
     }
 }

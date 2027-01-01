@@ -347,7 +347,7 @@ async fn a_relay_has_what_its_rows_say() {
     let long = versions.rows.last().unwrap();
     assert_eq!(
         (long.before.as_str(), long.after.as_str()),
-        ("293 KB, too long to keep", "3 fields")
+        ("300 kB, too long to keep", "3 fields")
     );
 
     let found = &r.found;

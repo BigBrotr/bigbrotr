@@ -424,7 +424,7 @@ pub(crate) enum BackupCmd {
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct RestoreArgs {
-    /// The target, s3://<bucket>/<prefix>; default: that of the settings
+    /// The target, file:///<folder> or s3://<bucket>/<folder>; default: that of the settings
     #[arg(value_name = "TARGET")]
     pub(crate) target: Option<String>,
     /// The installation, when the target has more than one

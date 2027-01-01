@@ -169,7 +169,7 @@ fn counts(o: &Overview) -> Vec<Part> {
     let newest = o.newest_ms.map(|ms| {
         quiet(format!(
             "the newest {}",
-            say::ago(things::seconds(ms), o.as_of)
+            say::ago(things::seconds(ms).min(o.as_of), o.as_of)
         ))
     });
     let newest: Line = newest.into_iter().collect();

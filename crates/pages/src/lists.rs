@@ -121,13 +121,17 @@ pub fn rows(list: &Value) -> impl Iterator<Item = &Value> + Clone {
 }
 
 /// The rows of the list `name` of `answer` under the names of `columns`. A number is as in the JSON, a text stands in
-/// quotes, `null` is an empty cell, a list in a cell is its JSON.
+/// quotes, `null` is an empty cell, a list in a cell is its JSON. `None`: the list is not known, and a file without rows would
+/// say that there are none.
 pub fn file(
     answer: &impl Serialize,
     (name, columns): &(String, Vec<String>),
     separator: char,
-) -> serde_json::Result<String> {
+) -> serde_json::Result<Option<String>> {
     let answer = serde_json::to_value(answer)?;
+    if at(&answer, name).is_null() {
+        return Ok(None);
+    }
     let rows: Vec<&Value> = rows(at(&answer, name)).collect();
     let mut columns = columns.clone();
     if columns.is_empty() {
@@ -159,5 +163,5 @@ pub fn file(
         row if !row.is_object() => line(vec![cell(row)]),
         row => line(columns.iter().map(|name| cell(at(row, name))).collect()),
     });
-    Ok(rows.fold(head, |out, row| out + &row))
+    Ok(Some(rows.fold(head, |out, row| out + &row)))
 }

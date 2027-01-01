@@ -9,7 +9,7 @@ use std::io::{IsTerminal, Read};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::shell_word;
+use bigbrotr_core::{shell_word, typed_name};
 use clap::CommandFactory;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -179,13 +179,11 @@ pub(crate) fn wait(out: &Out) -> Result<u8, Failure> {
 
 /// `text` with the name that the person typed in each command of this program.
 pub(crate) fn named(text: &str) -> Cow<'_, str> {
-    static TYPED: LazyLock<Option<String>> =
-        LazyLock::new(|| Some(shell_word(&variable(NAME)?).into_owned()));
     #[cfg(test)]
     if let Some(name) = TEST_NAME.get() {
         return with_name(text, name);
     }
-    match &*TYPED {
+    match typed_name() {
         Some(name) => with_name(text, name),
         None => Cow::Borrowed(text),
     }

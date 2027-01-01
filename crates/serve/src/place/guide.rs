@@ -1,5 +1,6 @@
 //! How to read this installation and how to take its data: both pages say what stands in its file.
 
+use bigbrotr_core::doc::AccessMode;
 use bigbrotr_core::pace::HOST_CONNS;
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::page::Page;
@@ -100,7 +101,12 @@ impl Served for Data {
         let quota = by.caller.limits().quota;
         let (counted_to, tables) = by.query().what_to_take(by.budget()).await;
         Ok(data::Data {
-            address: by.origin.unwrap_or_default().to_owned(),
+            // a terminal is on the machine of the installation, and a browser says where it asked
+            address: by.origin.map_or_else(
+                || format!("http://127.0.0.1:{}", installation.about.port),
+                str::to_owned,
+            ),
+            with_token: installation.about.access_mode == AccessMode::Private,
             name: installation.name().map(str::to_owned),
             version: installation.about.software.version.clone(),
             counted_to,

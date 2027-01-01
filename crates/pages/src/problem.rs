@@ -1,5 +1,6 @@
 //! Pages that say one thing: log in, no such page, a failure, no data now.
 
+use bigbrotr_core::typed;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -65,7 +66,7 @@ pub fn page(problem: &Problem) -> Page {
             }
             parts.push(Part::Line(vec![
                 text("The operator of this installation gives you the token. "),
-                code("bigbrotr login-link"),
+                code(typed("bigbrotr login-link")),
                 text(" prints a link that logs in."),
             ]));
             ("Log in", parts)

@@ -1356,7 +1356,7 @@ fn cross(answer: &Answer) -> Cross<'_> {
 async fn both_modes(db: &TempDb) -> [SocketAddr; 2] {
     #[utoipa::path(method(get, post), path = "/v1/events")]
     async fn events(_: Caller, mut p: Params) -> Result<Document<Value>, Problem> {
-        p.one("kind", params::number::<u16>);
+        p.one("kind", params::kind);
         p.done()?;
         Ok(Document(json!({})))
     }

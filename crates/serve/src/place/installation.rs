@@ -90,13 +90,13 @@ impl Served for Installation {
                 last_used: None,
             });
             let rows: Vec<Token> = tokens.collect();
-            operator.tokens = List {
+            operator.tokens = (!rows.is_empty()).then(|| List {
                 approximate: false,
                 total: u64::try_from(rows.len()).ok(),
                 first: 1,
                 rows,
                 next: None,
-            };
+            });
         }
         Ok(answer)
     }

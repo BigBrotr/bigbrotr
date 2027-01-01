@@ -47,6 +47,18 @@ impl Problem {
         Problem::not_found(Sought::Route, detail)
     }
 
+    /// `503 list-unknown`: a file has no place for the `null` of its list.
+    pub(crate) fn list_unknown() -> Problem {
+        const WAIT_S: u32 = 60;
+        let problem = Problem::new(
+            ProblemType::ListUnknown,
+            "This list is not known now",
+            "it was not read in time, or this installation has not counted it yet, or cannot read it",
+            &["ask again in a minute"],
+        );
+        problem.again_in(WAIT_S)
+    }
+
     /// `401 token-required`: one text for no token and for one that opens nothing.
     pub fn token_required() -> Problem {
         Problem::new(

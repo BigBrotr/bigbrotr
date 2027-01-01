@@ -1,8 +1,8 @@
 //! An event, and the relays of an event.
 
-use bigbrotr_core::clock;
 use bigbrotr_core::nip19::{EVENT_FORMS, Input, ShortId, decode};
 use bigbrotr_core::time::{self, Axis, End};
+use bigbrotr_core::{Kind, clock};
 use bigbrotr_pages::event::{self, ALL, State};
 use bigbrotr_pages::page::Page;
 use bigbrotr_query::EventAsked;
@@ -19,6 +19,9 @@ const ID: &[(&str, &str)] = &[(
     "id",
     "The id in hex or in the short form of a table, `c25bcd77…ea93`, a note, a nevent, a naddr or a coordinate `kind:pubkey:d`.",
 )];
+
+/// The kind of a follow list.
+const FOLLOWS: Kind = Kind(3);
 
 pub(crate) struct Event;
 /// The relays of an event, each with its state.
@@ -99,6 +102,15 @@ impl Served for Event {
         event::page(answer)
     }
 
+    fn never_has(answer: &event::Event, name: &str) -> Option<&'static str> {
+        let kind = Kind(answer.event.kind);
+        match name {
+            "versions" if !kind.has_versions() => Some("an event of this kind has no versions"),
+            "follows" if kind != FOLLOWS => Some("an event of this kind is no follow list"),
+            _ => None,
+        }
+    }
+
     fn signed(answer: &event::Event) -> Option<Value> {
         answer.event.content.as_ref()?;
         serde_json::to_value(&answer.event).ok()
@@ -142,6 +154,10 @@ impl Served for Copies {
 
     fn page(answer: &event::Event, (_, asked): &Self::Asked) -> Page {
         event::all_relays(answer, asked.state)
+    }
+
+    fn never_has(answer: &event::Event, name: &str) -> Option<&'static str> {
+        Event::never_has(answer, name)
     }
 
     fn signed(answer: &event::Event) -> Option<Value> {

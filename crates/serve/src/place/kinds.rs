@@ -52,7 +52,7 @@ impl Served for Kind {
     fn asked(names: &[String], _: Option<String>, p: &mut Params) -> Result<Self::Asked, Problem> {
         let asked = chosen(Self::CHOICES, &[], p);
         let number = names.first().map_or("", String::as_str);
-        Ok((params::part("kind", number, params::number)?, asked))
+        Ok((params::part("kind", number, params::kind)?, asked))
     }
 
     async fn answer(by: By<'_>, (number, asked): &Self::Asked) -> Result<kind::Kind, Problem> {

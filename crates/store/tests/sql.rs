@@ -1654,7 +1654,8 @@ fn client_opens_as_reader() {
         assert_eq!(exit, 2, "{text}");
         assert!(
             text.ends_with(
-                " · docker compose exec clickhouse clickhouse client --user reader --database bigbrotr --ask-password"
+                " · CLICKHOUSE_PASSWORD=\"$(cat secrets/ch_reader)\" docker compose exec -e CLICKHOUSE_PASSWORD \
+                 clickhouse clickhouse client --user reader --database bigbrotr"
             ),
             "{text}"
         );

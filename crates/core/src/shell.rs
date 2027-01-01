@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
 /// `text` as one word of a shell. A relay URL keeps `$`, `;`, `&` and `(` of its path, and a stranger can have chosen
 /// it: in a command that a person pastes it is only text.
@@ -10,6 +11,27 @@ pub fn shell_word(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Owned(format!("'{}'", text.replace('\'', r"'\''")))
     }
+}
+
+/// How the person called the wrapper, which says it here: `bigbrotr`, `./bigbrotr` or a path.
+static TYPED: LazyLock<Option<String>> = LazyLock::new(|| {
+    let name = std::env::var("BIGBROTR_NAME").ok()?;
+    Some(shell_word(&name).into_owned())
+});
+
+/// The name that this person typed; `None` when no person called.
+pub fn typed_name() -> Option<&'static str> {
+    TYPED.as_deref()
+}
+
+/// `lines`, each one that is a command of this program as a person types it in the folder of the installation.
+pub fn typed(lines: &str) -> String {
+    let name = typed_name().unwrap_or("./bigbrotr");
+    let line = |line: &str| match line.strip_prefix("bigbrotr ") {
+        Some(words) => format!("{name} {words}"),
+        None => line.to_owned(),
+    };
+    lines.lines().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
@@ -39,6 +61,15 @@ pub fn visible_json(json: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: what is a command is one of the folder, and a line that is none stays. Source of truth: the wrapper, which
+    // `apply` writes there.
+    #[test]
+    fn a_command_is_typed_in_the_folder() {
+        let lines = "set [rank] seeds in bigbrotr.toml\nbigbrotr apply";
+        let want = "set [rank] seeds in bigbrotr.toml\n./bigbrotr apply";
+        assert_eq!(typed(lines), want);
+    }
 
     // Property: a word with a character that a shell reads is quoted, so that a pasted command holds the text as it
     // is. Source of truth: POSIX.1-2024, Shell Command Language 2.2.2 (single quotes keep each character).

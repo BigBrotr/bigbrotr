@@ -1,5 +1,5 @@
 //! The two conversions between a count and a float that every ratio and every text uses, when a ratio is the whole, and
-//! the text of a size on a disk.
+//! the text of a size.
 
 /// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
 #[allow(clippy::as_conversions)]
@@ -30,8 +30,9 @@ pub fn percent(ratio: f64) -> f64 {
 
 const GB: u64 = 1_000_000_000;
 
-/// A size on a disk, short: TB from 10^12 B with at most two decimals, whole GB from 10 GB, else GB with one decimal,
-/// and whole MB below 0.05 GB: `3.19 TB`, `3.6 TB`, `412 GB`, `2.4 GB`, `0.1 GB`, `41 MB`.
+/// A size, short, in powers of 1,000 as disks are sold: TB from 10^12 B with at most two decimals, whole GB from 10 GB,
+/// else GB with one decimal; below 0.05 GB in MB and kB, with one decimal below 10 of them, and then in bytes:
+/// `3.19 TB`, `3.6 TB`, `412 GB`, `2.4 GB`, `0.1 GB`, `41 MB`, `2.5 MB`, `66 kB`, `184 bytes`.
 pub fn disk_size(bytes: u64) -> String {
     let rounded = |unit: u64| (bytes.saturating_add(unit / 2)) / unit;
     if bytes >= 1_000 * GB {
@@ -44,7 +45,21 @@ pub fn disk_size(bytes: u64) -> String {
         let tenths = rounded(GB / 10);
         format!("{}.{} GB", tenths / 10, tenths % 10)
     } else {
-        format!("{} MB", rounded(1_000_000))
+        // what rounds to 1,000 kB is 1 MB
+        let (unit, name) = if bytes >= 999_500 {
+            (1_000_000, "MB")
+        } else {
+            (1_000, "kB")
+        };
+        match bytes {
+            1 => "1 byte".to_owned(),
+            0..1_000 => format!("{bytes} bytes"),
+            _ if bytes >= unit / 20 * 199 => format!("{} {name}", rounded(unit)),
+            _ => {
+                let tenths = rounded(unit / 10);
+                format!("{}.{} {name}", tenths / 10, tenths % 10)
+            }
+        }
     }
 }
 
@@ -94,6 +109,28 @@ mod tests {
                 !matches!(text, "100.0" | "150.0"),
                 "{ratio}"
             );
+        }
+    }
+
+    // Property: a size has the unit that fits it, in powers of 1,000. Source of truth: the bytes, by hand.
+    #[test]
+    fn a_size_has_its_unit() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_024, "1.0 kB"),
+            (9_960, "10 kB"),
+            (65_536, "66 kB"),
+            (999_499, "999 kB"),
+            (999_500, "1.0 MB"),
+            (2_500_000, "2.5 MB"),
+            (41_000_000, "41 MB"),
+            (50_000_000, "0.1 GB"),
+            (412_000_000_000, "412 GB"),
+            (5_655_000_000_000, "5.66 TB"),
+        ] {
+            assert_eq!(disk_size(bytes), text, "{bytes}");
         }
     }
 

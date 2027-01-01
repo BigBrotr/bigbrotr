@@ -824,7 +824,9 @@ impl Listed<'_> {
             let none = Part::Line(vec![no_data()]);
             return Section::new(self.id, self.name, vec![form, none]).open();
         };
-        let list = if counts.rows.is_empty() {
+        let list = if counts.rows.is_empty() && self.asked.0.is_empty() {
+            Part::Line(vec![no_data()])
+        } else if counts.rows.is_empty() {
             let all = text("All").to(self.place.clone());
             Message::nothing(text("Nothing here is like this."), vec![all.into()])
         } else {

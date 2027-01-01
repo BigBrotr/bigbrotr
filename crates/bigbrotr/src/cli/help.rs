@@ -321,7 +321,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "pubkeys",
         &[
             ("pubkeys", "by rank"),
-            ("pubkeys --rank 1000 --csv --all", "as a file"),
+            ("pubkeys --rank-up-to 1000 --csv --all", "as a file"),
         ],
     ),
     (
@@ -376,7 +376,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     (
         "sql",
         &[
-            ("sql", "opens the ClickHouse client"),
+            ("sql", "how to open the ClickHouse client"),
             ("sql 'SHOW TABLES FROM bb'", ""),
             (
                 "sql 'SELECT kind, count() FROM bb.events GROUP BY kind' --dry-run",

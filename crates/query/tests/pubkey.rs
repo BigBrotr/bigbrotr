@@ -401,7 +401,10 @@ async fn words_find_names_and_texts() {
         ("old", "", &[]),
         ("oren", "", &[(A2, Some(1))]),
     ] {
-        let asked = Asked(vec![("name", words.to_owned()), ("rank", rank.to_owned())]);
+        let asked = Asked(vec![
+            ("name", words.to_owned()),
+            ("rank_up_to", rank.to_owned()),
+        ]);
         let list = q.pubkeys(asked, 50, ANSWER).await.unwrap().pubkeys.unwrap();
         let rows = list.rows.iter().map(|one| (one.pubkey.as_str(), one.rank));
         assert_eq!(rows.collect::<Vec<_>>(), found, "{words}");

@@ -265,6 +265,7 @@ fn problems(
         (names_event, ProblemType::IndexIncomplete),
         (searches, ProblemType::SearchBuilding),
         (takes("seen_from"), ProblemType::RankUnavailable),
+        (takes("list"), ProblemType::ListUnknown),
         (access == RouteAccess::Public, ProblemType::Busy),
         (asks_engines, ProblemType::StoreUnavailable),
         (asks_engines, ProblemType::StoreRefused),

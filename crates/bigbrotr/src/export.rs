@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{ProblemField, ProblemType, Source};
 use bigbrotr_core::filter::Filter;
+use bigbrotr_core::num::disk_size;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{clock, num, shell_word};
 use bigbrotr_pages::say;
@@ -333,12 +334,12 @@ impl<'a> Screen<'a> {
             let mut line = format!(
                 "{:>7}  {}",
                 say::share(share.min(1.0)),
-                say::size(self.bytes.get())
+                disk_size(self.bytes.get())
             );
             if self.lines.get() > 0 {
                 line += &format!(", {}", say::many(self.lines.get(), "event", "events"));
             }
-            line + &format!(", {} a second", say::size(speed))
+            line + &format!(", {} a second", disk_size(speed))
         });
     }
 
@@ -366,7 +367,7 @@ impl<'a> Screen<'a> {
         }
         let events = say::many(self.lines.get(), "event", "events");
         self.out
-            .line(&format!("{events}, {}", say::size(self.bytes.get())));
+            .line(&format!("{events}, {}", disk_size(self.bytes.get())));
         if left_out > 0 {
             self.out.line(&left_out_words(left_out));
         }
@@ -388,7 +389,7 @@ impl ExportDoc {
         let mut text = format!(
             "the export is complete: {}, {files}, {}\n",
             self.to,
-            say::size(self.bytes)
+            disk_size(self.bytes)
         );
         let mut line = |name: &str, words: String| text += &format!("{name:<10}{words}\n");
         let stood = self.files - self.files_written;
@@ -402,7 +403,7 @@ impl ExportDoc {
         let written = say::many(self.files_written, "file", "files");
         line(
             "written",
-            format!("{written}, {}{stood}", say::size(self.bytes_written)),
+            format!("{written}, {}{stood}", disk_size(self.bytes_written)),
         );
         if self.files_removed > 0 {
             let removed = say::many(self.files_removed, "file", "files");

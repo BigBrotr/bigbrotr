@@ -25,7 +25,7 @@ const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000
 /// The kind as the parameters were read, with no read of an engine.
 #[utoipa::path(method(get, post), path = "/v1/probe/asked")]
 async fn echo(mut p: Params) -> Result<Document<Value>, Problem> {
-    let kind = p.one("kind", params::number::<u16>);
+    let kind = p.one("kind", params::kind);
     p.done()?;
     Ok(Document(json!({ "kind": kind })))
 }

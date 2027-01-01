@@ -11,7 +11,9 @@ use serde::{Serialize, Serializer};
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
 use crate::list::{List, Total};
-use crate::page::{AsOf, CountedTo, Line, Page, Part, Section, Step, Table, pairs, quiet, text};
+use crate::page::{
+    AsOf, CountedTo, Line, Page, Part, Section, Step, Table, pairs, quiet, text, way,
+};
 use crate::say::Unit;
 use crate::shape::{
     self, At, Count, Counts, Course, Hours, Matrix, Measure, Moved, OverTime, ReadFrom, over_time,
@@ -243,7 +245,7 @@ pub(crate) fn how(slug: &'static str) -> Line {
         section: slug,
         ..To::from(Place::Guide)
     };
-    text("How it is counted").to(guide).into()
+    way("How it is counted").to(guide).into()
 }
 
 /// The answer of `/v1/statistics`: one number of each, by month.

@@ -7,7 +7,7 @@ use axum::routing::get;
 use bigbrotr_pages::lists;
 use bigbrotr_pages::text;
 
-use super::{By, Screen, Served, answer_page, parameters, says};
+use super::{By, Screen, Served, answer_page, file, parameters, says};
 use crate::http::params::{self, Params};
 use crate::http::{App, Pages, Problem, Routes};
 
@@ -187,9 +187,7 @@ async fn ask<P: Served>(app: &App, asked: &Asked) -> Result<Said, Problem> {
             };
             json.map_err(failed)? + "\n"
         }
-        (Form::Rows(separator), Some(list)) => {
-            lists::file(&answer, list, separator).map_err(failed)?
-        }
+        (Form::Rows(separator), Some(list)) => file::<P>(&answer, list, separator)?,
         (Form::Rows(_), None) => {
             let lists: Vec<&str> = P::SECTIONS
                 .iter()

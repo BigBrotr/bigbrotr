@@ -97,6 +97,7 @@ impl Out<'_> {
             Look::Plain | Look::Strong | Look::Code => paint,
             Look::Quiet => Paint::Muted,
             Look::Care => Paint::Care,
+            Look::Way => return Vec::new(),
             Look::Sign(sign) => {
                 return vec![
                     self.sign(sign),
@@ -351,6 +352,7 @@ impl Out<'_> {
                 let width = widths.chain([head.width()]).max().unwrap_or(0);
                 Shown {
                     role: column.role,
+                    orders: column.order.is_some(),
                     right: column.right,
                     head,
                     cells,
@@ -477,6 +479,8 @@ impl Out<'_> {
 /// A column as it prints.
 struct Shown {
     role: Role,
+    /// The rows stand by it, so it stays.
+    orders: bool,
     right: bool,
     head: Piece,
     cells: Vec<Vec<Piece>>,
@@ -513,7 +517,7 @@ impl Shown {
 }
 
 /// Makes the columns fit `width`: the lesser ones go, then the widest name or text is cut, but not below `LEAST`; when
-/// that is not enough, the last column goes first.
+/// that is not enough, the last column goes first. The first one stays, and the one that the rows stand by.
 fn fit(columns: &mut Vec<Shown>, width: usize) {
     const LEAST: usize = 16;
     while columns.len() > 1 {
@@ -522,7 +526,10 @@ fn fit(columns: &mut Vec<Shown>, width: usize) {
         if over == 0 {
             return;
         }
-        if let Some(less) = columns.iter().rposition(|c| c.role == Role::Less) {
+        if let Some(less) = columns
+            .iter()
+            .rposition(|c| c.role == Role::Less && !c.orders)
+        {
             columns.remove(less);
             continue;
         }
@@ -532,7 +539,10 @@ fn fit(columns: &mut Vec<Shown>, width: usize) {
             text.width -= over;
             return;
         }
-        columns.pop();
+        let Some(last) = columns.iter().skip(1).rposition(|c| !c.orders) else {
+            break;
+        };
+        columns.remove(last + 1);
     }
     columns
         .iter_mut()

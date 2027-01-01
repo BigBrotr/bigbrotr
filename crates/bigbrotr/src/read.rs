@@ -75,6 +75,7 @@ pub(crate) fn about(config: &Settings) -> About {
             Access::Private => AccessMode::Private,
             Access::Public => AccessMode::Public,
         },
+        port: config.serve.port.0,
         contact: config.identity.contact.0.clone(),
         api: serves(Surface::Api),
         web: serves(Surface::Web),

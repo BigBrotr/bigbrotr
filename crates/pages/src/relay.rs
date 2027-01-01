@@ -8,7 +8,7 @@ use crate::list::List;
 use crate::page::groups;
 use crate::page::{
     AsOf, Bit, Cell, Column, Fact, Line, Message, Page, Part, Role, Section, Sign, Table, Text,
-    Where, care, code, no_data, pairs, quiet, text,
+    Where, care, code, no_data, pairs, quiet, text, way,
 };
 use crate::say;
 use crate::shape::{At, Counts, OverTime, Signed, State, over_time};
@@ -412,10 +412,7 @@ pub fn page(r: &Relay) -> Page {
     ]);
     let mut about = vec![code(r.url.clone())];
     if r.events.is_some() {
-        about.extend([
-            text(" · "),
-            text("Compare").to(crate::compare::with(&r.url)),
-        ]);
+        about.extend([way(" · "), way("Compare").to(crate::compare::with(&r.url))]);
     }
     Page {
         to: here(),

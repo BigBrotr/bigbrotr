@@ -63,7 +63,7 @@ pub const CHOICES: [Choice; 3] = [
     main(choice("Name, npub or name@domain", "name", &[])),
     choice(
         "Rank",
-        "rank",
+        "rank_up_to",
         &[
             ("", "Any"),
             ("1000", "First 1,000"),

@@ -117,12 +117,12 @@ impl Failure {
         }
     }
 
-    /// With the command that finds what a refused field wants: a pubkey by a name, a kind by its words. `given`: the fields
-    /// as they were typed.
+    /// With the command that finds what a refused field wants: a pubkey by a name, a kind by its words, an event by the words
+    /// that stand in the place of a filter (the field with no name). `given`: the fields as they were typed.
     pub(crate) fn finds<'a>(mut self, given: impl Iterator<Item = (&'a str, &'a str)>) -> Failure {
         let refused = &self.problem.errors;
         let is_refused = |name: &str| refused.iter().any(|error| error.field == name);
-        let pubkeys = given.filter(|(name, _)| ["author", "key"].contains(name));
+        let pubkeys = given.filter(|(name, _)| ["author", "key", ""].contains(name));
         let pubkeys = pubkeys.filter(|(name, _)| is_refused(name));
         let mut pubkeys = pubkeys.flat_map(|(_, value)| value.split(','));
         // a secret key is repeated nowhere
@@ -148,6 +148,9 @@ impl Failure {
             .retain(|fix| !fix.contains("/v1") && !fix.contains("Retry-After"));
         if exit == 2 && problem.errors.is_empty() {
             problem.fix.push(format!("bigbrotr {word} --help"));
+        }
+        if exit == 4 && word == "relay" {
+            problem.fix.push("bigbrotr relays".to_owned());
         }
         Failure::exit(problem, exit)
     }

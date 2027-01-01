@@ -337,7 +337,7 @@ fn line(line: &Line, out: &mut Markup) {
 
 fn bit(bit: &Bit, out: &mut Markup) {
     let (open, close) = match bit.look {
-        Look::Plain => ("", ""),
+        Look::Plain | Look::Way => ("", ""),
         Look::Strong => ("<b>", "</b>"),
         Look::Quiet => (r#"<span class="mu">"#, "</span>"),
         Look::Code => (r#"<span class="mono">"#, "</span>"),

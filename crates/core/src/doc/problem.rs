@@ -96,6 +96,9 @@ problem_types! {
     RankUnavailable = "rank-unavailable", 503,
         "No ranking can be given yet; `state` says why.",
         "Wait for `retry_after_s`.";
+    ListUnknown = "list-unknown", 503,
+        "The list of the file is not known: it was not read in time, or it is not counted yet. In the JSON it is `null`.",
+        "Wait for `retry_after_s`.";
     Busy = "busy", 503,
         "Too many reads run or wait before this one.",
         "Wait for `retry_after_s`.";
