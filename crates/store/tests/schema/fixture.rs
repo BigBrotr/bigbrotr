@@ -608,7 +608,7 @@ fn statements() -> Vec<String> {
         list(bodies.collect())
     ));
     // The locators, as the chain writes them for every body row.
-    out.push("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned());
+    out.push("INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned());
     out.push("INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events".to_owned());
     out.push("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events".to_owned());
     out.push(
@@ -713,7 +713,7 @@ fn statements() -> Vec<String> {
 const TABLES: [&str; 14] = [
     "relay_urls",
     "events",
-    "id_index",
+    "ids",
     "by_time",
     "by_author",
     "tags",

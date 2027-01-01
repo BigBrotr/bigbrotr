@@ -99,12 +99,13 @@ pub(crate) async fn record(db: &TempDb) {
 }
 
 /// The rows that `tbl` must hold for the rows of `events` that `filter` keeps, each as text, built here from
-/// docs/spec/data.md#locators: the prefixes of the id and the pubkey, for `tags` each tag of at least two elements
+/// docs/spec/data.md#locators: the prefixes of the id and the pubkey, for `lists` the pubkey, the kind, the address and
+/// each row of `tags`, for `tags` each tag of at least two elements
 /// whose name is one letter a to z or A to Z, and for `by_arrival` the last epoch of
 /// `batch` with the insert day of the event, or the last one of all.
 pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSet<String> {
     let sql = match tbl {
-        Locator::IdIndex => format!(
+        Locator::Ids => format!(
             "SELECT DISTINCT concat(hex(left(id, 8)), '/', toString(created_at), '/', toString(kind), '/', \
              hex(left(pubkey, 4))) FROM events WHERE {filter}"
         ),
@@ -113,6 +114,14 @@ pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSe
              hex(left(pubkey, 4)), '/', hex(left(id, 4))) FROM events \
              ARRAY JOIN arrayFilter(t -> length(t) > 1 AND length(t[1]) = 1 \
                AND ((t[1] >= 'a' AND t[1] <= 'z') OR (t[1] >= 'A' AND t[1] <= 'Z')), tags) AS t WHERE {filter}"
+        ),
+        Locator::Lists => format!(
+            "SELECT DISTINCT concat(l.1, '/', hex(l.2), '/', toString(created_at), '/', toString(kind), '/', \
+             hex(left(pubkey, 4)), '/', hex(left(id, 4))) FROM events \
+             ARRAY JOIN arrayConcat([('.', left(pubkey, 8)), (':', toString(kind))], \
+               if(kind >= 30000 AND kind < 40000 AND NOT arrayExists(t -> t[1] = 'd', tags), [('d', '')], []), \
+               arrayMap(t -> (t[1], t[2]), arrayFilter(t -> length(t) > 1 AND length(t[1]) = 1 \
+                 AND ((t[1] >= 'a' AND t[1] <= 'z') OR (t[1] >= 'A' AND t[1] <= 'Z')), tags))) AS l WHERE {filter}"
         ),
         Locator::ByTime => format!(
             "SELECT DISTINCT concat(toString(kind), '/', toString(created_at), '/', hex(left(id, 8)), '/', \
@@ -163,11 +172,15 @@ async fn arrivals(db: &TempDb, filter: &str) -> BTreeSet<String> {
 /// The rows of `tbl`, each as text in the form of `expected`, each key once.
 pub(crate) async fn actual(db: &TempDb, tbl: Locator) -> BTreeSet<String> {
     let row = match tbl {
-        Locator::IdIndex => {
+        Locator::Ids => {
             "concat(hex(id8), '/', toString(created_at), '/', toString(kind), '/', hex(pk4))"
         }
         Locator::Tags => {
             "concat(toString(name), '/', value, '/', toString(created_at), '/', toString(kind), '/', hex(pk4), '/', \
+             hex(id4))"
+        }
+        Locator::Lists => {
+            "concat(toString(name), '/', hex(value), '/', toString(created_at), '/', toString(kind), '/', hex(pk4), '/', \
              hex(id4))"
         }
         Locator::ByTime => {
@@ -439,17 +452,17 @@ async fn lacking_names_each_open_locator() {
     let write = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
     write(
         "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('backup', 'queued'), \
-           ('rebuild:deletion', 'queued'), ('rebuild:id_index', 'running'); \
-         UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:id_index'); \
+           ('rebuild:deletion', 'queued'), ('rebuild:ids', 'running'); \
+         UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:ids'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
-           VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
+           VALUES ('ids', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, []);
     write("INSERT INTO job (name, state) VALUES ('rebuild:by_time', 'queued')").await;
     assert_eq!(lacking().await, [Locator::ByTime]);
     write(
-        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
+        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:ids', 'queued'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
            VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now()), \
              ('by_arrival', 0, 1, 0, 0, 'rebuilding', now())",
@@ -794,7 +807,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::IdIndex;
+    let tbl = Locator::Ids;
     let engine = Mortal::new(&db).await;
     let mortal = engine.store(&db).await;
     let stopped = with_go_ahead(&db, &collect, async {

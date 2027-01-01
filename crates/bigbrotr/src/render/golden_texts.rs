@@ -839,7 +839,7 @@ fn ops_references() -> Vec<Reference> {
     }
     all.push(Reference::fixed(
         "rebuild/locator",
-        "bigbrotr rebuild id_index",
+        "bigbrotr rebuild ids",
         |style| rebuild(&rebuilt_locator(), style),
     ));
     all
@@ -1509,7 +1509,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
             seen("wss://nostr.mom", "served", "live", 1_810_285_105_080, Some(4080)),
             seen("wss://relay.snort.social", "announced", "neg", 1_810_287_067_112, None),
         ],
-        "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "id_index",
+        "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "ids",
         "cost": { "rows": 1_204, "ms": 18 },
         "as_of_ms": at_ms, "links": { "self": null }
     });
@@ -1722,7 +1722,7 @@ fn rebuilt_locator() -> RebuildDoc {
     let mut months = months_of(41, 1.2);
     months.insert(0, ("before 2020".to_owned(), 0.4));
     months.push(("from 2040".to_owned(), 0.1));
-    rebuilt(Locator::IdIndex, months, 131.0)
+    rebuilt(Locator::Ids, months, 131.0)
 }
 
 /// What a run of `rebuild` prints: its first line, how it stops, a line per month and the result.
@@ -1741,7 +1741,7 @@ fn rebuild(doc: &RebuildDoc, style: &Style) -> String {
 #[test]
 fn rebuild_result_in_a_pipe() {
     let row = rebuilt_text(&rebuilt_locator(), &PIPE);
-    assert_eq!(row, "id_index\trebuilt\t43\t131\n");
+    assert_eq!(row, "ids\trebuilt\t43\t131\n");
 }
 
 /// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
@@ -1854,7 +1854,7 @@ fn pruned_marked(to: &str) -> PruneDoc {
 
 /// The document of `prune --import 2`, which counts all statistics again.
 fn pruned_import() -> PruneDoc {
-    let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
+    let locators = ["ids", "tags", "by_time", "by_author"].map(str::to_owned);
     let statistics = (1..=27).map(|n| format!("statistics_{n}"));
     let tables = locators.into_iter().chain(statistics);
     PruneDoc {
@@ -1963,7 +1963,7 @@ fn damaged_plan() -> PlanDoc {
 
 /// Property: the plan of each command that runs long ends with its `stop` line, with the sentence that its document has
 /// in `stop.detail`: `restore --dry-run`, `backup verify --all`, `scrub`,
-/// `rebuild id_index` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
+/// `rebuild ids` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
 /// the sentence in one row. Source of truth: docs/spec/cli.md#output, the sentences written here.
 #[test]
 fn stop_line_of_each_long_command() {

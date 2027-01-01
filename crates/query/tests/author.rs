@@ -1291,7 +1291,7 @@ async fn where_a_deleted_event_is_found() {
     );
     run(&db, &sql).await;
     close(&db, D).await;
-    rebuild_day(&db, &[Locator::IdIndex, Locator::ByAuthor], D.into()).await;
+    rebuild_day(&db, &[Locator::Ids, Locator::ByAuthor], D.into()).await;
 
     let q = query(&db).await;
     let doc = author(&q, A).await;

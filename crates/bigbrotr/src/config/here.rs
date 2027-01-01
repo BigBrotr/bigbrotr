@@ -398,7 +398,7 @@ mod tests {
         "meta",
         "rank",
         "author 1",
-        "rebuild id_index",
+        "rebuild ids",
         "export --out folder",
         "import folder",
         "refetch --kinds 30023",

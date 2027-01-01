@@ -38,10 +38,11 @@ use crate::{Error, Store, applied, interrupt, pg_error};
 
 pub use crate::locator::LOCATORS;
 
-/// The locators that a whole rebuild makes from `events`, the first one first when several need it: `LOCATORS`, then
-/// `by_arrival`.
-pub const REBUILT: [Locator; 5] = [
-    Locator::IdIndex,
+/// The locators that a whole rebuild makes from `events`, the first one first when several need it: an event is found by
+/// its id before all else.
+pub const REBUILT: [Locator; 6] = [
+    Locator::Ids,
+    Locator::Lists,
     Locator::Tags,
     Locator::ByTime,
     Locator::ByAuthor,

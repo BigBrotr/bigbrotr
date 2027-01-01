@@ -110,16 +110,16 @@ pub async fn stored(
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
 }
 
-/// The rows of `copy_changes` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
+/// The rows of `copy_changes` that cost as much as one row of `ids` (start value): 0.017 us of CPU against 0.068 us, as
 /// each id is at another place of each part of the locator, and its blocks are small.
 const ROWS_A_ROW: u64 = 4;
-/// The rows of a granule of `id_index` and of `copy_changes`: what an id costs in a part.
+/// The rows of a granule of `ids` and of `copy_changes`: what an id costs in a part.
 const GRANULE: u64 = 256;
 const COPIES_GRANULE: u64 = 2_048;
 
 /// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
 /// `created_at`, but the ids of a piece are of its seconds: `copy_changes` there tells almost all of them in one read of
-/// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the locator `id_index`
+/// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the table `ids`
 /// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
 /// not asked again in each reading. One that is stored and not found, in a loose partition or with no row in the locator, is
@@ -149,8 +149,8 @@ pub async fn known_ids(
     Ok(known)
 }
 
-/// Whether the read of `copy_changes` in `window` costs less than that of `ids` ids by the locator. Both are known before the
-/// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
+/// Whether the read of `copy_changes` in `window` costs less than that of as many `ids` by the locator. Both are known before the
+/// read: the rows of the granules of the window; and for each id a granule in each part of the table `ids`, then one in each
 /// part of `copy_changes` of its partition, which has the mean of the parts of the months of the window.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
@@ -179,14 +179,14 @@ async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Err
         return Ok(true);
     }
     let sql = "SELECT sum(least(rows, ?)) FROM system.parts \
-               WHERE database = currentDatabase() AND table = 'id_index' AND active";
+               WHERE database = currentDatabase() AND table = 'ids' AND active";
     let first: u64 = store
         .clickhouse()
         .query(sql)
         .bind(of_part)
         .fetch_one()
         .await
-        .map_err(ch_error("read the parts of id_index"))?;
+        .map_err(ch_error("read the parts of ids"))?;
     Ok(rows <= second.saturating_add(first.saturating_mul(ROWS_A_ROW)))
 }
 
@@ -264,7 +264,7 @@ struct Indexed {
     kind: u16,
 }
 
-/// Those of `ids` that `id_index` holds, by their first 8 bytes: an id made up from those of a stored one is no loss, as
+/// Those of `ids` that the table `ids` holds, by their first 8 bytes: an id made up from those of a stored one is no loss, as
 /// no relay has its event, and with `provenance = "off"` no copy cites it.
 async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> {
     if ids.is_empty() {
@@ -281,7 +281,7 @@ async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> 
     }
     let (id8s, fields) = id8s_of(&asked.keys().copied().collect::<Vec<_>>());
     let sql = format!(
-        "SELECT id8, any(created_at) AS created_at, any(kind) AS kind FROM id_index WHERE id8 IN {id8s} \
+        "SELECT id8, any(created_at) AS created_at, any(kind) AS kind FROM ids WHERE id8 IN {id8s} \
          GROUP BY id8 SETTINGS local_filesystem_read_method = 'pread'"
     );
     let rows = with_fields(store.clickhouse().query(&sql), &fields)

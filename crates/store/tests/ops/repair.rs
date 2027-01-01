@@ -301,7 +301,7 @@ async fn repair_as_the_sql_users() {
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
 }
 
-// Property: the engine loses a part of `id_index` while a whole rebuild of it runs, and the check after that start
+// Property: the engine loses a part of `ids` while a whole rebuild of it runs, and the check after that start
 // finds it. Its table lacks the rows of the part at its end, so it stays `rebuilding`; until the rebuild
 // that the check queued has ended, the lost event answers "index incomplete", never "not found". Source of truth:
 // docs/spec/data.md#unclean-stop (steps 1 and 2), docs/spec/code.md#maintain-jobs, the part cut here, and the event
@@ -329,25 +329,25 @@ async fn a_miss_waits_for_the_queued_rebuild() {
     assert_eq!(answer().await, "found");
 
     let breaks = async {
-        let reason = break_a_part(&db, "id_index").await;
+        let reason = break_a_part(&db, "ids").await;
         assert!(reason.starts_with("broken"), "{reason}");
         start_back(&db, 3).await;
         let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
-        assert_eq!(check.queued, ["rebuild:id_index"]);
+        assert_eq!(check.queued, ["rebuild:ids"]);
     };
     let mut progress = |_: &whole::MonthDone| ();
     let hooks = Hooks::awaiting(whole::Step::Month(1), breaks);
-    let run = whole::run_with(db.store(), Locator::IdIndex, ROOM, &mut progress, hooks);
+    let run = whole::run_with(db.store(), Locator::Ids, ROOM, &mut progress, hooks);
     Box::pin(with_go_ahead(&db, &collect, run)).await.unwrap();
-    assert_eq!(states(&db, Locator::IdIndex).await, ok("rebuilding"));
-    assert_eq!(missing(&db, Locator::IdIndex, D).await, 5);
+    assert_eq!(states(&db, Locator::Ids).await, ok("rebuilding"));
+    assert_eq!(missing(&db, Locator::Ids, D).await, 5);
     let lacking = whole::lacking(db.store()).await.unwrap();
-    assert_eq!(lacking, [Locator::IdIndex]);
+    assert_eq!(lacking, [Locator::Ids]);
     assert_eq!(answer().await, "incomplete");
 
-    let run = whole::run(db.store(), Locator::IdIndex, ROOM, &mut progress);
+    let run = whole::run(db.store(), Locator::Ids, ROOM, &mut progress);
     with_go_ahead(&db, &collect, run).await.unwrap();
-    assert_eq!(states(&db, Locator::IdIndex).await, ok("ok"));
+    assert_eq!(states(&db, Locator::Ids).await, ok("ok"));
     assert_eq!(answer().await, "found");
 }
 
@@ -389,7 +389,7 @@ async fn broken_derived_part() {
     let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
     assert_eq!(check.queued, ["rebuild:tags"]);
     assert_eq!(states(&db, Locator::Tags).await, ok("rebuilding"));
-    assert_eq!(states(&db, Locator::IdIndex).await, (None, None));
+    assert_eq!(states(&db, Locator::Ids).await, (None, None));
     let lacking = whole::lacking(db.store()).await.unwrap();
     assert_eq!(lacking, [Locator::Tags]);
     let collect = db.store().collect_lock().await.unwrap();

@@ -301,7 +301,7 @@ async fn one_bad_partition() {
         let healthy = doctor::run_with(b.store(), every_day).await.unwrap();
         assert!(healthy.ok, "{what}: {healthy:?}");
 
-        rebuilt(&b, Locator::IdIndex).await;
+        rebuilt(&b, Locator::Ids).await;
         canon_loader(&b).await;
         assert_eq!(answers(&b, &quiet[0]).await, one("found", ""), "{what}");
         // An event of the month that A has from one relay alone: the other one was asked and did not have it.
@@ -630,7 +630,7 @@ async fn a_pruned_event_stays_out() {
     let gone = &old[1];
     let at = start();
     run(a.store(), &target, plan(at)).await.unwrap();
-    rebuilt(&a, Locator::IdIndex).await;
+    rebuilt(&a, Locator::Ids).await;
     super::prune::confirmed(a.store(), Action::Id(gone.id)).await;
     let more = synthetic_at(10, NOV + 500_000);
     commit(&a, 2, &more, NEXT_DAY).await;

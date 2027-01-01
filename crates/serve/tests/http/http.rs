@@ -54,7 +54,7 @@ async fn events(db: &TempDb) {
     testkit::locate(
         db.store(),
         &[
-            Locator::IdIndex,
+            Locator::Ids,
             Locator::Tags,
             Locator::ByTime,
             Locator::ByAuthor,
@@ -355,7 +355,7 @@ async fn problem_types() {
     let old = "/v1/probe/events?sort=arrived_ms&arrived_since=2020-01-01";
     answers.push(get(addr, old).await);
     // a miss is no 404 while the index waits for its whole rebuild
-    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
     // no search runs before the end of the build of the text index
     let building = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', \

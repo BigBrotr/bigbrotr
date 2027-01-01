@@ -244,7 +244,7 @@ impl ExportCmd {
                 ),
                 fix: format!(
                     "wait until it has ended. One that stopped goes on with: docker compose restart maintain. One that \
-                     waits for room or for id_index goes on only when that is there: the same prune, run again, says \
+                     waits for room or for ids goes on only when that is there: the same prune, run again, says \
                      what it waits for and what to do. Then run: {}",
                     self.again(&filter)
                 ),

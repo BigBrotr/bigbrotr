@@ -11,7 +11,7 @@
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start.
 
--- The record: events, copy_changes, readings, relay_urls, config_log, and the locators id_index and tags
+-- The record: events, copy_changes, readings, relay_urls, config_log, and the locators ids, lists and tags
 -- (docs/spec/data.md).
 
 CREATE TABLE IF NOT EXISTS events (
@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS events (
   lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
   ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
                                   + (65535 - insert_day) CODEC(ZSTD(1)),
+  pk4         FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3)),  -- in the key, so that a row of a list is a key
+  -- the lists that the event stands in, as (name, value); the only place that says it. An addressable event is in the
+  -- list of its first d, also when it has none
+  lists       Array(Tuple(name FixedString(1), value String)) ALIAS arrayDistinct(arrayConcat(
+                [('.', substring(pubkey, 1, 8)), (':', toString(kind))],
+                if(kind BETWEEN 30000 AND 39999, [('d', arrayFirst(t -> t[1] = 'd', tags)[2])], []),
+                arrayMap(t -> (t[1], t[2]), arrayFilter(t -> length(t) >= 2 AND match(t[1], '^[A-Za-z]$'), tags)))),
   search_text String MATERIALIZED '' CODEC(ZSTD(3)), -- content of the kinds of the search, '' of the others: maintain
                                                      -- sets the expression, and a comment with the kinds (docs/spec/config.md#search)
   INDEX insert_day_mm insert_day TYPE minmax GRANULARITY 1,
@@ -40,7 +47,7 @@ CREATE TABLE IF NOT EXISTS events (
 -- times together: an old month goes whole and takes none of them.
 PARTITION BY multiIf(kind IN (0, 3, 5, 62, 10002), 2, created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
-ORDER BY (kind, pubkey, created_at, id)
+ORDER BY (kind, pk4, pubkey, created_at, id)   -- the whole pubkey too: who makes a pubkey with the same start slows nobody
 SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by key opens a granule for each event
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
@@ -146,7 +153,7 @@ CREATE TABLE IF NOT EXISTS config_log (
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
-CREATE TABLE IF NOT EXISTS id_index (
+CREATE TABLE IF NOT EXISTS ids (
   id8        FixedString(8) CODEC(ZSTD(3)),
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
@@ -155,6 +162,28 @@ CREATE TABLE IF NOT EXISTS id_index (
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
          fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
+-- The events by what a reader asks for, each list newest first: '.' a pubkey (value: its first 8 bytes), ':' a kind (its
+-- number as text), a letter a tag (its value). A list leads to events and proves nothing: the event itself is asked.
+CREATE TABLE IF NOT EXISTS lists (
+  name       FixedString(1) CODEC(ZSTD(3)),
+  value      String         CODEC(ZSTD(3)),
+  created_at UInt64         CODEC(ZSTD(3)),
+  kind       UInt16         CODEC(ZSTD(3)),
+  pk4        FixedString(4) CODEC(ZSTD(3)),
+  id4        FixedString(4) CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+ORDER BY (name, value, created_at, kind, pk4, id4)
+SETTINGS index_granularity = 2048, min_compress_block_size = 16384,
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1,   -- else the index has no created_at
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
+-- Each insert into events writes its rows of the lists, also one that is sent again: they merge. The body comes first, so
+-- a stop can leave it alone: whoever completes it writes them again, before its row of ids. An error here is one of
+-- the insert. ATTACH, REPLACE and RESTORE write none.
+CREATE MATERIALIZED VIEW IF NOT EXISTS lists_of_events TO lists SQL SECURITY NONE AS
+SELECT l.name AS name, l.value AS value, created_at, kind, pk4, substring(id, 1, 4) AS id4
+FROM events ARRAY JOIN lists AS l;
 
 CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),

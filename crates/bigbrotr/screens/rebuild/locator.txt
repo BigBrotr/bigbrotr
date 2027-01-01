@@ -1,5 +1,5 @@
-$ bigbrotr rebuild id_index
-id_index · from events, one partition at a time
+$ bigbrotr rebuild ids
+ids · from events, one partition at a time
 stop     safe: the same command, or maintain, starts the table again; until it
          ends, a read can miss a stored event
   ✓ before 2020  0.4 s
@@ -45,4 +45,4 @@ stop     safe: the same command, or maintain, starts the table again; until it
   ✓ 2026-04      1.2 s
   ✓ 2026-05      1.2 s
   ✓ from 2040    0.1 s
-✓ id_index rebuilt · 43 partitions · 2 min 11 s
+✓ ids rebuilt · 43 partitions · 2 min 11 s

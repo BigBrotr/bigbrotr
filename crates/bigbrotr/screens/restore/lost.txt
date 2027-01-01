@@ -28,7 +28,7 @@ sample      100,000 events checked: 1 wrong id, 2 wrong signatures ✗
 orphans     1,204 events with no copy in the backup removed
             collect fetches them again, and an import that had not ended
             brings its own when you run it again
-indexes     no backup holds them: maintain builds each one again, id_index
+indexes     no backup holds them: maintain builds each one again, ids
             first and by_arrival last; until then a search that misses says
             "index incomplete", never "not found"
             to build one now: bigbrotr rebuild <index>

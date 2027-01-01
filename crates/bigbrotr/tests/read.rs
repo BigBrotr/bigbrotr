@@ -160,7 +160,7 @@ async fn written(db: &TempDb, url: &str) -> (i64, i64, i64) {
     (row.get(0), row.get(1), row.get(2))
 }
 
-// Property: an id that the record does not hold exits 4 with the problem `not-found`; while a day of `id_index` is
+// Property: an id that the record does not hold exits 4 with the problem `not-found`; while a day of `ids` is
 // marked for a rebuild the same id exits 1 with `index-incomplete`, because "not found" cannot be said. `relay add` of
 // one URL that rule R1 refuses (2,049 characters) exits 3 and writes no candidate. `relay block` with no answer on
 // stdin, or with `--confirm` of another host, exits 2 and writes nothing; with `--confirm=<host>` the relay is
@@ -176,7 +176,7 @@ async fn exit_codes() {
     assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#not-found");
     let waits = "INSERT INTO derived (tbl, done_insert_day, state, since, updated) \
-                 VALUES ('id_index', 0, 'rebuilding', now(), now())";
+                 VALUES ('ids', 0, 'rebuilding', now(), now())";
     record::pg(&db, waits).await;
     let out = bigbrotr(&["--json", "event", &missing], &env, "");
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));

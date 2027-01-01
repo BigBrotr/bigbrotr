@@ -834,7 +834,7 @@ impl DoctorDoc {
                     severity: Severity::Warning,
                     detail: format!(
                         "{} not complete after a restore, a broken part or a rebuild that has not ended; maintain \
-                         rebuilds each one whole, id_index first, and until then a search that misses answers \"index \
+                         rebuilds each one whole, ids first, and until then a search that misses answers \"index \
                          incomplete\", never \"not found\"",
                         names.join(", ")
                     ),

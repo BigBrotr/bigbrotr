@@ -134,7 +134,7 @@ async fn locator_equals_bodies() {
     let reads = log.so_far(&db).await;
     let of_bodies = reads
         .iter()
-        .filter(|r| r.sql.contains("e.content") || r.reads("id_index"));
+        .filter(|r| r.sql.contains("e.content") || r.reads("ids"));
     assert_eq!(of_bodies.count(), 0, "{reads:?}");
 
     // a prune took the events of A1, and maintain has not rebuilt the locators yet

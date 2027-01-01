@@ -948,13 +948,15 @@ impl Writer {
         let mut stored = HashMap::new();
         let mut copies = 0;
         let mut again = BTreeMap::new();
-        // Each body that is there goes onto the disk before the first row that says so, as in the chain.
+        // Each body that is there goes onto the disk with its lists before the first row that says so, as in the chain.
         let door = self.copy_door().await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            for (part, rows) in doubt::bodies(&door, &journal_keys(&row)).await? {
+            let keys = journal_keys(&row);
+            for (part, rows) in doubt::bodies(&door, &keys).await? {
                 *again.entry(part).or_default() += rows;
             }
+            rebuild::lists_of_bodies(&door, &keys).await?;
         }
         drop(door);
         self.disk.sync(since).await?;
@@ -1166,7 +1168,7 @@ impl Writer {
     }
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
-    /// events -> copy_changes, checks, id_index, tags, by_time and by_author in parallel -> readings, each step
+    /// events -> copy_changes, checks, ids, tags, by_time and by_author in parallel -> readings, each step
     /// acknowledged before the next; then the `batch` row, the repeated rows and the delete of the journal row and of the
     /// open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
@@ -1403,16 +1405,16 @@ impl Writer {
             self.wait_for_disk(w, m).await?;
         }
         let at = Instant::now();
-        let (id_index, tags) = (id_index_rows(epoch, &w.found), tag_rows(epoch, &w.found));
+        let (ids, tags) = (ids_rows(epoch, &w.found), tag_rows(epoch, &w.found));
         let by_time = by_time_rows(epoch, &w.found);
         let by_author = by_author_rows(epoch, &w.found);
-        let (id_index, tags, by_time, by_author) = (
-            self.locator(m, w, Locator::IdIndex, &id_index, at),
+        let (ids, tags, by_time, by_author) = (
+            self.locator(m, w, Locator::Ids, &ids, at),
             self.locator(m, w, Locator::Tags, &tags, at),
             self.locator(m, w, Locator::ByTime, &by_time, at),
             self.locator(m, w, Locator::ByAuthor, &by_author, at),
         );
-        let (changes, checks, id_index, tags, by_time, by_author) = tokio::join!(
+        let (changes, checks, ids, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("copy_changes"),
                 timed(
@@ -1431,7 +1433,7 @@ impl Writer {
                     self.insert_chain("checks", epoch.checks.iter())
                 )
             ),
-            id_index,
+            ids,
             tags,
             by_time,
             by_author
@@ -1439,7 +1441,7 @@ impl Writer {
         let parallel = [
             w.step("copy_changes", changes),
             w.step("checks", checks),
-            w.locator(Locator::IdIndex, id_index),
+            w.locator(Locator::Ids, ids),
             w.locator(Locator::Tags, tags),
             w.locator(Locator::ByTime, by_time),
             w.locator(Locator::ByAuthor, by_author),
@@ -1884,12 +1886,12 @@ fn first_insert_day(row: &EventRow, found: &Found) -> u16 {
     found.get(&row.id).map_or(row.insert_day, |s| s.insert_day)
 }
 
-/// The `id_index` row of each body row (docs/spec/data.md#locators): every level.
-fn id_index_rows(epoch: &Epoch, found: &Found) -> Vec<IdIndexRow> {
+/// The `ids` row of each body row (docs/spec/data.md#locators): every level.
+fn ids_rows(epoch: &Epoch, found: &Found) -> Vec<IdRow> {
     epoch
         .written(found)
         .map(|b| &b.row)
-        .map(|b| IdIndexRow {
+        .map(|b| IdRow {
             id8: prefix(&b.id),
             created_at: b.created_at,
             kind: b.kind,
@@ -2065,7 +2067,7 @@ struct RelayRow {
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct IdIndexRow {
+struct IdRow {
     id8: [u8; 8],
     created_at: u64,
     kind: u16,

@@ -95,10 +95,9 @@ fn sources_and(more: &[&str]) -> Vec<PathBuf> {
 #[test]
 fn no_old_rebuild_name() {
     let form = "maintain rebuild";
-    let old = "    \"run bigbrotr maintain \\\n        rebuild <table> --drop-removed\"\n/// `maintain rebuild id_index`";
+    let old = "    \"run bigbrotr maintain \\\n        rebuild <table> --drop-removed\"\n/// `maintain rebuild ids`";
     assert_eq!(places(old, form).len(), 2);
-    let verb =
-        "maintain rebuilds the day; `bigbrotr.maintain.rebuild/1`; bigbrotr rebuild id_index";
+    let verb = "maintain rebuilds the day; `bigbrotr.maintain.rebuild/1`; bigbrotr rebuild ids";
     assert_eq!(places(verb, form), Vec::<String>::new());
     no_form(form, &sources_and(&["docs/spec", "deploy"]));
 }

@@ -40,7 +40,7 @@ impl Form {
                 "by_arrival",
                 "events",
                 "copy_changes",
-                "id_index",
+                "ids",
                 "tags",
                 "by_time",
                 "by_author",

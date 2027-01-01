@@ -46,7 +46,7 @@ pub(crate) const SQL: Budget = Budget {
 
 impl Query {
     /// The event `id` from a read of `events` by `created_at` from `since` (Unix seconds): the way to an event while
-    /// `id_index` is rebuilt (`event --scan`, docs/spec/api.md#res-event). It reads whole months, so it has no budget:
+    /// `ids` is rebuilt (`event --scan`, docs/spec/api.md#res-event). It reads whole months, so it has no budget:
     /// the limits are those of SQL (docs/spec/api.md#budget).
     pub async fn event_scan(&self, id: &EventId, since: u64) -> Result<EventDoc, ReadError> {
         let refused = |e| refused(e, Sought::Event, None, vec!["a later since".to_owned()]);

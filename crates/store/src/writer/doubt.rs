@@ -111,11 +111,14 @@ pub(crate) async fn whole(door: &CopyDoor, disk: &DiskSync, tables: &[&str]) -> 
 /// on nothing tells that nobody acknowledged them, and each body gets its row in every locator, as no later run writes
 /// these for a body that it finds stored. The keys come from `open_body` and never from a table of ClickHouse: a rebuild,
 /// a trim or a power cut can take a row of `by_arrival` while the number is open, and with it the only name of a body.
-/// A block holds what its source gives, so the work goes by the rows of `open_body`.
+/// A block holds what its source gives, so the work goes by the rows of `open_body`. It goes twice: the bodies and their
+/// lists are on the disk before the first row that says so.
 pub(crate) struct Blocks {
     run: NonZeroU16,
     open: Vec<OpenBlock>,
-    /// The blocks that are written, and of the next one the rows that are, and what was found of it.
+    /// Whether the bodies and the lists of every block are on the disk: the first of the two goes is over.
+    has_bodies: bool,
+    /// Of this go the blocks that are written, and of the next one the rows that are, and what was found of it.
     written: usize,
     parts: i32,
     keys: usize,
@@ -127,6 +130,7 @@ impl Blocks {
         Ok(Blocks {
             run,
             open: open_epoch::blocks(pg, run).await?,
+            has_bodies: false,
             written: 0,
             parts: 0,
             keys: 0,
@@ -138,8 +142,18 @@ impl Blocks {
         self.open.iter().map(|block| block.epoch).collect()
     }
 
+    /// Whether this go is over, but for the disk.
     pub(crate) fn is_done(&self) -> bool {
         self.written == self.open.len()
+    }
+
+    /// What `is_done` says is on the disk now. `false`: the second go starts. `true`: the numbers can go.
+    pub(crate) fn on_disk(&mut self) -> bool {
+        if self.has_bodies || self.open.is_empty() {
+            return true;
+        }
+        (self.has_bodies, self.written) = (true, 0);
+        false
     }
 
     /// Whether these are the open blocks of `other`, whatever is written of them.
@@ -173,19 +187,25 @@ impl Blocks {
                 .into_iter()
                 .filter(|key| stored.contains(&key.id.0))
                 .collect();
-            bodies(door, &keys).await?;
-            rebuild::of_bodies(door, &keys).await?;
-            arrivals(door, block.epoch, &keys).await?;
+            if self.has_bodies {
+                rebuild::of_bodies(door, &keys).await?;
+                arrivals(door, block.epoch, &keys).await?;
+            } else {
+                bodies(door, &keys).await?;
+                rebuild::lists_of_bodies(door, &keys).await?;
+            }
             (self.parts, self.stored) = (self.parts + 1, self.stored + keys.len());
         }
         if self.parts == block.parts {
-            tracing::info!(
-                run = self.run,
-                number = block.epoch,
-                bodies = self.keys,
-                stored = self.stored,
-                "the stored bodies of a cut block have their locator rows"
-            );
+            if self.has_bodies {
+                tracing::info!(
+                    run = self.run,
+                    number = block.epoch,
+                    bodies = self.keys,
+                    stored = self.stored,
+                    "the stored bodies of a cut block have their locator rows"
+                );
+            }
             (self.written, self.parts, self.keys, self.stored) = (self.written + 1, 0, 0, 0);
         }
         Ok(())

@@ -303,7 +303,7 @@ async fn chain_order_events_first() {
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relay_urls"]);
     let bodies = span(&["by_arrival", "events"]);
-    let parallel = span(&["copy_changes", "id_index", "tags", "by_time", "by_author"]);
+    let parallel = span(&["copy_changes", "ids", "tags", "by_time", "by_author"]);
     let readings_step = span(&["readings"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
     assert!(relays_step.1 <= bodies.0, "{log:?}");
@@ -359,7 +359,7 @@ async fn an_epoch_waits_for_the_disk() {
     let epoch = walk(1, &synthetic(60), &relays, 1_000);
     let raw = "SELECT count() FROM copy_changes";
     let of_locators =
-        "SELECT count() FROM (SELECT id8 FROM id_index UNION ALL SELECT id8 FROM by_arrival)";
+        "SELECT count() FROM (SELECT id8 FROM ids UNION ALL SELECT id8 FROM by_arrival)";
     let mut w = db.writer().await;
     let told = w.commit(&epoch).await.unwrap_err().to_string();
     assert!(told.contains("a test disk that fails"), "{told}");
@@ -871,7 +871,7 @@ mod writer {
         want.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(rows, want);
         assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 8);
-        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 3);
+        assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 3);
         db.known_by_the_rule().await;
     }
 
@@ -978,7 +978,7 @@ mod writer {
             "by_arrival",
             "events",
             "copy_changes",
-            "id_index",
+            "ids",
             "tags",
             "readings",
             "relay_urls",
@@ -1000,7 +1000,7 @@ mod writer {
             "by_arrival",
             "events",
             "copy_changes",
-            "id_index",
+            "ids",
             "tags",
             "readings",
         ] {

@@ -58,7 +58,7 @@ pub(crate) async fn located(db: &TempDb) {
     testkit::locate(
         db.store(),
         &[
-            Locator::IdIndex,
+            Locator::Ids,
             Locator::Tags,
             Locator::ByTime,
             Locator::ByAuthor,

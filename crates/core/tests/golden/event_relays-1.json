@@ -90,7 +90,7 @@
   ],
   "missing": {},
   "next": "eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
-  "plan": "id_index",
+  "plan": "ids",
   "cost": {
     "rows": 31932,
     "ms": 48

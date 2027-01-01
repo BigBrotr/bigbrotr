@@ -148,7 +148,7 @@ async fn write_relays_at_created_at() {
     assert_eq!(write_relays(&store, &e3).await, None);
 }
 
-// Property: a missing id is IndexIncomplete while id_index waits for its whole rebuild, and NotFound after it; the
+// Property: a missing id is IndexIncomplete while ids waits for its whole rebuild, and NotFound after it; the
 // rebuild of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
 // write_relays with the token `not_recorded`, a page of its relays with no item and no summary, never 0, and none for
 // one relay, not even an `absent` from a reading that covered the event; an insert day with an off period and a
@@ -170,7 +170,7 @@ async fn miss_is_index_incomplete() {
         lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
     ));
-    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
     let got = lookup::event(&store, &missing, Some(S0), NOW_MS).await;
     assert!(
         matches!(got, Err(LookupError::IndexIncomplete(_))),
@@ -181,7 +181,7 @@ async fn miss_is_index_incomplete() {
     let no_id = id(&hex_of(9, 9));
     let got = fixture::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
     assert!(matches!(got.await, Err(LookupError::IndexIncomplete(_))));
-    testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, true).await;
     assert!(matches!(
         lookup::event(&store, &missing, Some(S0), NOW_MS).await,
         Err(LookupError::NotFound)
@@ -364,7 +364,7 @@ fn w1() -> bigbrotr_core::url::RelayUrl {
     bigbrotr_core::url::canonical("wss://w1.example").unwrap()
 }
 
-// Property: with no id_index row, the id lookup misses, and event_scan(id, since) finds an event stored at or after
+// Property: with no ids row, the id lookup misses, and event_scan(id, since) finds an event stored at or after
 // since by reading events from there on, with the plan scan and null sections that need the index; an event whose
 // created_at is before since is not found. Source of truth: docs/spec/cli.md#event (`--scan --since`).
 #[tokio::test]
@@ -593,7 +593,7 @@ async fn address_gives_the_current_version() {
     ));
 }
 
-// Property: two stored events whose ids share their first 8 bytes (one id_index prefix) are each found by their own
+// Property: two stored events whose ids share their first 8 bytes (one ids prefix) are each found by their own
 // id with their own body and sightings, and a third id of that prefix that is not stored is not found. Source of
 // truth: the rows below (docs/spec/data.md#locators: prefixes collide, the full id decides).
 #[tokio::test]
@@ -877,12 +877,12 @@ async fn rebuild_between_the_reads() {
         ..Rec::default()
     };
     rec.write(&db).await;
-    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
     let reader = db.store_as(&db.reader().await).await;
     let input = Input::Event(id(&e.id));
     let repaired = async {
-        testkit::locate(db.store(), &[Locator::IdIndex], "1").await;
-        testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
+        testkit::locate(db.store(), &[Locator::Ids], "1").await;
+        testkit::is_whole(db.postgres(), Locator::Ids, true).await;
     };
     let found = lookup::event_with(
         &reader,
@@ -927,7 +927,7 @@ async fn address_while_the_index_is_incomplete() {
         let got = lookup::event(&reader, input, None, NOW_MS).await;
         got.map(|found| (found.doc.event.id, found.doc.sightings.is_none()))
     };
-    testkit::is_whole(db.postgres(), Locator::IdIndex, false).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, false).await;
     for input in [&of_event, &Input::Event(id(&e.id))] {
         assert_eq!(answer(input).await.unwrap(), (e.id.clone(), true));
     }
@@ -935,7 +935,7 @@ async fn address_while_the_index_is_incomplete() {
     assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
 
     db.clickhouse()
-        .query("TRUNCATE TABLE id_index")
+        .query("TRUNCATE TABLE ids")
         .execute()
         .await
         .unwrap();
@@ -944,7 +944,7 @@ async fn address_while_the_index_is_incomplete() {
         matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress == Some(0)),
         "{got:?}"
     );
-    testkit::is_whole(db.postgres(), Locator::IdIndex, true).await;
+    testkit::is_whole(db.postgres(), Locator::Ids, true).await;
     assert_eq!(answer(&of_event).await.unwrap(), (e.id.clone(), true));
 }
 
@@ -971,7 +971,7 @@ async fn rebuild_begins_between_the_reads() {
     ] {
         let beside = async {
             let (free, mut months) = (DiskFreeMin::Bytes(1), |_: &_| {});
-            let run = rebuild::run_with(db.store(), Locator::IdIndex, free, &mut months, stop);
+            let run = rebuild::run_with(db.store(), Locator::Ids, free, &mut months, stop);
             Box::pin(run).await.unwrap();
         };
         let input = Input::Event(id(hex));

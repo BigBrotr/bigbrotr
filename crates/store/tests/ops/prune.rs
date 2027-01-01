@@ -254,7 +254,7 @@ async fn before_drops_months() {
     let args = r#"{"prune": 1, "months": [202411, 202412]}"#.to_owned();
     assert_eq!(
         jobs(&db).await,
-        ["by_author", "by_time", "id_index", "tags"]
+        ["by_author", "by_time", "ids", "lists", "tags"]
             .iter()
             .map(|l| (format!("rebuild:{l}"), "queued".to_owned(), args.clone()))
             .collect::<Vec<_>>()
@@ -279,7 +279,7 @@ async fn before_drops_months() {
     let again = prune_m(db.store()).await.unwrap();
     assert_eq!((again.months.len(), again.id), (0, None));
     assert_eq!(log(&db).await.len(), 1);
-    assert_eq!(jobs(&db).await.len(), 4);
+    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
     db.known_by_the_rule().await;
 }
 
@@ -539,7 +539,7 @@ async fn restart_after_crash() {
         assert_eq!(keys, 0);
         assert_eq!(record_rows(&db).await, want, "step {stop}");
         assert_eq!(log(&db).await, want_log, "step {stop}");
-        assert_eq!(jobs(&db).await.len(), 4);
+        assert_eq!(jobs(&db).await.len(), LOCATORS.len());
         // Nothing is left to finish.
         assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
         db.known_by_the_rule().await;
@@ -591,12 +591,13 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 
 /// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
 /// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
-const PRUNED: [&str; 8] = [
+const PRUNED: [&str; 9] = [
     "events",
     "copy_changes",
     "prune_log",
     "prune_keys",
-    "id_index",
+    "lists",
+    "ids",
     "tags",
     "by_time",
     "by_author",
@@ -782,7 +783,7 @@ async fn keep_form() {
             3
         )]
     );
-    assert_eq!(jobs(&db).await.len(), 4);
+    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
     doctor_clean(&db).await;
 
     let again = prune::keep(db.store(), old).await.unwrap();
@@ -1113,7 +1114,7 @@ async fn lock_lost_at_the_end() {
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         assert_eq!(before_m(&db).await, (0, 0), "torn {torn}");
         assert_eq!(log(&db).await[0].3, "done", "torn {torn}");
-        assert_eq!(jobs(&db).await.len(), 4, "torn {torn}");
+        assert_eq!(jobs(&db).await.len(), LOCATORS.len(), "torn {torn}");
     }
 
     let (db, _, _) = setup().await;
@@ -1134,7 +1135,7 @@ async fn lock_lost_at_the_end() {
     end_prune_holder(&db).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     assert_lock_lost(&run.await.unwrap().unwrap_err());
-    assert_eq!(jobs(&db).await.len(), 4);
+    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 3));
     assert_eq!(last_version(&db, 1).await, at_step_3);
@@ -1142,7 +1143,7 @@ async fn lock_lost_at_the_end() {
     // The jobs are still queued, so the finish queues no second set.
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(log(&db).await[0].3, "done");
-    assert_eq!(jobs(&db).await.len(), 4);
+    assert_eq!(jobs(&db).await.len(), LOCATORS.len());
 }
 
 /// The epoch `number` with the copies `(event, relay, seen)`, sealed after the record.
@@ -2229,7 +2230,7 @@ async fn import_removes_one_run() {
     let mut want = marks(&["copy_changes"], &[202_411, 202_501, 202_503]);
     want.extend(marks(&["events"], &[202_411, 202_503]));
     assert_eq!(marked(&db).await, want);
-    assert_eq!(doc.rebuilds.len(), 4, "{:?}", doc.rebuilds);
+    assert_eq!(doc.rebuilds.len(), LOCATORS.len(), "{:?}", doc.rebuilds);
     doctor_clean(&db).await;
 
     assert_eq!(
@@ -3686,7 +3687,8 @@ async fn author_and_id_exact() {
         [
             "rebuild:by_author",
             "rebuild:by_time",
-            "rebuild:id_index",
+            "rebuild:ids",
+            "rebuild:lists",
             "rebuild:tags"
         ]
     );
@@ -3766,7 +3768,7 @@ async fn no_table_names_a_removed_event() {
     doctor_clean(&db).await;
 }
 
-// Property: `--id` of a stored event, a dry run too, exits 1 and changes nothing after a rebuild of `id_index` that
+// Property: `--id` of a stored event, a dry run too, exits 1 and changes nothing after a rebuild of `ids` that
 // stopped with the table empty; once a rebuild has ended, the same prune removes the event. Source of truth:
 // docs/spec/statistics.md#rebuild (while the state is `rebuilding`, a miss in the locator answers "index incomplete"),
 // docs/spec/cli.md#exit-codes (1: "id index being rebuilt"), `ops::rebuild`, the code of `bigbrotr rebuild`.
@@ -3780,7 +3782,7 @@ async fn id_while_index_rebuilds() {
     let id = events[5].id;
     let index = async |hooks| {
         let mut months = |_: &_| {};
-        let run = rebuild::run_with(db.store(), Locator::IdIndex, ROOM, &mut months, hooks);
+        let run = rebuild::run_with(db.store(), Locator::Ids, ROOM, &mut months, hooks);
         Box::pin(run).await.unwrap();
     };
     index(Hooks::killed(Step::Truncated)).await;
@@ -3802,7 +3804,7 @@ async fn id_while_index_rebuilds() {
     assert_eq!(record_rows(&db).await, without(&before, &gone));
 }
 
-// Property (race): a rebuild that empties `id_index` after `--id` has found its event and before its step 1 stops the
+// Property (race): a rebuild that empties `ids` after `--id` has found its event and before its step 1 stops the
 // prune with exit 1 and a text that says what is still stored: nothing is removed, and the row stays `running` at step
 // 0. While the index is empty the row waits: the start of maintain goes on and takes no pause of collect for it (the
 // token of the fence stays), the same prune exits 1 again and writes no second row, a `--before` beside it runs to its
@@ -3821,7 +3823,7 @@ async fn id_while_index_empties_before_step_1() {
     let id = events[12].id;
     let index = async |hooks| {
         let mut months = |_: &_| {};
-        let run = rebuild::run_with(db.store(), Locator::IdIndex, ROOM, &mut months, hooks);
+        let run = rebuild::run_with(db.store(), Locator::Ids, ROOM, &mut months, hooks);
         Box::pin(run).await.unwrap();
     };
     let logged = async || {
@@ -3855,7 +3857,7 @@ async fn id_while_index_empties_before_step_1() {
         assert_eq!(
             again().await.to_string(),
             format!(
-                "prune in progress: id {confirm}, step 0 of 3, waits for id_index; prune in progress: months 2024-11, \
+                "prune in progress: id {confirm}, step 0 of 3, waits for ids; prune in progress: months 2024-11, \
                  step 2 of 3, in another process; this prune changed nothing"
             )
         );
@@ -3878,15 +3880,15 @@ async fn id_while_index_empties_before_step_1() {
 }
 
 // Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
-// `id_index` waits for its whole rebuild, the index cannot prove that, and the same prune exits 1 and changes nothing.
+// `ids` waits for its whole rebuild, the index cannot prove that, and the same prune exits 1 and changes nothing.
 // Source of truth: docs/spec/data.md#locators (a miss proves nothing then), the state written here.
 #[tokio::test]
 async fn id_while_index_incomplete() {
     let (db, events) = form_setup().await;
     let unknown = Action::Id(bigbrotr_core::EventId([0xab; 32]));
     assert_eq!(confirmed(db.store(), unknown.clone()).await.id, None);
-    let id_index = bigbrotr_store::locator::Locator::IdIndex;
-    bigbrotr_store::testkit::is_whole(db.postgres(), id_index, false).await;
+    let ids = bigbrotr_store::locator::Locator::Ids;
+    bigbrotr_store::testkit::is_whole(db.postgres(), ids, false).await;
     let name = unknown.name();
     let e = prune::apply(db.store(), unknown, Some(&name), false)
         .await
@@ -4035,7 +4037,11 @@ async fn level_rewrites_in_place() {
     let doc = confirmed(db.store(), meta.clone()).await;
     assert_eq!(
         (doc.rows, doc.kinds[0].from.clone(), doc.rebuilds.clone()),
-        (12, vec!["lean".to_owned()], vec!["rebuild:tags".to_owned()])
+        (
+            12,
+            vec!["lean".to_owned()],
+            vec!["rebuild:lists".to_owned(), "rebuild:tags".to_owned()]
+        )
     );
     let want: Vec<Body> = before.iter().map(|b| at("meta", b)).collect();
     assert_eq!(bodies(&db).await, want);

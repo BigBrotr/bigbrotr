@@ -22,14 +22,14 @@ impl Query {
         let ShortId { head, tail } = short;
         let rest = Rest::of(budget);
         let refused = |e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]);
-        let before = self.look(Locator::IdIndex).await?;
-        // `id_index` has the first 16 characters of an id
+        let before = self.look(Locator::Ids).await?;
+        // `ids` has the first 16 characters of an id
         let start = &head[..head.len().min(16)];
         let of = format!("id8 BETWEEN unhex('{start:0<16}') AND unhex('{start:f<16}')");
         let sql = format!(
             "SELECT DISTINCT concat('kind = ', toString(kind), ' AND startsWith(pubkey, unhex(\\'', hex(pk4), \
                                     '\\')) AND created_at = ', toString(created_at)) \
-             FROM bigbrotr.id_index WHERE {of} LIMIT {}",
+             FROM bigbrotr.ids WHERE {of} LIMIT {}",
             LIKE + 1
         );
         let keys: Vec<String> = self

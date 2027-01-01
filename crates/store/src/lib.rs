@@ -174,7 +174,7 @@ pub enum Error {
     /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
     /// `running`. `detail` says which and the state left; `fix` is the way on.
     PruneNoRoom { detail: String, fix: String },
-    /// `prune --id` finds no event, and an incomplete `id_index` can hide it (docs/spec/cli.md#prune): before step 0 with
+    /// `prune --id` finds no event, and an incomplete `ids` can hide it (docs/spec/cli.md#prune): before step 0 with
     /// no row, or at step 1 with its row `running`. Nothing is removed. `detail` says which; `fix` is the way on.
     PruneIndexIncomplete {
         detail: String,

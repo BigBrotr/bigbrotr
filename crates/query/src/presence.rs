@@ -91,7 +91,7 @@ impl SeenEvent {
 impl Query {
     /// The event that `input` names, by its id or its address (`bigbrotr event`, `GET /v1/events/{id}`), before its parts
     /// are read. `at_ms` is the instant of its presence, by default `as_of`. An id that is not found is `404` with
-    /// `id_index` complete, else `503 index-incomplete`; an unknown address is always `404`, as its body comes from the
+    /// `ids` complete, else `503 index-incomplete`; an unknown address is always `404`, as its body comes from the
     /// key of `events`.
     pub async fn event_found(
         &self,

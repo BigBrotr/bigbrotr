@@ -411,7 +411,7 @@ async fn a_failed_sync_sends_the_block_again() {
             Ok(())
         });
         let bodies = ["events", "by_arrival"];
-        let speak = ["copy_changes", "id_index", "by_time", "by_author"];
+        let speak = ["copy_changes", "ids", "by_time", "by_author"];
         for table in bodies.iter().chain(&speak).chain(&["relay_urls"]) {
             let stop = format!("SYSTEM STOP MERGES {table}");
             db.clickhouse().query(&stop).execute().await.unwrap();
@@ -907,7 +907,7 @@ async fn block_is_an_epoch() {
     let bodies = format!("SELECT count() FROM events WHERE {tagged}");
     assert!(ch_count(&db, &bodies).await > 0);
     for (table, id, bodies) in [
-        ("id_index", "id8", "1"),
+        ("ids", "id8", "1"),
         ("by_time", "id8", "1"),
         ("by_author", "id8", "1"),
         ("tags", "id4", tagged),
@@ -1292,7 +1292,7 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
     // The bodies of the others came by SQL and have no locator row.
     for (locator, key, of) in [
         (
-            "id_index",
+            "ids",
             "id8, created_at, kind, pk4",
             "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
         ),
@@ -1394,7 +1394,7 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
     assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
     for (locator, id, long) in [
         ("by_arrival", "id8", 16),
-        ("id_index", "id8", 16),
+        ("ids", "id8", 16),
         ("by_time", "id8", 16),
         ("by_author", "id8", 16),
         ("tags", "id4", 8),
@@ -1497,7 +1497,7 @@ async fn a_block_with_no_stored_body_is_released() {
     assert_eq!(open_rows(&db).await, []);
     let named = "SELECT count() FROM by_arrival FINAL";
     assert_eq!(ch_count(&db, named).await, 4);
-    for table in ["events", "id_index", "by_time", "by_author"] {
+    for table in ["events", "ids", "by_time", "by_author"] {
         let rows = format!("SELECT count() FROM {table}");
         assert_eq!(ch_count(&db, &rows).await, 1, "{table}");
     }
@@ -1620,9 +1620,16 @@ async fn a_cut_block_is_whole_after_its_arrivals_are_lost() {
                     let weeks = rebuild::trim_arrivals(db.store(), 35, now).await.unwrap();
                     assert_eq!(weeks, 1);
                 }
+                // the bodies are merged since, so that no insert of them makes the lists again
                 _ => {
-                    let empty = "TRUNCATE TABLE by_arrival";
-                    db.clickhouse().query(empty).execute().await.unwrap();
+                    for sql in [
+                        "INSERT INTO events SELECT * FROM events",
+                        "OPTIMIZE TABLE events FINAL",
+                        "TRUNCATE TABLE by_arrival",
+                        "TRUNCATE TABLE lists",
+                    ] {
+                        db.clickhouse().query(sql).execute().await.unwrap();
+                    }
                 }
             }
             let of_number = format!("SELECT count() FROM by_arrival FINAL WHERE epoch = {number}");
@@ -1638,14 +1645,17 @@ async fn a_cut_block_is_whole_after_its_arrivals_are_lost() {
             for locator in LOCATORS {
                 let rows = format!("SELECT count() FROM {} FINAL", locator.as_str());
                 let rows = ch_count(&db, &rows).await;
-                assert_eq!(rows, 4, "{lost}, {}", locator.as_str());
+                // `lists`: the pubkey, the kind and the tag of each
+                let want = if locator == Locator::Lists { 12 } else { 4 };
+                assert_eq!(rows, want, "{lost}, {}", locator.as_str());
             }
         }
     }
 }
 
 // Property: a disk that refuses each call, and a killed import that nobody runs again: the ticks of `maintain` leave a
-// bounded number of copies of its open block, however many they are. Source of truth: `events` by SQL.
+// bounded number of copies of its open block, however many they are, and no row of `ids`, which would say that the bodies
+// and their lists are on the disk. Source of truth: `events` and `ids` by SQL.
 #[tokio::test]
 async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
     let mut db = TempDb::without_fsync().await;
@@ -1671,6 +1681,7 @@ async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
         copies.push(ch_count(&db, "SELECT count() FROM events").await);
     }
     assert_eq!(copies[3], copies[7], "{copies:?}");
+    assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 0);
 }
 
 /// The record with a block of `events` that was cut after its bodies: no process writes its run, and its number is open.
@@ -2022,7 +2033,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
     for table in [
         "events",
         "by_arrival",
-        "id_index",
+        "ids",
         "tags",
         "by_time",
         "by_author",

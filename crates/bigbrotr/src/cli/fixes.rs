@@ -20,7 +20,7 @@ const VALUES: [&str; 15] = [
     "wss://relay.example.org",
     "2025-01",
     "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
-    "id_index",
+    "ids",
     "identity",
     "--yes",
     "--before 2025-01",

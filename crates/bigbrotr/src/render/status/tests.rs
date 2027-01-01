@@ -726,7 +726,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
         "tables": [
             ["events", 857_204_118_u64, 231_449_111_860_u64],
             ["sightings", 8_301_557_004_u64, 71_393_390_234_u64],
-            ["id_index", 857_204_118_u64, 41_145_797_664_u64],
+            ["ids", 857_204_118_u64, 41_145_797_664_u64],
             ["by_author", 857_204_118_u64, 21_430_102_950_u64],
             ["tags", 2_144_010_295_u64, 19_296_092_655_u64],
             ["by_arrival", 857_204_118_u64, 13_715_265_888_u64],
@@ -1834,7 +1834,7 @@ fn largest_stages() -> CollectDoc {
     (st.admission.oldest_ms, st.dedupe.oldest_ms) = (LARGEST, LARGEST);
     (st.dedupe.waiting, st.dedupe.entries) = (u32s, Some(LARGEST));
     st.writer.cold_bytes = LARGEST;
-    st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
+    st.derived.tables = ["ids", "tags", "by_time", "by_author"]
         .map(str::to_owned)
         .to_vec();
     doc.epoch = i64::try_from(LARGEST).ok();
@@ -2160,7 +2160,7 @@ fn stage_cells_never_touch() {
         }
     }
     let four = collect(&largest_stages(), &tty);
-    for table in ["id_index", "tags", "by_time", "by_author"] {
+    for table in ["ids", "tags", "by_time", "by_author"] {
         assert!(four.contains(table), "{table}: {four}");
     }
 }

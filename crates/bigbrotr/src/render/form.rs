@@ -354,7 +354,7 @@ pub(crate) fn span(ms: u64) -> String {
     }
 }
 
-/// The first `most` of `names`, and how many more there are: `tags, id_index and 4 more`.
+/// The first `most` of `names`, and how many more there are: `tags, ids and 4 more`.
 pub(crate) fn few<S: Into<String>>(names: impl ExactSizeIterator<Item = S>, most: usize) -> String {
     let more = names.len().saturating_sub(most);
     let named = names.take(most).map(Into::into);

@@ -345,7 +345,7 @@ impl Known for Record<'_> {
                 &[("id", &format!("'{}'", hex::encode(id.0)))]
             )
         );
-        let before = self.q.look(Locator::IdIndex).await?;
+        let before = self.q.look(Locator::Ids).await?;
         let found = self.q.read::<u16>(&sql, "event of the input", self.rest);
         let found = self.rest.within(found).await;
         let is_found = !found
@@ -409,7 +409,7 @@ mod tests {
 
     impl Known for Table {
         async fn event(&self, id: &EventId) -> Result<bool, ReadError> {
-            Table::has(&id.0, EVENT, Locator::IdIndex)
+            Table::has(&id.0, EVENT, Locator::Ids)
         }
         async fn author(&self, key: &PubKey) -> Result<bool, ReadError> {
             Table::has(&key.0, AUTHOR, Locator::ByAuthor)

@@ -277,7 +277,7 @@ pub struct Writer {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = part_schema)]
 pub struct Derived {
-    /// The locator tables with an epoch in flight (`id_index`, `tags`).
+    /// The locator tables with an epoch in flight (`ids`, `tags`).
     pub tables: Vec<String>,
     /// The age of the oldest epoch that waits, in milliseconds.
     pub oldest_ms: u64,

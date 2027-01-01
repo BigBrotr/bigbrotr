@@ -550,7 +550,7 @@ async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, content, content_len, level, insert_day) VALUES {bodies}"
         ),
-        format!("INSERT INTO id_index VALUES {locators}"),
+        format!("INSERT INTO ids VALUES {locators}"),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES {changes}"
         ),
@@ -759,7 +759,7 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
             "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
              SELECT 30023, unhex('{PA}'), {C1}, SHA256(toString(number)), [['d', toString(number)]], 1, 'full', 20758 FROM numbers(200001)"
         ),
-        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned(),
+        "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned(),
         "INSERT INTO current SELECT kind, pubkey, tags[1][2], (created_at, bitNot(id)), 1 FROM events".to_owned(),
         "INSERT INTO derived_state (tbl, done_insert_day, state, updated) VALUES ('current', 20758, 'ok', now64(3))".to_owned(),
         format!(

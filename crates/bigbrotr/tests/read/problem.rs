@@ -46,7 +46,7 @@ async fn wait_is_in_the_body() {
     record::pg(
         &db,
         "INSERT INTO derived (tbl, done_insert_day, state, since, updated) \
-         VALUES ('id_index', 0, 'rebuilding', now(), now())",
+         VALUES ('ids', 0, 'rebuilding', now(), now())",
     )
     .await;
     let waits = |doc: &Value| {
@@ -62,8 +62,8 @@ async fn wait_is_in_the_body() {
     record::pg(
         &db,
         "INSERT INTO job (name, state, started, checkpoint) VALUES \
-           ('rebuild:id_index', 'done', now(), '{\"progress\": 100}'), \
-           ('rebuild:id_index', 'running', now(), '{\"progress\": 62}'), ('rebuild:id_index', 'queued', NULL, NULL)",
+           ('rebuild:ids', 'done', now(), '{\"progress\": 100}'), \
+           ('rebuild:ids', 'running', now(), '{\"progress\": 62}'), ('rebuild:ids', 'queued', NULL, NULL)",
     )
     .await;
     let (doc, _) = hidden(&db).await;

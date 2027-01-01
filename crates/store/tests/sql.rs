@@ -1840,7 +1840,7 @@ async fn dry_run_marks_a_scan() {
     );
     scanned(&db, 20_000).await;
     db.clickhouse()
-        .query("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
+        .query("INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
         .execute()
         .await
         .unwrap();

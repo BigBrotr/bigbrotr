@@ -341,7 +341,7 @@ mod tests {
         };
         serde_json::from_value(json!({
             "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "untagged_kinds": [], "not_found": not_found,
-            "missing": {}, "next": next, "plan": "id_index",
+            "missing": {}, "next": next, "plan": "ids",
             "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
             "links": { "self": null }
         }))

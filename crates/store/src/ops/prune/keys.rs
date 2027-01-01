@@ -84,7 +84,7 @@ impl Select {
         }
     }
 
-    /// The rows of `events` that the selection finds. One id is read through `id_index` (docs/spec/data.md#locators):
+    /// The rows of `events` that the selection finds. One id is read through `ids` (docs/spec/data.md#locators):
     /// its `(kind, created_at)` are the first columns of the key of `events`, where a read by `id` alone scans every
     /// row. The hex comes from the decoded bytes, so no text of the user reaches the SQL.
     fn find(self) -> String {
@@ -97,7 +97,7 @@ impl Select {
             Select::Id(id) => {
                 let hex = hex::encode(id.0);
                 format!(
-                    "(kind, created_at) IN (SELECT kind, created_at FROM id_index \
+                    "(kind, created_at) IN (SELECT kind, created_at FROM ids \
                      WHERE id8 = substring(unhex('{hex}'), 1, 8)) AND id = unhex('{hex}')"
                 )
             }
@@ -128,7 +128,7 @@ pub(super) fn keys(id: u64, p: u32) -> String {
 
 /// What the selection removes: its events and the rows that point to them per partition, each key once,
 /// and an estimate of the space that the compaction of those partitions frees. `Err(PruneIndexIncomplete)` when `--id`
-/// finds no event while `id_index` is incomplete: it can be stored where the index does not reach it yet
+/// finds no event while `ids` is incomplete: it can be stored where the index does not reach it yet
 /// (docs/spec/data.md#locators).
 pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     let ch = bulk::limited(store.clickhouse());
@@ -153,8 +153,8 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         if let Some(lacks) = is_hidden(store, select, before).await? {
             let (why, fix) = match lacks.progress {
                 Some(_) => (
-                    "id_index finds no stored event with this id, but it is incomplete now, so the event can be stored",
-                    "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune",
+                    "ids finds no stored event with this id, but it is incomplete now, so the event can be stored",
+                    "bigbrotr rebuild ids, if no rebuild of it runs; then the same prune",
                 ),
                 None => (
                     "an event with this id is being stored now",
@@ -210,10 +210,10 @@ async fn last_start(store: &Store, select: Select) -> Result<Option<i64>, Error>
         .map_err(ch_error("read the last removal of the author"))
 }
 
-/// The look at `id_index` before `select` is read through it; `None` for a selection that reads no locator.
+/// The look at `ids` before `select` is read through it; `None` for a selection that reads no locator.
 async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
     match select {
-        Select::Id(_) => store.look(Locator::IdIndex).await.map(Some),
+        Select::Id(_) => store.look(Locator::Ids).await.map(Some),
         Select::Kind { .. } | Select::Author(_) => Ok(None),
     }
 }
@@ -242,7 +242,7 @@ async fn is_hidden(
     Ok(before.proves_absence(&later, found).err())
 }
 
-/// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.
+/// Whether a run waits for `ids`: at step 0 the index finds no event of `--id`, and it can hide one.
 pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
     let Form::Keys(select @ Select::Id(_)) = run.form else {
         return Ok(false);
@@ -258,7 +258,7 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
 /// lock. A step that runs again writes the same keys and the table keeps one row per key, so the statement compares
 /// none: a `DISTINCT` needs more memory than the plan did, and past the limit the row stays `running`.
-/// `Err(IndexIncomplete)` when no key was written because `id_index` can hide the event since the plan: with no key the
+/// `Err(IndexIncomplete)` when no key was written because `ids` can hide the event since the plan: with no key the
 /// later steps remove nothing.
 pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;

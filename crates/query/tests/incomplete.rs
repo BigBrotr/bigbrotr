@@ -141,7 +141,7 @@ fn list(id: &str) -> String {
 }
 
 /// The filters whose page misses nothing while another locator is rebuilt: it reads the record, or by arrival
-/// (`walks_arrival`) `by_arrival` too, and looks up in `id_index` whether the asked id is stored. Each has the locator
+/// (`walks_arrival`) `by_arrival` too, and looks up in `ids` whether the asked id is stored. Each has the locator
 /// that its count walks and the condition of its events. A count has no order: that of a filter by arrival takes the path
 /// of a page by `created_at`.
 fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
@@ -174,7 +174,7 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
             "1",
         ),
         (
-            Some(Locator::IdIndex),
+            Some(Locator::Ids),
             format!(r#""ids": ["{new}"], "sort": "arrived_ms""#),
             &format!("id = unhex('{new}')"),
         ),
@@ -182,7 +182,7 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
     .map(|(of, fields, cond)| (of, format!("{{{fields}}}"), cond.to_owned()))
 }
 
-/// The count of `json` needs no body, and so no `id_index`: the sightings hold the whole ids of a relay.
+/// The count of `json` needs no body, and so no `ids`: the sightings hold the whole ids of a relay.
 fn counts_sightings(json: &str) -> bool {
     json.contains(r#""relay""#)
 }
@@ -213,8 +213,8 @@ async fn stopped_rebuild_is_not_absent() {
     });
     let mut reads = vec![
         (None, list(old), vec![old.clone()]),
-        (Some(Locator::IdIndex), list(new), vec![new.clone()]),
-        (Some(Locator::IdIndex), list(MISSING), Vec::new()),
+        (Some(Locator::Ids), list(new), vec![new.clone()]),
+        (Some(Locator::Ids), list(MISSING), Vec::new()),
     ];
     for (of, json, cond) in walks() {
         reads.push((Some(of), json, stored(&db, cond).await));
@@ -243,8 +243,8 @@ async fn stopped_rebuild_is_not_absent() {
         }
         for (name, input, of) in [
             ("the old note", &id(old), None),
-            ("the new note", &id(new), Some(Locator::IdIndex)),
-            ("the new profile", &profile, Some(Locator::IdIndex)),
+            ("the new note", &id(new), Some(Locator::Ids)),
+            ("the new profile", &profile, Some(Locator::Ids)),
         ] {
             let got = answer(q.event(input, None, ANSWER).await).map(|_| ());
             assert_eq!(got, gap(of), "{rebuilt:?}: {name}");
@@ -256,7 +256,7 @@ async fn stopped_rebuild_is_not_absent() {
             .await
             .unwrap_err()
             .problem();
-        let of_index = rebuilt == Locator::IdIndex;
+        let of_index = rebuilt == Locator::Ids;
         assert_eq!(p.status, if of_index { 503 } else { 404 }, "{p:?}");
         assert!(!p.detail.contains("insert day"), "{}", p.detail);
 
@@ -300,7 +300,7 @@ async fn arrival_needs_no_rebuilt_locator() {
         assert_eq!(count(&q, &json).await, want, "count of {json}");
     }
     let gone = format!(r#"{{"ids": ["{new}", "{MISSING}"], "sort": "arrived_ms"}}"#);
-    let gap = (Locator::IdIndex.as_str().to_owned(), true);
+    let gap = (Locator::Ids.as_str().to_owned(), true);
     assert_eq!(page(&q, &gone).await, Err(gap));
 }
 
@@ -348,7 +348,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
         |of: &str| Err((of.to_owned(), false)),
         Err(("/docs/problems#not-found".to_owned(), false)),
     );
-    let not_yet = ["id_index", "id_index", "id_index", "id_index", "by_author"];
+    let not_yet = ["ids", "ids", "ids", "ids", "by_author"];
     let not_yet = not_yet.map(|of| Err(of.to_owned()));
     let no_list = format!(r#"{{"authors": ["{A2}"]}}"#);
 
@@ -376,7 +376,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
         ))
         .await;
         assert_eq!(asked().await, not_yet, "{emptied}");
-        assert_eq!(missing().await, waits("id_index"), "{emptied}");
+        assert_eq!(missing().await, waits("ids"), "{emptied}");
     }
 
     index(&db, &ALL).await;
@@ -514,7 +514,7 @@ async fn rebuild_during_a_request() {
     db.postgres()
         .batch_execute(
             "INSERT INTO derived (tbl, done_insert_day, epoch, state, updated) \
-               SELECT unnest(ARRAY['id_index', 'tags', 'by_time', 'by_author', 'by_arrival']), 0, 1, 'ok', now(); \
+               SELECT unnest(ARRAY['ids', 'tags', 'by_time', 'by_author', 'by_arrival']), 0, 1, 'ok', now(); \
              ALTER TABLE derived RENAME TO derived_row; CREATE SEQUENCE looks",
         )
         .await
@@ -542,8 +542,8 @@ async fn rebuild_during_a_request() {
         looks(&db).await;
         // each read with its locator and its looks when that holds every stored event
         let lists = [
-            (Locator::IdIndex, list(new), 1),
-            (Locator::IdIndex, list(MISSING), 3),
+            (Locator::Ids, list(new), 1),
+            (Locator::Ids, list(MISSING), 3),
         ];
         let walks = walks().map(|(of, json, _)| {
             (
@@ -589,10 +589,10 @@ async fn rebuild_during_a_request() {
         }
         let gone = format!(r#"{{"ids": ["{MISSING}"], "sort": "arrived_ms"}}"#);
         let got = page(&q, &gone).await.map(|_| ());
-        // Before the reads of `by_arrival` and of `id_index`, and after the miss, which ends the request when `id_index`
+        // Before the reads of `by_arrival` and of `ids`, and after the miss, which ends the request when `ids`
         // was rebuilt; else once more at `by_arrival`, after its last read.
         let (want, n) = if is_rebuilt {
-            (Err((Locator::IdIndex.as_str().to_owned(), true)), 3)
+            (Err((Locator::Ids.as_str().to_owned(), true)), 3)
         } else {
             (Ok(()), 4)
         };

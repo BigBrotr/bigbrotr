@@ -21,7 +21,7 @@ LIVE, CUTS, SHARE, APART = "/mnt/live", "/cuts", "/share", "/mnt/postgres"
 NOUUID = {"ext4": "", "xfs": ",nouuid"}
 DATA, LOG, SPARE = "/dev/vdb", "/dev/vdc", "/dev/vdd"
 SYNCED = "fsync_after_insert = 1, fsync_part_directory = 1"
-TABLES = ("events sightings sessions id_index tags by_time by_author by_arrival collect_span session_span").split()
+TABLES = ("events sightings sessions ids tags by_time by_author by_arrival collect_span session_span").split()
 VIEWS = ("collect_span_of_sessions", "session_span_of_sessions")
 BODIES, INS, T0 = 200, 20815, 1798000000000
 MONTHS = [1262304000, 1696118400, 1704067200, 1709251200]
@@ -252,7 +252,7 @@ def steps(n, is_wide=False):
         ],
         [
             f"INSERT INTO sightings SELECT created_at, id, 17, 'live', 0, {at}, {INS}, kind FROM {of}",
-            f"INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM {of}",
+            f"INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM {of}",
             f"INSERT INTO tags SELECT 't', concat('v', toString(i)), created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) FROM {of}",
             f"INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM {of}",
             f"INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM {of}",
@@ -410,7 +410,7 @@ def write(form, fs, epochs):
             journal.acknowledge(n) if journal else sync()
             mark(f"ack-{n}")
             if n % 5 == 0:
-                for table in ("events", "sightings", "id_index", "sessions"):
+                for table in ("events", "sightings", "ids", "sessions"):
                     server.ask(f"OPTIMIZE TABLE {table} FINAL")
                 mark(f"merged-{n}")
                 if form in MERGES:
@@ -451,7 +451,7 @@ def missing(server, form, acked, wide):
         "tags": not_in("(created_at, substring(id, 1, 4))", "tags", "created_at, id4"),
         "sessions": f"SELECT {acked} * 5 - uniqExact(id) FROM sessions WHERE id < ({acked} + 1) * 10",
     }
-    for table in ("by_arrival", "id_index", "by_time", "by_author"):
+    for table in ("by_arrival", "ids", "by_time", "by_author"):
         queries[table] = not_in("(created_at, substring(id, 1, 8))", table, "created_at, id8")
     for table in ("collect_span", "session_span"):
         queries[table] = f"SELECT {acked} - uniqExact(relay) FROM {table} WHERE relay <= {acked}"

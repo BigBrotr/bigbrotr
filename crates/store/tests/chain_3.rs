@@ -42,7 +42,7 @@ mod chain {
         "events",
         "copy_changes",
         "checks",
-        "id_index",
+        "ids",
         "tags",
         "by_time",
         "by_author",
@@ -332,7 +332,7 @@ mod chain {
 
     // Property: over 200 random epochs (new bodies and richer rows of stored ids, on 6 insert days, a right revoked at
     // a random step), every `events` row has its row in each locator, and no locator has a row of an event that `events`
-    // does not hold: the `ANTI JOIN` of `events` and `by_time` (and `by_author`, `id_index`) is empty on both sides. Source of truth: the rows read by SQL and
+    // does not hold: the `ANTI JOIN` of `events` and `by_time` (and `by_author`, `ids`) is empty on both sides. Source of truth: the rows read by SQL and
     // the locator rules of docs/spec/data.md#locators (every body row, a richer one included).
     #[test]
     fn locators_cover_every_body() {
@@ -401,7 +401,7 @@ mod chain {
             );
             for (table, on) in [
                 (
-                    Loc::IdIndex,
+                    Loc::Ids,
                     format!("l.id8 = {id8} AND l.created_at = e.created_at"),
                 ),
                 (
@@ -539,7 +539,7 @@ mod chain {
             Seen::New,
         );
         testkit::seal(&mut richer, SEAL_MS + 86_400_000, W_MS);
-        for step in ["events", "id_index", "batch"] {
+        for step in ["events", "ids", "batch"] {
             refuse(&db, step).await;
             assert!(w.commit(&richer).await.is_err(), "{step}");
             assert_eq!(counted().await, [], "{step}");
@@ -800,7 +800,7 @@ mod chain {
                 repeated: 0,
             };
             assert_eq!(ack.unsure, want, "epoch {n}");
-            for table in ["events", "by_arrival", "id_index", "by_time", "by_author"] {
+            for table in ["events", "by_arrival", "ids", "by_time", "by_author"] {
                 let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
                 assert_eq!(rows, bodies, "{table} after epoch {n}");
             }
@@ -1086,13 +1086,13 @@ mod chain {
         run.stop().await;
     }
 
-    /// Waits until `n` `id_index` inserts run (`system.processes`) and `n` sessions of this database wait on a lock
+    /// Waits until `n` `ids` inserts run (`system.processes`) and `n` sessions of this database wait on a lock
     /// (`pg_stat_activity`): the held insert of `a_held_locator_holds_its_own_epoch_alone`. The server lists an insert,
     /// and its view reaches the lock, some time after the client sent it; neither count goes down while the lock is
     /// held, so a count above `n` or a count that never comes fails.
     async fn until_held(db: &TempDb, n: u8) {
         let inserts = "SELECT count() FROM system.processes WHERE current_database = currentDatabase() \
-                       AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `id_index`')";
+                       AND query_kind = 'Insert' AND startsWith(query, 'INSERT INTO `ids`')";
         let waiting = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
                        AND wait_event_type = 'Lock'";
         let mut held = (0, 0);
@@ -1214,10 +1214,10 @@ mod chain {
         assert!(earlier.await.unwrap().is_err());
     }
 
-    // Property: a locator insert that does not end holds its own epoch alone: while the `id_index` insert of an epoch of
+    // Property: a locator insert that does not end holds its own epoch alone: while the `ids` insert of an epoch of
     // live runs, that epoch is not acknowledged, and three epochs of the bulk lane are, with their rows in each locator;
     // once the insert ends the epoch is acknowledged with its own rows. Each insert of the chain carries the chain id of its
-    // table, a locator as any other. Source of truth: a materialized view of `id_index` into a
+    // table, a locator as any other. Source of truth: a materialized view of `ids` into a
     // PostgreSQL table that a second session of this test holds locked, so the insert waits on that lock until the test ends
     // the session, never on a clock; `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the ids
     // built here, and the rows by SQL.
@@ -1232,7 +1232,7 @@ mod chain {
             .map(|e| format!("unhex('{}')", hex::encode(&e.id.0[..8])))
             .collect();
         let held = format!("id8 IN ({})", ids.join(", "));
-        let release = hold_inserts(&db, "id_index", &held).await;
+        let release = hold_inserts(&db, "ids", &held).await;
         let relays = relays(&db, 2).await;
         let writers = db.writers().await;
         let (mut live, mut bulk) = (writers.live, writers.bulk);
@@ -1244,7 +1244,7 @@ mod chain {
         }
         assert!(!epoch.is_finished());
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 3);
-        for table in ["id_index", "by_time", "by_author"] {
+        for table in ["ids", "by_time", "by_author"] {
             let bodies = format!(
                 "SELECT count() FROM {table} WHERE id8 IN (SELECT substring(id, 1, 8) FROM events)"
             );
@@ -1253,7 +1253,7 @@ mod chain {
         release.send(()).unwrap();
         epoch.await.unwrap().unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
-        assert_eq!(ch_count(&db, "SELECT count() FROM id_index").await, 40);
+        assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 40);
 
         let ch = db.clickhouse();
         ch.query("SYSTEM FLUSH LOGS").execute().await.unwrap();
@@ -1280,7 +1280,7 @@ mod chain {
                 "by_time",
                 "events",
                 "hosts",
-                "id_index",
+                "ids",
                 "copy_changes",
                 "readings",
                 "relay_urls",

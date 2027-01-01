@@ -27,7 +27,7 @@ use crate::{Error, ch_error};
 /// The read path of an answer (docs/spec/api.md#read-paths); informative, as `plan` of every response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
-    IdIndex,
+    Ids,
     Address,
     /// A read of `events` by `created_at` (`event --scan`), with no locator.
     Scan,
@@ -36,7 +36,7 @@ pub enum Plan {
 impl Plan {
     pub fn as_str(self) -> &'static str {
         match self {
-            Plan::IdIndex => "id_index",
+            Plan::Ids => "ids",
             Plan::Address => "address",
             Plan::Scan => "scan",
         }
@@ -66,7 +66,7 @@ pub struct Head {
     pub(super) versions: Option<NonZeroU64>,
     /// The instant of the presence.
     pub(super) at_ms: i64,
-    /// The look at `id_index` before the first read through it.
+    /// The look at `ids` before the first read through it.
     pub(super) before: Look,
 }
 
@@ -211,8 +211,9 @@ impl Reads<'_> {
     async fn version(&self, of: &Coordinate, version: &Version) -> Result<Body, LookupError> {
         self.query(&format!(
             "SELECT {FOUND} FROM bigbrotr.events AS e FINAL \
-             PREWHERE e.kind = {} AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
+             PREWHERE e.kind = {} AND e.pk4 = unhex('{}') AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
             of.kind.0,
+            hex::encode(&of.pubkey.0[..4]),
             hex::encode(of.pubkey.0),
             version.created_at,
             hex::encode(version.id.0)

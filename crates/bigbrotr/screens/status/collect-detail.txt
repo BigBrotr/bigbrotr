@@ -25,7 +25,7 @@ writer    —                 1.2 s   —                 cold 41 MB
 chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
 engine    parts 87          —       —                 history waits above 600
                                                       parts, until 300
-derived   id_index, tags    1.4 s   —                 —
+derived   ids, tags    1.4 s   —                 —
 
 governor  history goes · parts 87
 chain     live 0.31 s of its 2 s epoch (16 %)

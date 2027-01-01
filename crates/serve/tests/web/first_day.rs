@@ -376,7 +376,7 @@ async fn a_clock_ahead_is_not_first() {
     ch(&db, &format!("{insert} {}", values.join(", "))).await;
     testkit::locate(
         db.store(),
-        &[Locator::IdIndex, Locator::ByTime, Locator::ByAuthor],
+        &[Locator::Ids, Locator::ByTime, Locator::ByAuthor],
         "1",
     )
     .await;
@@ -468,7 +468,7 @@ async fn visitor_of_a_new_installation() {
     }
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     for locator in [
-        Locator::IdIndex,
+        Locator::Ids,
         Locator::Tags,
         Locator::ByTime,
         Locator::ByAuthor,

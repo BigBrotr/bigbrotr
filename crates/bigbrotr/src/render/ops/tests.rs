@@ -584,7 +584,7 @@ fn before() -> Value {
                   "damaged": 0 },
         "not_counted_by": [],
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
-        "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
+        "rebuilds": ["rebuild:ids"], "free_bytes": 598_000_000_000_u64
     })
 }
 
