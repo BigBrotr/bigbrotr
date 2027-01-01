@@ -94,9 +94,8 @@ fn the_sections_of_a_place_are_the_ones_that_it_names() {
         });
         let mut seen = BTreeSet::new();
         for state in states {
-            // the links under a list, and what one can type, are in the help of a terminal
-            let helps = [("relays", "more"), ("search", "what-to-type")];
-            let parts = sections(&state).filter(|one| !helps.contains(&(place, one.id)));
+            // what one can type stands on the first screen, and is no option
+            let parts = sections(&state).filter(|one| one.id != "what-to-type");
             for section in parts {
                 let list = named.iter().find(|(id, _)| *id == section.id);
                 let (id, list) = list.unwrap_or_else(|| panic!("{}: {}", state.name, section.id));

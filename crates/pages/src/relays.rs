@@ -166,6 +166,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("relays", "relays"),
     ("new", "new"),
     ("not-checked", "not_checked"),
+    ("see-also", ""),
 ];
 
 pub fn page(r: &Relays) -> Page {
@@ -230,7 +231,7 @@ pub fn page(r: &Relays) -> Page {
     rows.extend(pairs([
         new,
         tried,
-        Section::new("more", "More about relays", more),
+        Section::new("see-also", "More about relays", more),
     ]));
     Page {
         to: r.asked.to(Place::Relays),

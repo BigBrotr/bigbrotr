@@ -305,7 +305,13 @@ impl Out<'_> {
         match cell {
             Cell::Line(line) => self.line(line, Paint::Ink),
             Cell::Bar(part) => {
-                let signs = (1..=20_u8).filter(|i| f64::from(*i) <= (20.0 * part).max(1.0));
+                // a small part has one sign, and none has none
+                let most = if *part > 0.0 {
+                    (20.0 * part).max(1.0)
+                } else {
+                    0.0
+                };
+                let signs = (1..=20_u8).filter(|i| f64::from(*i) <= most);
                 vec![self.screen.piece(&"■".repeat(signs.count()), Paint::Ink)]
             }
             Cell::Signs(signs) => squeeze(signs, 15, worst)
