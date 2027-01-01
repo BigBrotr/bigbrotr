@@ -29,7 +29,6 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod partition;
-pub mod periods;
 pub mod pg;
 pub mod presence;
 mod problem;
@@ -125,8 +124,8 @@ pub enum Error {
     /// Another process holds the collect lock of this database (docs/spec/collect.md#role), or held it after this writer
     /// opened and left a journal row with the number of an epoch of this writer.
     CollectLocked,
-    /// The writer of collect took its lock again on a new session and found another token of the collect fence: a
-    /// prune or the start of another collect replaced it while this writer had no session
+    /// The writer of collect took its lock again on a new session and found another token of the collect fence: the
+    /// start of another collect replaced it while this writer had no session
     /// (docs/spec/collect.md#collect-fence). The writer writes nothing more; collect exits 1.
     CollectFenced,
     /// Another session of this database holds the census lock, exclusive or shared (docs/spec/data.md#postgresql): the
@@ -170,28 +169,6 @@ pub enum Error {
     BackupNotFound { detail: String, fix: String },
     /// The rule of what is kept: the stored one is of another version, or the file gives two levels to one kind.
     KeepRule { reason: String },
-    /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
-    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on, one step a line.
-    PruneRefused { reason: String, fix: String },
-    /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
-    PruneRunning { detail: String },
-    /// A prune by kind, author or id, or `--to`, has no room for its next partition (docs/spec/data.md#prune,
-    /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
-    /// `running`. `detail` says which and the state left; `fix` is the way on.
-    PruneNoRoom { detail: String, fix: String },
-    /// `prune --id` finds no event, and an incomplete `ids` can hide it (docs/spec/cli.md#prune): before step 0 with
-    /// no row, or at step 1 with its row `running`. Nothing is removed. `detail` says which; `fix` is the way on.
-    PruneIndexIncomplete {
-        detail: String,
-        fix: String,
-        /// How much of the table is there, in percent; `None`: the event is being stored.
-        progress: Option<u8>,
-    },
-    /// A prune gave up its wait: for the writers of bodies to stop, before its first step (docs/spec/collect.md#prune-pause,
-    /// step 3), or for a statement that writes stored rows again (docs/spec/data.md#no-row-comes-back). `detail` names the
-    /// writer, collect or an import, and what still ran of it: its lock, or its inserts with that lock free; or the
-    /// statement. `fix` is the way on.
-    CollectNotStopped { detail: String, fix: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
     /// this writer after a lost connection, or a query of another user. It holds no engine text, which holds the id and
@@ -200,9 +177,6 @@ pub enum Error {
         table: &'static str,
         form: &'static str,
     },
-    /// ClickHouse said that a delete of rows of `table` is done, and rows of it are still there: the table came from a
-    /// restore, and the engine did not load it since.
-    NotDeleted { table: &'static str },
     /// `migrate` waited `waited_s` for the schema lock, and these sessions still held it: it deleted its announcement
     /// and applied nothing (docs/spec/deploy.md#upgrade).
     SchemaHeld { waited_s: u64, holders: Vec<String> },
@@ -297,7 +271,7 @@ impl fmt::Display for Error {
             ),
             Error::CollectLocked => f.write_str("another collect holds this database"),
             Error::CollectFenced => f.write_str(
-                "a prune or another collect changed this database while this collect had lost its lock session",
+                "another collect changed this database while this collect had lost its lock session",
             ),
             Error::CensusLocked => f.write_str("another census holds this database"),
             Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
@@ -335,21 +309,9 @@ impl fmt::Display for Error {
             }
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::KeepRule { reason } => write!(f, "the rule of what is kept: {reason}"),
-            Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
-            Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
-            Error::PruneNoRoom { detail, .. } | Error::PruneIndexIncomplete { detail, .. } => {
-                f.write_str(detail)
-            }
-            Error::CollectNotStopped { detail, .. } => {
-                write!(f, "{detail}; the prune removed nothing more")
-            }
             Error::ChainHeld { table, form } => write!(
                 f,
                 "clickhouse: a query with the {form} id of {table} still runs and was not stopped"
-            ),
-            Error::NotDeleted { table } => write!(
-                f,
-                "ClickHouse says that the rows of {table} are deleted, and they are still there; the prune is not done"
             ),
             Error::SchemaHeld { waited_s, holders } => write!(
                 f,
@@ -417,13 +379,7 @@ impl std::error::Error for Error {
             | Error::RestoreFailed { .. }
             | Error::BackupNotFound { .. }
             | Error::KeepRule { .. }
-            | Error::PruneRefused { .. }
-            | Error::PruneRunning { .. }
-            | Error::PruneNoRoom { .. }
-            | Error::PruneIndexIncomplete { .. }
-            | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
-            | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
             | Error::Unproved { .. }
@@ -485,10 +441,6 @@ pub struct Store {
     database: tokio::sync::OnceCell<String>,
     /// How the rows that this store and its writers send get onto the disk (`Store::with_disk`).
     disk: disk_sync::DiskSync,
-    /// The stopped imports whose blocks `free_stopped_writers` wrote again and that wait for a call.
-    leaving: writer::Leaving,
-    /// What the last prune that stopped for room wrote in this process (`ops::prune::Copied`).
-    copied: std::sync::Mutex<Option<ops::prune::Covered>>,
 }
 
 /// An error when ClickHouse does not take the login of `client`, or does not answer. A refusal for want of a place is
@@ -664,8 +616,6 @@ impl Store {
             },
             database: tokio::sync::OnceCell::new_with(ch.database.clone()),
             disk: disk_sync::DiskSync::default(),
-            leaving: writer::Leaving::default(),
-            copied: std::sync::Mutex::default(),
         }
     }
 

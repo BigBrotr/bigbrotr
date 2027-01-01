@@ -200,7 +200,7 @@ sys.exit(1 if bad or ran == 0 else 0)
 PY
 
 # 2. The pages, as a visitor with no login gets them.
-row=$(ch "$stack" "SELECT lower(hex(id)), lower(hex(pubkey)) FROM bigbrotr.events WHERE kind = 1 AND level = 'full' LIMIT 1")
+row=$(ch "$stack" "SELECT lower(hex(id)), lower(hex(pubkey)) FROM bigbrotr.events WHERE kind = 1 AND content != '' LIMIT 1")
 ev=$(echo "$row" | cut -f1); author=$(echo "$row" | cut -f2)
 echo "$ev $author" | grep -Eqx '[0-9a-f]{64} [0-9a-f]{64}' || acc_fail "no full event of kind 1 for the page of an event"
 # The configuration of the running serve, with public access; every other key stays.

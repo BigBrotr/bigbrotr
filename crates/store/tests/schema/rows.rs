@@ -1174,7 +1174,7 @@ pub(crate) fn entry(b: u8, relay: u32) -> Entry {
         method: 7,
         with_auth: true,
         noticed_at: -1 - i64::from(b),
-        level: 30,
+        is_new: true,
     }
 }
 
@@ -1259,7 +1259,7 @@ async fn epoch_journal_round_trip() {
     want.extend_from_slice(&0u32.to_le_bytes());
     want.extend_from_slice(&[7, 1]);
     want.extend_from_slice(&(-4i64).to_le_bytes());
-    want.push(30);
+    want.push(1);
     assert_eq!(want.len(), 89);
     let (n, bytes): (i32, Vec<u8>) = pg
         .query_one("SELECT n, rows FROM epoch_journal WHERE epoch = 9", &[])

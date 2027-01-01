@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::time::Date;
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, RelayId};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
@@ -30,11 +31,11 @@ use crate::dedupe::KnownId;
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
+use crate::door::EVENT;
 use crate::locator::{Locator, short_key};
 use crate::migrations::access::{self, USERS};
 use crate::migrations::limits::Limits;
 use crate::migrations::{Machine, Mode, POSTGRES, Target, Todo, apply, migrate};
-use crate::ops::prune::Poorer;
 use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
@@ -42,7 +43,7 @@ use crate::url::ClickHouseUrl;
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, PresenceChange, Reading, ReadingRows,
-    Refused, StateLogRow, Stop, What, Writer, lower, lower_to,
+    Refused, StateLogRow, Stop, What, Writer,
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
@@ -396,6 +397,7 @@ impl TempDb {
     pub async fn collect(&self) -> Collect {
         let pg = self.postgres_beside().await;
         let sql = "SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint); \
+                   INSERT INTO collect_start (id, at, rules) VALUES (1, now(), 0); \
                    INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
                    VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 1, '{}')";
         pg.batch_execute(sql).await.expect("play a collect");
@@ -777,11 +779,37 @@ impl TempDb {
         }
     }
 
-    /// The stored event `id` is lowered to `meta` for good, as a mark leaves it.
-    pub async fn lower(&self, id: &EventId) {
-        if let Err(e) = lower(&self.store, id).await {
-            panic!("{e}");
+    /// The text of the stored event `id` is gone, as a rule takes it that does not keep it.
+    pub async fn without_text(&self, id: &EventId) {
+        let sql = format!(
+            "ALTER TABLE events UPDATE content = '' WHERE id = unhex('{}') SETTINGS mutations_sync = 1",
+            hex::encode(id.0)
+        );
+        if let Err(e) = self.clickhouse().query(&sql).execute().await {
+            panic!("take the text of an event: {e}");
         }
+    }
+
+    /// The tables of the record that have rows from the day `since` on which the tray has not, each with how many.
+    pub async fn not_in_the_tray(&self, since: Date) -> Vec<(String, u64)> {
+        let of = [
+            ("events", EVENT),
+            (
+                "copy_changes",
+                "created_at, id, relay_url_id, change_number, method, with_auth, import_id",
+            ),
+            ("readings", "relay_url_id, started_at, looks_at, outcome"),
+        ];
+        let of = of.map(|(table, row)| {
+            format!(
+                "SELECT '{table}' AS of, count() AS lacks FROM {table} WHERE insert_day >= {} \
+                 AND ({row}) NOT IN (SELECT {row} FROM tray_{table}) HAVING lacks > 0",
+                since.days()
+            )
+        });
+        let sql = of.join(" UNION ALL ");
+        let found = self.clickhouse().query(&sql).fetch_all().await;
+        found.unwrap_or_else(|e| panic!("compare the record with the tray: {e}"))
     }
 
     /// Of `lists` and of `ids`: the rows that no stored event gives, and those that one gives and the table lacks.
@@ -861,13 +889,6 @@ impl TempDb {
             .await
             .expect("count the copies with no body");
         assert_eq!(alone, 0, "copies with no body");
-    }
-
-    /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.
-    pub async fn lower_to(&self, ids: &[EventId], to: Poorer) {
-        if let Err(e) = lower_to(&self.store, ids, to).await {
-            panic!("{e}");
-        }
     }
 
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.

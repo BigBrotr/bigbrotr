@@ -61,8 +61,7 @@
       "ingest": {
         "events_per_s": 0.0,
         "received_per_s": 0.0,
-        "dedupe_hit_share": 0.0,
-        "repeated_bodies_share": 0.0
+        "dedupe_hit_share": 0.0
       },
       "governor": {
         "history": "disk",
@@ -171,7 +170,6 @@
     "events": 2143008,
     "ok": true
   },
-  "prune": null,
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,

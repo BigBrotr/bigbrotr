@@ -10,8 +10,8 @@ use std::time::SystemTime;
 use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, clock, unix_ms};
+use bigbrotr_store::door::take_out;
 use bigbrotr_store::ops::doctor::Day;
-use bigbrotr_store::ops::prune::author;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::rank::Edges;
@@ -370,7 +370,7 @@ impl Run<'_> {
                     return Err(Error::GraphChanged);
                 }
                 // An author who was removed since the lists were read: no reader sees the run before its row.
-                author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
+                take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
                 left.edges = self.written(run).await?.0;
                 (scores.passes, scores.l1, 1_u8, floor)
             }
@@ -383,7 +383,7 @@ impl Run<'_> {
         failed::settle(self.session, RANK).await?;
         self.row(run, started, left, ranking).await?;
         // One whose removal ended just before the row: it found no row in which to write the number of the edges.
-        author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
+        take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
         self.over(None).await?;
         self.forget().await?;
         self.renew().await?;

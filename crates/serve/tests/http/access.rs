@@ -382,10 +382,10 @@ async fn paid_relays() -> TempDb {
     let two = paid(KEYS[1]);
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
-             (1, unhex('{author}'), {AT}, unhex('{note}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS}), \
-             (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, 'full', {INS}), \
-             (3, unhex('{author}'), {AT}, unhex('{follows}'), unhex(repeat('00', 64)), [['p', repeat('bb', 32), '{one}']], '', 0, 'full', {INS})"
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES \
+             (1, unhex('{author}'), {AT}, unhex('{note}'), unhex(repeat('00', 64)), [], 'x', 1, {INS}), \
+             (10002, unhex('{author}'), {AT}, unhex('{list}'), unhex(repeat('00', 64)), {tags}, '', 0, {INS}), \
+             (3, unhex('{author}'), {AT}, unhex('{follows}'), unhex(repeat('00', 64)), [['p', repeat('bb', 32), '{one}']], '', 0, {INS})"
         ),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
@@ -393,8 +393,8 @@ async fn paid_relays() -> TempDb {
                     ({INS}, fromUnixTimestamp64Milli(toInt64({AT} * 1000 + intDiv(r, 2))), ''), 1"
         ),
         format!(
-            "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, tags_known) \
-             SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
+            "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to) \
+             SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615 \
              FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
@@ -786,7 +786,7 @@ async fn public_serves_the_record() {
     let event = |n: u8, kind: u16, author: &str, at: u64, tags: &str| {
         format!(
             "({kind}, unhex('{author}'), {at}, unhex(repeat('{n:02x}', 32)), unhex(repeat('00', 64)), {tags}, 'x', 1, \
-             'full', {INS})"
+             {INS})"
         )
     };
     let rows = [
@@ -806,7 +806,7 @@ async fn public_serves_the_record() {
         event(8, 62, &gone, AT + 7, "[['relay', 'ALL_RELAYS']]"),
     ];
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
         rows.join(", ")
     );
     run(&db, &sql).await;

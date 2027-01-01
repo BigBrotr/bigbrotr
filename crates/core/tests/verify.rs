@@ -10,17 +10,18 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Check, Reject, admit, signature, stored};
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, parse};
 use common::{MAX_EVENT_SIZE, Signer, generate, nostr_admits, received};
 
-fn verdict(raw: &str, policy: &KindPolicy, max: u32) -> Result<u32, Reject> {
-    admit(&received(raw.as_bytes().to_vec()), policy, max, |_| None).map(|a| a.extra_keys())
+fn verdict(raw: &str, rule: &Rule, max: u32) -> Result<u32, Reject> {
+    admit(&received(raw.as_bytes().to_vec()), rule, max, |_| None).map(|a| a.extra_keys())
 }
 
 fn full(raw: &str) -> Result<u32, Reject> {
-    verdict(raw, &KindPolicy::all(Level::Full), MAX_EVENT_SIZE)
+    verdict(raw, &Rule::all(), MAX_EVENT_SIZE)
 }
 
 /// `raw` with `text` put before its closing brace.
@@ -65,11 +66,7 @@ fn every_reject_reason_is_reachable() {
         Err(Reject::BadField)
     );
     assert_eq!(
-        verdict(
-            &ok,
-            &KindPolicy::all(Level::Full),
-            u32::try_from(ok.len()).unwrap() - 1
-        ),
+        verdict(&ok, &Rule::all(), u32::try_from(ok.len()).unwrap() - 1),
         Err(Reject::TooLarge(Kind(1)))
     );
     assert_eq!(full(&ok.replace("hello", "hellO")), Err(Reject::BadId));
@@ -81,7 +78,11 @@ fn every_reject_reason_is_reachable() {
         Err(Reject::BadSig)
     );
     assert_eq!(
-        verdict(&ok, &KindPolicy::all(Level::Skip), MAX_EVENT_SIZE),
+        verdict(
+            &ok,
+            &Rule::of_kinds(KindPolicy::all(Level::Skip)),
+            MAX_EVENT_SIZE
+        ),
         Err(skipped(&ok))
     );
 
@@ -131,13 +132,12 @@ fn admitted_keeps_its_receipt() {
         recv_ms: -1_765_000_000_123,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    let a = admit(&r, &KindPolicy::all(Level::Lean), MAX_EVENT_SIZE, |_| None).unwrap();
+    let a = admit(&r, &Rule::all(), MAX_EVENT_SIZE, |_| None).unwrap();
     assert_eq!(a.relay(), r.relay);
     assert_eq!(a.method(), r.method);
     assert_eq!(a.access(), r.access);
     assert_eq!(a.recv_ms(), r.recv_ms);
     assert_eq!(a.raw_len(), u32::try_from(spaced.len()).unwrap());
-    assert_eq!(a.level(), Level::Lean);
     assert_eq!(a.check(), Check::Full);
 }
 
@@ -168,7 +168,7 @@ fn where_the_rules_differ_from_nostr() {
     // `max_event_size` has no counterpart in NIP-01
     assert!(nostr_admits(ok.as_bytes()));
     assert_eq!(
-        verdict(&ok, &KindPolicy::all(Level::Full), 300),
+        verdict(&ok, &Rule::all(), 300),
         Err(Reject::TooLarge(Kind(1)))
     );
     // the other way: an empty tag is a list of strings (step 4); the `nostr` crate refuses it
@@ -213,16 +213,15 @@ fn first_failing_step_names_the_reason() {
         (changed.clone(), skipped(&changed)),
     ];
     for (raw, want) in cases {
-        let policy = KindPolicy::all(if matches!(want, Reject::Skipped { .. }) {
-            Level::Skip
-        } else {
-            Level::Full
-        });
-        assert_eq!(verdict(&raw, &policy, 10), Err(want), "{raw}");
+        let rule = match want {
+            Reject::Skipped { .. } => Rule::of_kinds(KindPolicy::all(Level::Skip)),
+            _ => Rule::all(),
+        };
+        assert_eq!(verdict(&raw, &rule, 10), Err(want), "{raw}");
     }
     // 5 before 6, 6 before 7
     assert_eq!(
-        verdict(&changed, &KindPolicy::all(Level::Full), 10),
+        verdict(&changed, &Rule::all(), 10),
         Err(Reject::TooLarge(Kind(7)))
     );
     let bad_sig = changed.replace(&changed[changed.len() - 10..changed.len() - 2], "00000000");
@@ -259,7 +258,7 @@ fn forged_copy_fails() {
     let admit_with = |raw: &str, known: Option<[u8; 8]>| {
         admit(
             &received(raw.as_bytes().to_vec()),
-            &KindPolicy::all(Level::Full),
+            &Rule::all(),
             MAX_EVENT_SIZE,
             |asked| (*asked == id).then_some(known).flatten(),
         )
@@ -423,7 +422,7 @@ fn stored_and_admit(raw: &[u8]) -> (Option<Result<(), Reject>>, Result<(), Rejec
     let ours = parse(raw).ok().map(|p| stored(&p.event));
     let admitted = admit(
         &received(raw.to_vec()),
-        &KindPolicy::all(Level::Full),
+        &Rule::all(),
         MAX_EVENT_SIZE,
         |_| None,
     )

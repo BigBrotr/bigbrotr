@@ -7,7 +7,7 @@
 FORM: history (a syncfs after the bodies of an epoch, before a row speaks for them, and one before its acknowledgement), once
 (the second one alone: a control, as a cut in the middle of it can keep a session and take the bodies), live (the epoch whole in
 PostgreSQL first, its inserts with no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
-replace (history, with partitions replaced as prune does), merges (history, and no syncfs between a merge and the removal of
+replace (history, with partitions replaced as an upgrade does), merges (history, and no syncfs between a merge and the removal of
 the parts that it replaced), merges-bare (the same, with merges that ClickHouse does not sync: a control too), exchange (a
 statistics table goes in place by EXCHANGE TABLES, ClickHouse writes its definition again, and PostgreSQL, on a file system of
 its own, says that it is there), exchange-bare (the same with no second write of the definition: a control).
@@ -245,9 +245,9 @@ def steps(n, is_wide=False):
     of, at = bodies(n, is_wide), f"fromUnixTimestamp64Milli({T0 + n})"
     return [
         [
-            f"INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) SELECT kind, pubkey, created_at, id, "
+            f"INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, ins) SELECT kind, pubkey, created_at, id, "
             f"concat(SHA256(concat(id, 'a')), SHA256(concat(id, 'b'))), [['t', concat('v', toString(i))]], "
-            f"concat(hex(SHA512(id)), hex(SHA512(pubkey))), 256, 'full', {INS} FROM {of}",
+            f"concat(hex(SHA512(id)), hex(SHA512(pubkey))), 256, {INS} FROM {of}",
             f"INSERT INTO by_arrival SELECT {T0 + n}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM {of}",
         ],
         [

@@ -1,6 +1,6 @@
 //! `collect_fence`: the one row with the token that a writer of collect compares when it takes its lock again
-//! (docs/spec/collect.md#collect-fence). The first take of the lock by each writer and each prune that removes events
-//! write a new token; a later take of the same writer reads it.
+//! (docs/spec/collect.md#collect-fence). The first take of the lock by each writer writes a new token; a
+//! later take of the same writer reads it.
 
 use tokio_postgres::GenericClient;
 
@@ -8,7 +8,7 @@ use super::get;
 use crate::{Error, pg_error};
 
 /// Writes a new random token and returns it. A table with no row is an error: no writer may hold the lock without a
-/// fence, and no prune may take a fence as replaced.
+/// fence.
 pub async fn replace(c: &impl GenericClient) -> Result<String, Error> {
     one(
         c,

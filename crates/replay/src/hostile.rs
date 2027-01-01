@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use secp256k1::Keypair;
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::handshake::server::ErrorResponse;
@@ -574,7 +575,7 @@ pub(crate) fn authenticate(raw: &[u8], challenge: &str) -> Result<PubKey, &'stat
 fn verified(raw: &[u8]) -> Option<Event> {
     let r = fixtures::received(raw.to_vec())?;
     let max = u32::try_from(MAX_EVENT_SIZE).unwrap_or(u32::MAX);
-    let admitted = admit(&r, &KindPolicy::all(Level::Full), max, |_| None).ok()?;
+    let admitted = admit(&r, &Rule::all(), max, |_| None).ok()?;
     Some(admitted.event().clone())
 }
 

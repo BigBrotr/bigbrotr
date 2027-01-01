@@ -104,11 +104,8 @@ pub(super) async fn apply(
     target: &Target,
 ) -> Result<Vec<String>, Error> {
     let ch = store.clickhouse();
-    // To the end of the run; the one of a prune first: it can wait for the others.
-    let mut locks = Vec::new();
-    for key in [Key::PRUNE, Key::DAY_PASS] {
-        locks.push(no_count_beside(store, key).await?);
-    }
+    // To the end of the run.
+    let _alone = no_count_beside(store).await?;
     let Some(change) = change(ch, file).await? else {
         return Ok(Vec::new());
     };
@@ -137,14 +134,12 @@ pub(super) async fn apply(
     Ok(counted_again)
 }
 
-/// The job lock `key`, one of those that a rebuild or a prune holds while it writes statistics. No role holds one here, but
-/// a command that a person started holds no schema lock: a rebuild would put a table of the build before in the place of
-/// the new one, and a prune of an author find no table to take its rows out of.
-async fn no_count_beside(store: &Store, key: Key) -> Result<JobLock, Error> {
-    let lock = JobLock::take_within(store, key, LET_GO).await?;
+/// The job lock that a rebuild holds while it writes statistics. No role holds it here, but a command that a person started
+/// holds no schema lock: it would put a table of the build before in the place of the new one.
+async fn no_count_beside(store: &Store) -> Result<JobLock, Error> {
+    let lock = JobLock::take_within(store, Key::DAY_PASS, LET_GO).await?;
     lock.ok_or_else(|| Error::MigrateRefused {
-        reason: "a rebuild or a prune that a person started writes the statistics, and this release makes tables of them \
-                 new"
+        reason: "a rebuild that a person started writes the statistics, and this release makes tables of them new"
         .to_owned(),
         fix: "end that command with Ctrl-C, or let it end, then: docker compose up -d; the roles of this release do not \
               start before"

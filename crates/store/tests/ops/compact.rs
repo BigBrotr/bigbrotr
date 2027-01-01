@@ -9,12 +9,12 @@
 //! engine removes a replaced part about 2 s after its rewrite, not after 8 to 11 min, so each run waits for them
 //! briefly (docs/spec/data.md#replaced-parts).
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
+use bigbrotr_store::calendar::Month;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::compact::{self, Report, Step, Target};
-use bigbrotr_store::ops::prune::{Month, Poorer};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Store};
@@ -101,9 +101,8 @@ async fn run_with(store: &Store, min: DiskFreeMin, hooks: Hooks<'_, Step>) -> Re
 async fn write(db: &TempDb, table: Table, at: u64, from: u64, n: u64) {
     let sql = match table {
         Table::Events => {
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-             SELECT 1, SHA256('pk'), ? + number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, 'full', \
-             20000 FROM numbers(?, ?)"
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+             SELECT 1, SHA256('pk'), ? + number, SHA256(toString(number)), toFixedString('', 64), [], '', 0, 20000 FROM numbers(?, ?)"
         }
         Table::CopyChanges => {
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
@@ -120,13 +119,6 @@ async fn write(db: &TempDb, table: Table, at: u64, from: u64, n: u64) {
         .unwrap();
 }
 
-/// `count` parts of `n` new keys each into the month `m` of `table`.
-async fn parts_of_keys(db: &TempDb, table: Table, m: &str, count: u64, n: u64) {
-    for i in 0..count {
-        write(db, table, start(m), i * n, n).await;
-    }
-}
-
 /// The names of the active parts of one partition, sorted: a rewrite replaces them, so equal names are no rewrite.
 async fn parts(db: &TempDb, table: Table, part: i32) -> Vec<String> {
     db.clickhouse()
@@ -141,16 +133,16 @@ async fn parts(db: &TempDb, table: Table, part: i32) -> Vec<String> {
         .unwrap()
 }
 
-/// `repeats.rows` and `pruned_at` of one partition; no row is no harm counted, `(0, None)`.
-async fn counters(db: &TempDb, table: Table, part: i32) -> (i64, Option<SystemTime>) {
+/// `repeats.rows` of one partition; no row is no harm counted.
+async fn counter(db: &TempDb, table: Table, part: i32) -> i64 {
     db.postgres()
         .query_opt(
-            "SELECT rows, pruned_at FROM repeats WHERE tbl = $1 AND part = $2",
+            "SELECT rows FROM repeats WHERE tbl = $1 AND part = $2",
             &[&table.as_str(), &part],
         )
         .await
         .unwrap()
-        .map_or((0, None), |r| (r.get(0), r.get(1)))
+        .map_or(0, |r| r.get(0))
 }
 
 /// The three exact counts of the distinct keys of `events` (docs/spec/data.md#exact-counts) and the plain `count()`.
@@ -202,8 +194,8 @@ async fn exact_counts_unchanged() {
     assert_eq!(counts(&db).await.0, [n; 3]);
 }
 
-// Property: rows that collect inserts into the partition while it is rewritten, the repeats that the writer adds then
-// and a prune mark of that time all stay: the reset takes off only the counters read before the rewrite, and the
+// Property: rows that collect inserts into the partition while it is rewritten, and the repeats that the writer adds then,
+// stay: the reset takes off only the counters read before the rewrite, and the
 // exact counts hold the new keys. Source of truth: docs/spec/data.md#compaction (the counters are reset when the
 // partition is compacted, not the rows that came after), the keys written here, `repeats`.
 #[tokio::test]
@@ -217,15 +209,6 @@ async fn writes_during_rewrite_stay() {
     repeats::add(db.postgres(), Table::Events, part(m), 200)
         .await
         .unwrap();
-    repeats::mark_pruned(
-        db.postgres(),
-        Table::Events,
-        part(m),
-        SystemTime::UNIX_EPOCH,
-    )
-    .await
-    .unwrap();
-    let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let report = with_go_ahead(
         &db,
         &collect,
@@ -238,59 +221,16 @@ async fn writes_during_rewrite_stay() {
                 repeats::add(db.postgres(), Table::Events, part(m), 50)
                     .await
                     .unwrap();
-                repeats::mark_pruned(db.postgres(), Table::Events, part(m), later)
-                    .await
-                    .unwrap();
             }),
         ),
     )
     .await
     .unwrap();
     assert_eq!(report.done.len(), 1);
-    assert_eq!(
-        counters(&db, Table::Events, part(m)).await,
-        (50, Some(later))
-    );
+    assert_eq!(counter(&db, Table::Events, part(m)).await, 50);
     assert_eq!(counts(&db).await.0, [150; 3]);
     // The two parts written during the rewrite and its one part.
     assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 3);
-}
-
-// compact::lowered_leaves. Property: the compaction of a partition with lowered events takes their old rows, with the
-// content, off the parts, leaves one row for each event, and writes when it ended; so it does for a partition that is
-// compacted for its parts and has no counter. Source of truth: docs/spec/data.md#marked-gone and #compaction, the
-// content written here, and `events` read without `FINAL`.
-#[tokio::test]
-async fn lowered_leaves() {
-    let db = setup().await;
-    let collect = db.store().collect_lock().await.unwrap();
-    let m = "2025-01";
-    let key = &bigbrotr_replay::fixtures::keys()[0];
-    let event = |n: u64| {
-        let kind = bigbrotr_core::Kind(1);
-        bigbrotr_replay::fixtures::signed(key, start(m) + n, kind, Vec::new(), format!("text {n}"))
-    };
-    let events = [event(1), event(2)];
-    super::rebuild::commit(&db, 1, &events, 20_000).await;
-    db.lower_to(&[events[0].id], Poorer::Lean).await;
-    repeats::mark_pruned(db.postgres(), Table::Events, part(m), SystemTime::now())
-        .await
-        .unwrap();
-    parts_of_keys(&db, Table::Events, "2025-02", 31, 1).await;
-    let content = async || -> Vec<String> {
-        let sql = "SELECT content FROM events WHERE _partition_id = '202501' ORDER BY content";
-        db.clickhouse().query(sql).fetch_all().await.unwrap()
-    };
-    assert_eq!(content().await, ["", "text 1", "text 2"]);
-    let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
-        .await
-        .unwrap();
-    assert_eq!(report.done.len(), 2);
-    assert_eq!(content().await, ["", "text 2"]);
-    let read = repeats::list(db.postgres()).await.unwrap();
-    let ended: Vec<_> = read.iter().map(|r| (r.part, r.pruned_at)).collect();
-    // The other month had too many parts, and no row that stood twice.
-    assert_eq!(ended, [(part(m), None)]);
 }
 
 // Property: a run killed after its rewrite and before the reset leaves the record whole (the exact counts as before)
@@ -317,12 +257,12 @@ async fn killed_after_rewrite() {
     .unwrap();
     assert!(killed.done.is_empty());
     assert_eq!(counts(&db).await.0, before);
-    assert_eq!(counters(&db, Table::Events, part(m)).await, (200, None));
+    assert_eq!(counter(&db, Table::Events, part(m)).await, 200);
     assert_eq!(parts(&db, Table::Events, part(m)).await.len(), 1);
     let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
         .await
         .unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(m))]);
-    assert_eq!(counters(&db, Table::Events, part(m)).await, (0, None));
+    assert_eq!(counter(&db, Table::Events, part(m)).await, 0);
     assert_eq!(counts(&db).await.0, [100; 3]);
 }

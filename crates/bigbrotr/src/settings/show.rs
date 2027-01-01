@@ -302,7 +302,7 @@ fn disk_plan(min: DiskFreeMin) -> DiskPlan {
     let percent = |basis_points: u64| Threshold::Percent(basis_points as f64 / 100.0);
     let (value, unit): (u64, fn(u64) -> Threshold) = match min {
         DiskFreeMin::Percent(p) => (u64::from(p) * 100, percent),
-        DiskFreeMin::Bytes(b) | DiskFreeMin::Refusal(b) => (b, Threshold::Bytes),
+        DiskFreeMin::Bytes(b) => (b, Threshold::Bytes),
         DiskFreeMin::Auto => (disk::AUTO_FLOOR, Threshold::Bytes),
     };
     let at = disk::thresholds(value);

@@ -54,8 +54,8 @@ async fn ch(db: &TempDb, sql: &str) {
 /// An event with its copy, and the rows of two tables that a day fills, each up to the day 20796.
 async fn counted(db: &TempDb) {
     for sql in [
-        "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
-         VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 'full', 20796)",
+        "INSERT INTO events (kind, pubkey, created_at, id, insert_day) \
+         VALUES (1, repeat('a', 32), 1700000000, repeat('b', 32), 20796)",
         "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
          VALUES (1700000000, repeat('b', 32), 1, 'live', (20796, now64(3), ''), 1)",
         "INSERT INTO current (kind, d) VALUES (30023, 'a')",
@@ -247,9 +247,8 @@ async fn a_table_with_no_mark_is_counted_again() {
     assert_eq!(left, []);
 }
 
-// Property: a rebuild or a prune that a person started, which holds no schema lock, holds the tables off: `migrate` says
-// so and changes nothing, and goes on when it has ended. Source of truth: the locks of these commands
-// (docs/spec/statistics.md#rebuild), held here by their names.
+// Property: a rebuild that a person started, which holds no schema lock, holds the tables off: `migrate` says so and changes
+// nothing, and goes on when it has ended. Source of truth: the lock of a rebuild, held here by its name.
 #[tokio::test]
 async fn a_count_by_hand_holds_the_tables_off() {
     let db = TempDb::unmigrated().await;
@@ -258,20 +257,15 @@ async fn a_count_by_hand_holds_the_tables_off() {
     let (held, before) = (rows(&db).await, states(&db).await);
     let other = with("current", KEY.0, KEY.1);
     let pg = db.postgres();
-    for lock in ["prune", "day_pass"] {
-        let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('{lock}')::bigint)");
-        pg.batch_execute(&of("lock")).await.unwrap();
-        let e = run(db.store(), &other).await.unwrap_err();
-        assert!(matches!(e, Error::MigrateRefused { .. }), "{lock}: {e}");
-        assert!(e.to_string().ends_with("nothing was changed"), "{e}");
-        assert_eq!(
-            (rows(&db).await, states(&db).await),
-            (held.clone(), before.clone())
-        );
-        let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
-        assert_eq!(waits, []);
-        pg.batch_execute(&of("unlock")).await.unwrap();
-    }
+    let of = |what: &str| format!("SELECT pg_advisory_{what}(hashtext('day_pass')::bigint)");
+    pg.batch_execute(&of("lock")).await.unwrap();
+    let e = run(db.store(), &other).await.unwrap_err();
+    assert!(matches!(e, Error::MigrateRefused { .. }), "{e}");
+    assert!(e.to_string().ends_with("nothing was changed"), "{e}");
+    assert_eq!((rows(&db).await, states(&db).await), (held, before));
+    let waits = migrations::migrate(db.store(), Mode::Check).await.unwrap();
+    assert_eq!(waits, []);
+    pg.batch_execute(&of("unlock")).await.unwrap();
     let doc = run(db.store(), &other).await.unwrap();
     assert_eq!(doc.statistics, FileState::Applied);
 }

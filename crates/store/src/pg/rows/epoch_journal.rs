@@ -25,7 +25,7 @@ pub const PART: usize = 5_000;
 pub const AT_ONCE: usize = 5;
 
 /// A body row of the epoch with one relay where it appeared: the `events` key of the body, the values of the
-/// `copy_changes` row, and the `level` at which the body arrives. A body whose copies were all known
+/// `copy_changes` row, and whether the body is new. A body whose copies were all known
 /// before has one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
@@ -39,14 +39,9 @@ pub struct Entry {
     pub with_auth: bool,
     /// Milliseconds.
     pub noticed_at: i64,
-    /// The `events.level` of the body when it is the first one of its id or a richer one: once `events` holds that
-    /// level, the body has arrived (docs/spec/api.md#arrival). `NO_ARRIVAL` for a body that the store held before the
-    /// epoch.
-    pub level: i8,
+    /// No body of its id was stored before the epoch: once `events` holds it, it has arrived.
+    pub is_new: bool,
 }
-
-/// The `level` of an entry whose body is no arrival: the stored levels start at 10.
-pub const NO_ARRIVAL: i8 = 0;
 
 /// The `relay_url_id` of a body alone: the ids of the registry start at 1.
 pub const NO_RELAY: u32 = 0;
@@ -175,7 +170,7 @@ impl Packed for Entry {
         out.extend_from_slice(&self.method.to_le_bytes());
         out.push(u8::from(self.with_auth));
         out.extend_from_slice(&self.noticed_at.to_le_bytes());
-        out.extend_from_slice(&self.level.to_le_bytes());
+        out.push(u8::from(self.is_new));
     }
 
     fn take(c: &mut Cut<'_>) -> Entry {
@@ -188,7 +183,7 @@ impl Packed for Entry {
             method: i8::from_le_bytes(c.next()),
             with_auth: u8::from_le_bytes(c.next()) != 0,
             noticed_at: i64::from_le_bytes(c.next()),
-            level: i8::from_le_bytes(c.next()),
+            is_new: u8::from_le_bytes(c.next()) != 0,
         }
     }
 }
@@ -394,14 +389,6 @@ pub async fn absent(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
         .await
         .map_err(pg_error("read the epoch journal row"))?;
     Ok(absent.get(0))
-}
-
-/// The number of the epochs of live that the next start of collect writes again, bodies and all.
-pub(crate) async fn come_again(c: &impl GenericClient) -> Result<i64, Error> {
-    let at = "count the epochs that collect writes again";
-    let sql = "SELECT count(DISTINCT epoch) FROM live_journal";
-    let row = c.query_one(sql, &[]).await;
-    get(&row.map_err(pg_error(at))?, 0, at)
 }
 
 fn key(epoch: u64) -> i64 {

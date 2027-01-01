@@ -267,7 +267,7 @@ impl Value for DiskFreeMin {
     fn write(&self) -> String {
         quoted(&match self {
             DiskFreeMin::Auto => "auto".to_owned(),
-            DiskFreeMin::Bytes(n) | DiskFreeMin::Refusal(n) => size::text(*n),
+            DiskFreeMin::Bytes(n) => size::text(*n),
             DiskFreeMin::Percent(p) => format!("{p}%"),
         })
     }

@@ -37,16 +37,6 @@ impl Key {
     pub(crate) const COMPACT: Key = Key::new("compact", "hashtext('compact')::bigint");
     /// One discovery pass at a time, of the census or of `relay discover` (`discover::Queue`).
     pub(crate) const DISCOVER: Key = Key::new("discover", "hashtext('discover')::bigint");
-    /// One prune action at a time (docs/spec/data.md#prune-restart).
-    pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
-    /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).
-    pub(crate) const PRUNE_PAUSE: Key = Key::new("prune_pause", "hashtext('prune_pause')::bigint");
-    /// Whoever writes stored rows again holds it in shared mode, and a prune takes it alone for each statement that
-    /// removes rows (`writer::copies`).
-    pub(crate) const COPIES: Key = Key::new("copies", "hashtext('copies')::bigint");
-    /// A collect that waits for a prune holds it in shared mode, and nothing waits for it: the session says that the
-    /// process lives (`prune::Waiting`).
-    pub(crate) const PRUNE_WAITS: Key = Key::new("prune_waits", "hashtext('prune_waits')::bigint");
     /// The day job, or a rebuild of a statistics table: `day::LOCK` of `crates/jobs`.
     pub(crate) const DAY_PASS: Key = Key::new("day_pass", "hashtext('day_pass')::bigint");
     /// One writer at the backup target.
@@ -149,26 +139,9 @@ impl JobLock {
         Ok(lock.try_alone().await?.then_some(lock))
     }
 
-    /// The lock, waited for with no bound.
-    pub(crate) async fn take(store: &Store, key: Key) -> Result<JobLock, Error> {
-        let lock = JobLock::open(&store.pg_config, key).await?;
-        lock.ask("pg_advisory_lock").await?;
-        Ok(lock)
-    }
-
-    /// Takes the lock in shared mode, waited for with no bound.
-    pub(crate) async fn share(&self) -> Result<(), Error> {
-        self.ask("pg_advisory_lock_shared").await.map(drop)
-    }
-
     /// Takes the lock with no wait; false while another session holds it.
     pub(crate) async fn try_alone(&self) -> Result<bool, Error> {
         Ok(self.ask("pg_try_advisory_lock").await?.get(0))
-    }
-
-    /// `share` with no wait; false while a session holds the lock alone or waits for it so.
-    pub(crate) async fn try_share(&self) -> Result<bool, Error> {
-        Ok(self.ask("pg_try_advisory_lock_shared").await?.get(0))
     }
 
     /// The answer of the lock function `f` for the key.

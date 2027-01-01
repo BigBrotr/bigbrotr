@@ -15,9 +15,9 @@ use bigbrotr_store::testkit::TempDb;
 use clickhouse::insert_formatted::InsertFormatted;
 
 use super::compact::ROOM;
-use super::doctor::within;
 use super::governor::with_go_ahead;
 use super::record;
+use super::within;
 
 /// The start of the bulk ids of `db`.
 fn prefix(db: &TempDb) -> String {

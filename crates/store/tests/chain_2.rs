@@ -1015,7 +1015,7 @@ mod chain {
             assert_eq!(
                 ch_count(
                     &db,
-                    "SELECT count() FROM events FINAL WHERE level != 'full'"
+                    "SELECT count() FROM events FINAL WHERE length(content) != content_len"
                 )
                 .await,
                 0,

@@ -16,12 +16,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{EventId, KindPolicy, Level, RelayId, Window};
+use bigbrotr_core::{EventId, RelayId, Window};
 use bigbrotr_net::actor::{
     self, Began, By, Ended, Fingerprints, Handle, Limits, Order, Part, Report, Shared, Sinks, Stop,
     Verdict,
@@ -170,7 +171,7 @@ pub(crate) struct Spawn {
     pub(crate) stored: actor::Stored,
     pub(crate) guard: Guard,
     pub(crate) limits: Limits,
-    pub(crate) policy: KindPolicy,
+    pub(crate) rule: Rule,
     /// The copies that the installation has.
     pub(crate) known: Fingerprints,
     pub(crate) pool: Pool,
@@ -200,7 +201,7 @@ impl Spawn {
             stored: actor::Stored::default(),
             guard: Guard::default(),
             limits: limits(),
-            policy: KindPolicy::all(Level::Full),
+            rule: Rule::all(),
             known: Arc::new(|_| None),
             pool,
             lists: ListRoom::new(POOL_BYTES),
@@ -252,7 +253,7 @@ impl Spawn {
             clock: clock.clone(),
             limits: self.limits,
             lists: self.lists.clone(),
-            policy: Arc::new(self.policy),
+            rule: Arc::new(self.rule),
             live_lists: self.live_lists,
             fingerprints: self.known,
             verify: verify.clone(),

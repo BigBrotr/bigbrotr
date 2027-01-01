@@ -174,9 +174,9 @@ pub(crate) async fn bodies(db: &TempDb, salt: &str, n: u64, [kind, author, at, t
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT {kind}, {author}, {at}, SHA256(concat('{salt}', toString(number))), unhex(repeat('00', 64)), \
-             {tags}, 'x', 1, 'full', {INS} FROM numbers({n})"
+             {tags}, 'x', 1, {INS} FROM numbers({n})"
         ),
     )
     .await;

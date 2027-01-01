@@ -10,10 +10,8 @@ use crate::calendar;
 use crate::client::Query;
 use crate::locator::short_key;
 use crate::lookup::Limit;
-use crate::pg::Again;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
-use crate::pg::rows::job;
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
 use bigbrotr_core::clock;
@@ -125,8 +123,6 @@ pub(super) struct Days {
     pub(super) partition: Option<u32>,
     /// The keys `[lo, hi]` of `copy_changes`, by `place`.
     pub(super) keys: Option<(u128, u128)>,
-    /// From this insert day on an event can still wait for its copies (`unread_folder`).
-    pub(super) unread: Option<Day>,
 }
 
 impl Days {
@@ -294,28 +290,12 @@ pub(super) async fn parts(
     Ok(parts)
 }
 
-/// The import of a folder that did not end, the first one to start, and the insert day of its start: a folder brings its
-/// copies after its last event, so what an event of these days lacks is not known until the import ends.
-pub async fn unread_folder(store: &Store) -> Result<Option<(BodyWriter, Day)>, Error> {
-    store
-        .postgres_run(Again::Always, |pg| job::first_unended(pg, true))
-        .await
-}
-
-/// `insert_day` of the events whose copies are here, where `unread` is the day of `unread_folder`.
-pub(super) fn read_before(unread: Option<Day>) -> String {
-    unread.map_or(String::new(), |day| format!(" AND insert_day < {day}"))
-}
-
-/// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_copy` leaves out the
-/// insert days of `unread`.
+/// The rows of `days` whose keys `check` reads, in the table of its keys.
 fn read_rows(check: Invariant, days: Days) -> String {
     let rows = days.rows(keys_of(check).1);
     match check {
         Invariant::CopiesWithoutEvent => rows,
-        Invariant::EventsWithoutCopy => {
-            format!("{rows}{}", read_before(days.unread))
-        }
+        Invariant::EventsWithoutCopy => rows,
     }
 }
 
@@ -399,10 +379,8 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
 /// Collect stopped without a clean stop and has not started since (docs/spec/cli.md#doctor, `collect-unclean-stop`):
 /// the first insert day that one of its lanes keeps open, which is before `today`, and the W of the last `batch` row of
 /// the live lane, `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with
-/// no `batch` row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), when
-/// the last batch of each lane is of today, or while a session holds `prune_pause`: a collect that starts in the pause
-/// of a prune clears the mark, frees its lock and waits (docs/spec/collect.md#prune-pause, step 4). One statement, so
-/// one snapshot of the mark, the locks and the rows.
+/// no `batch` row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), and when
+/// the last batch of each lane is of today. One statement, so one snapshot of the mark, the lock and the rows.
 pub(super) async fn unclean_stop(
     pg: &tokio_postgres::Client,
     today: Day,
@@ -415,9 +393,8 @@ pub(super) async fn unclean_stop(
                       coalesce(max(top.w) FILTER (WHERE lane.name = 'live'), max(top.w)) AS w \
                     FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
                       (SELECT insert_day, w FROM batch WHERE writer = lane.name ORDER BY epoch DESC LIMIT 1) AS top) AS last \
-                 WHERE insert_day < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {} AND NOT {}",
-                Key::COLLECT.held_sql(),
-                Key::PRUNE_PAUSE.held_sql()
+                 WHERE insert_day < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {}",
+                Key::COLLECT.held_sql()
             ),
             &[&today],
         )
@@ -459,20 +436,6 @@ pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Erro
     }
     let checked = invariant_day::last_whole(store.postgres(), today - 1).await?;
     Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
-}
-
-/// The id of the last `prune` or `keep` action, 0 with none; `None` while one is `running`. Between its steps the two
-/// checks can count what it removes in part (docs/spec/data.md#prune-restart), and a pass reads the bodies some time
-/// before it counts them: with another answer after the count than before the pass, the count is not stored, because a
-/// stored one is never read again.
-pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
-    let (last, running): (u64, u64) = store
-        .clickhouse()
-        .query("SELECT max(id), countIf(state = 'running') FROM prune_log FINAL")
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the last prune action"))?;
-    Ok((running == 0).then_some(last))
 }
 
 /// Writes the two checks of each closed insert day of `days`, which one pass of the day job read together in `took`

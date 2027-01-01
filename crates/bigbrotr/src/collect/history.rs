@@ -4,23 +4,21 @@
 //! out from here too.
 
 mod progress;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::keep::{Events, Keep};
+use bigbrotr_core::keep::{Keep, Rule};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_net::actor::{By, Ended, Order, OwnFault};
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::config_log::ConfigStart;
+use bigbrotr_store::door::RuleNow;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::presence;
-use bigbrotr_store::upkeep::keep;
 use bigbrotr_store::writer::{Acked, LookedAt};
 use bigbrotr_store::{Error, Store};
 use futures_util::StreamExt;
@@ -44,8 +42,6 @@ use progress::Gave;
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
 /// The next readings are chosen this long after the end of one.
 const AGAIN: Duration = Duration::from_secs(1);
-/// The first second of history is read again this often: the floor of the rule rises by night, and with a yes.
-const BOTTOM_EVERY: Duration = Duration::from_secs(3_600);
 /// The longest time that a relay keeps its connection while others wait (start value).
 const TURN: Duration = Duration::from_secs(900);
 /// The reads of known copies at once: each is one range of the record, and a core of ClickHouse.
@@ -59,8 +55,8 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 pub(super) struct Setup {
     /// The rule that the file asks for.
     pub(super) file: Keep,
-    /// `Wants` without its `since`.
-    pub(super) wants: Wants,
+    /// The part of its time in which a relay is read again, in percent; 0: never.
+    pub(super) again: u64,
     /// The `config_log` row of the file, but its time and its bottom.
     pub(super) logged: ConfigStart,
     pub(super) every: Duration,
@@ -84,17 +80,6 @@ impl Setup {
     }
 }
 
-/// The first second that history asks by the rule in force; `None`: it asks nothing.
-pub(super) async fn bottom(store: &Store) -> Result<Option<u64>, Error> {
-    let rule = keep::read(store).await?;
-    Ok(rule.and_then(|rule| (rule.keep.events != Events::New).then_some(rule.floors.events)))
-}
-
-/// The bottom that asks less; `None` asks nothing.
-fn highest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    a.zip(b).map(|(a, b)| a.max(b))
-}
-
 /// The parts of the role that the runner drives.
 pub(super) struct Parts {
     pub(super) store: Arc<Store>,
@@ -111,8 +96,8 @@ pub(super) struct Parts {
     pub(super) wake: watch::Receiver<()>,
     pub(super) account: Account,
     pub(super) tally: stages::Tally,
-    /// The first second that history asks, as the start wrote it.
-    pub(super) bottom: Option<u64>,
+    /// What the writers store, and so what history asks.
+    pub(super) rule: RuleNow,
 }
 
 /// The known copies of a relay for a reading by its lists.
@@ -130,6 +115,8 @@ pub(super) struct Runner {
     crew: Crew,
     parts: Parts,
     setup: Setup,
+    /// The rule that `wants` is of.
+    rule: Arc<Rule>,
     wants: Wants,
     plans: HashMap<RelayId, ReadingPlan>,
     /// The record told what was looked at before this start.
@@ -143,20 +130,17 @@ pub(super) struct Runner {
     known: mpsc::UnboundedReceiver<Known>,
     /// When the next readings are chosen, for those that ended since the last time.
     again_at: Option<Instant>,
-    bottom_at: SystemTime,
     now: SystemTime,
 }
 
 impl Runner {
     pub(super) fn new(crew: Crew, parts: Parts, setup: Setup) -> Runner {
         let (known_tx, known) = mpsc::unbounded_channel();
+        let rule = parts.rule.get();
         Runner {
             crew,
-            wants: Wants {
-                since: parts.bottom,
-                ..setup.wants.clone()
-            },
-            bottom_at: (setup.clock)(),
+            wants: Wants::of(&rule, setup.again),
+            rule,
             parts,
             setup,
             plans: HashMap::new(),
@@ -200,7 +184,7 @@ impl Runner {
         self.again_at.get_or_insert_with(|| Instant::now() + AGAIN);
     }
 
-    /// One read of the registry, of the windows of the operator and of the bottom, then the next readings.
+    /// One read of the registry, of the windows of the operator and of the rule, then the next readings.
     async fn step(&mut self) {
         self.now = (self.setup.clock)();
         match self.crew.read(self.now).await {
@@ -218,7 +202,7 @@ impl Runner {
                 }
             }
         }
-        self.bottom().await;
+        self.obey().await;
         self.read_syncs().await;
         self.plan().await;
         self.tells();
@@ -260,26 +244,22 @@ impl Runner {
         }
     }
 
-    /// The bottom of history now. One that rose goes into `config_log`, where each coverage reads it. It sinks at the next start
-    /// only: what left the record is still known to the dedupe map, so what a relay gave of it would be a copy with no event.
-    async fn bottom(&mut self) {
-        if self.now < self.bottom_at + BOTTOM_EVERY {
+    /// What history asks follows the rule of the writers. Another first second goes into `config_log`, where each coverage
+    /// reads it.
+    async fn obey(&mut self) {
+        let rule = self.parts.rule.get();
+        if Arc::ptr_eq(&rule, &self.rule) {
             return;
         }
-        let store = &self.parts.store;
-        let read = async {
-            let bottom = highest(self.wants.since, bottom(store).await?);
-            if bottom != self.wants.since {
-                self.setup.log(store, unix_ms(self.now), bottom).await?;
-            }
-            Ok::<_, Error>(bottom)
-        };
-        match read.await {
-            Ok(bottom) => (self.wants.since, self.bottom_at) = (bottom, self.now),
-            Err(e) => {
-                tracing::warn!(error = %e, "the first month of history is not read; read again at the next step");
+        let wants = Wants::of(&rule, self.setup.again);
+        if wants.since != self.wants.since {
+            let logged = (self.setup).log(&self.parts.store, unix_ms(self.now), wants.since);
+            if let Err(e) = logged.await {
+                tracing::warn!(error = %e, "the first second of history is not written; written at the next step");
+                return;
             }
         }
+        (self.rule, self.wants) = (rule, wants);
     }
 
     async fn read_syncs(&mut self) {

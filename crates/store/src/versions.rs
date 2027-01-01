@@ -15,7 +15,7 @@ mod tests {
     fn the_counts_go_by_the_same_rule() {
         let views = include_str!("../../../migrations/clickhouse/views.sql");
         assert!(views.contains(&can_be_newest("created_at", "insert_day")));
-        let other = can_be_newest("ca", "event.8").replace("<=", ">");
+        let other = can_be_newest("ca", "event.7").replace("<=", ">");
         assert!(views.contains(&other), "{other}");
     }
 }

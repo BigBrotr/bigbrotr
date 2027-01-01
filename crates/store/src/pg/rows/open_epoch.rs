@@ -14,7 +14,6 @@ use tokio_postgres::{Client, GenericClient, Row};
 
 use super::epoch_journal::{self, Held, Journal};
 use super::{get, live_journal};
-use crate::dedupe::fallback::{self, Key as EventKey};
 use crate::pg::lock::{self, Key};
 use crate::writer::{Lane, Lanes};
 use crate::{Error, pg_error};
@@ -71,9 +70,6 @@ fn take_from() -> String {
     format!("INSERT INTO open_epoch (epoch, writer) SELECT {NUMBER}, $2")
 }
 
-/// The most keys of one row of `open_body` (start value), and so the bodies that the release of a cut block writes at once.
-const KEYS: usize = 10_000;
-
 /// Takes the number of an epoch that `writer` sealed at `seal_ms` (`NUMBER`). The lock `epoch_number` is held before
 /// the statement that computes the number starts, so that statement reads every take that ended before it.
 ///
@@ -90,67 +86,6 @@ pub async fn take(c: &Client, writer: BodyWriter, seal_ms: i64) -> Result<u64, E
     number(&row)
 }
 
-/// Puts the keys of the bodies that the open block `epoch` of an import writes into `open_body`, in place of those that
-/// are there: with this commit they are on the disk, and no body has been sent yet. Once the writer has stopped they alone
-/// name each body of the block. They go with the number.
-///
-/// They come after the number and not with it: the block asks what is known, and what was removed, only under its number.
-pub async fn hold(c: &mut Client, epoch: u64, keys: &[EventKey]) -> Result<(), Error> {
-    let at = "store the keys of an open block";
-    let number = i64::try_from(epoch).unwrap_or(i64::MAX);
-    let tx = c.transaction().await.map_err(pg_error(at))?;
-    tx.execute("DELETE FROM open_body WHERE epoch = $1", &[&number])
-        .await
-        .map_err(pg_error(at))?;
-    for (part, keys) in (0i32..).zip(keys.chunks(KEYS)) {
-        let sql = "INSERT INTO open_body (epoch, part, keys) VALUES ($1, $2, $3)";
-        tx.execute(sql, &[&number, &part, &fallback::packed(keys)])
-            .await
-            .map_err(pg_error(at))?;
-    }
-    let bodies = i32::try_from(keys.len()).unwrap_or(i32::MAX);
-    let sql = "UPDATE open_epoch SET bodies = $2 WHERE epoch = $1";
-    tx.execute(sql, &[&number, &bodies])
-        .await
-        .map_err(pg_error(at))?;
-    tx.commit().await.map_err(pg_error(at))
-}
-
-/// An open block of an import.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OpenBlock {
-    pub(crate) epoch: i64,
-    /// The rows of `open_body` that it has.
-    pub(crate) parts: i32,
-    /// These rows hold the key of each body that the block writes.
-    pub(crate) is_whole: bool,
-}
-
-/// The open blocks of the import `run`, by their numbers.
-pub(crate) async fn blocks(
-    c: &impl GenericClient,
-    run: NonZeroU16,
-) -> Result<Vec<OpenBlock>, Error> {
-    let at = "read the open blocks of an import";
-    let sql = format!(
-        "SELECT o.epoch, coalesce(max(b.part) + 1, 0), \
-           count(b.part) = coalesce(max(b.part) + 1, 0) \
-             AND coalesce(sum(octet_length(b.keys)), 0) = {} * o.bodies::bigint \
-         FROM open_epoch AS o LEFT JOIN open_body AS b USING (epoch) WHERE o.writer = $1 \
-         GROUP BY o.epoch ORDER BY o.epoch",
-        fallback::KEY_BYTES
-    );
-    let rows = c.query(&sql, &[&BodyWriter::Import(run).to_string()]).await;
-    let block = |r: &Row| {
-        Ok(OpenBlock {
-            epoch: get(r, 0, at)?,
-            parts: get(r, 1, at)?,
-            is_whole: get(r, 2, at)?,
-        })
-    };
-    rows.map_err(pg_error(at))?.iter().map(block).collect()
-}
-
 /// The imports with open blocks whose process ended, as no session holds the job lock: how many, and the lowest number, the
 /// millisecond of its seal.
 pub(crate) async fn left_by_imports(
@@ -165,21 +100,6 @@ pub(crate) async fn left_by_imports(
     let rows = c.query(&sql, &[]).await.map_err(pg_error(at))?;
     let left = |r: &Row| Ok((get(r, 0, at)?, get(r, 1, at)?, get(r, 2, at)?));
     rows.iter().map(left).collect()
-}
-
-/// The keys of the row `part` of the open block `epoch`; none when the number is no longer open.
-pub(crate) async fn keys(
-    c: &impl GenericClient,
-    epoch: i64,
-    part: i32,
-) -> Result<Vec<EventKey>, Error> {
-    let at = "read the keys of an open block";
-    let sql = "SELECT keys FROM open_body WHERE epoch = $1 AND part = $2";
-    let row = c.query_opt(sql, &[&epoch, &part]).await;
-    let row = row.map_err(pg_error(at))?;
-    row.map_or(Ok(Vec::new()), |r| {
-        get::<&[u8]>(&r, 0, at).map(fallback::unpacked)
-    })
 }
 
 /// `take` of a lane of collect, with the `epoch_journal` rows of the epoch under the number that it gives, in the same
@@ -390,6 +310,29 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .iter()
     .map(|r| get(r, 0, at))
     .collect()
+}
+
+/// The writers that hold an open number at or below `epoch`.
+pub(crate) async fn writers_to(c: &Client, epoch: i64) -> Result<Vec<BodyWriter>, Error> {
+    let at = "read the writers of the open epoch numbers";
+    let sql = "SELECT DISTINCT writer FROM open_epoch WHERE epoch <= $1 ORDER BY writer";
+    let rows = c.query(sql, &[&epoch]).await.map_err(pg_error(at))?;
+    rows.iter().map(|r| get(r, 0, at)).collect()
+}
+
+/// The lowest open number; `None`: none is open.
+pub(crate) async fn lowest(c: &Client) -> Result<Option<i64>, Error> {
+    let at = "read the lowest open epoch number";
+    let row = c.query_one("SELECT min(epoch) FROM open_epoch", &[]).await;
+    get(&row.map_err(pg_error(at))?, 0, at)
+}
+
+/// Whether a process of collect left something that its next start completes.
+pub(crate) async fn collect_left_some(c: &Client) -> Result<bool, Error> {
+    let at = "look for what collect left open";
+    let sql = "SELECT EXISTS (SELECT FROM open_epoch WHERE writer IN ('live', 'bulk')) \
+               OR EXISTS (SELECT FROM epoch_journal) OR EXISTS (SELECT FROM live_journal)";
+    get(&c.query_one(sql, &[]).await.map_err(pg_error(at))?, 0, at)
 }
 
 /// The oldest open number of each lane of collect, the ms of its seal or later; `None` with none.

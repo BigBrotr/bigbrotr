@@ -30,9 +30,9 @@ async fn bytes(db: &TempDb, name: &str) -> u64 {
 /// The insert of collect: 2,000 events of the salt `salt` in each of three months, one part a month.
 async fn collect_inserts(db: &TempDb, salt: &str) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
          SELECT 1, SHA256('a'), 1796000000 + (number % 3) * 2678400, SHA256(concat('{salt}', toString(number))), \
-         toFixedString('', 64), [], concat('gm ', toString(number)) AS t, length(t), 'full', 20785 FROM numbers(6000)"
+         toFixedString('', 64), [], concat('gm ', toString(number)) AS t, length(t), 20785 FROM numbers(6000)"
     );
     let ran = db.clickhouse_as("collect").query_raw(&sql).execute().await;
     ran.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -132,8 +132,8 @@ async fn search_index_states() {
 #[tokio::test]
 async fn a_build_goes_back_in_time() {
     let db = TempDb::new().await;
-    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-         SELECT at = 1700000000 ? 0 : 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'gm', 2, 'full', 20785 \
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+         SELECT at = 1700000000 ? 0 : 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'gm', 2, 20785 \
          FROM (SELECT arrayJoin([1500000000, 1577836800, 1700000000, 1812000000, 2208988799, 2208988800]) AS at)";
     run(&db, sql).await;
     let index = TextIndex::of(db.store()).await.unwrap();
@@ -258,10 +258,10 @@ async fn search_kinds_change_rebuilds() {
     let index = TextIndex::of(db.store()).await.unwrap();
     let insert = async |salt: &str| {
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT [1, 7, 6300][1 + number % 3], SHA256('a'), 1796000000 + (number % 2) * 2678400, \
              SHA256(concat('{salt}', toString(number))), toFixedString('', 64), [], \
-             if(number % 5 = 0, 'gm all', 'hello') AS t, length(t), 'full', 20785 FROM numbers(3000)"
+             if(number % 5 = 0, 'gm all', 'hello') AS t, length(t), 20785 FROM numbers(3000)"
         );
         let ran = db.clickhouse_as("collect").query_raw(&sql).execute().await;
         ran.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -357,9 +357,9 @@ async fn search_failed_inserts() {
     for (insert, bytes) in [
         ("INSERT INTO `events`(`kind`,`content`) SELECT 1, 'gm'", "1"),
         (
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT 1, SHA256('a'), 1796000000, SHA256(toString(number)), toFixedString('', 64), [], \
-             repeat(toString(cityHash64(number)), 50), 900, 'full', 20785 FROM numbers(200000)",
+             repeat(toString(cityHash64(number)), 50), 900, 20785 FROM numbers(200000)",
             "30000000",
         ),
     ] {

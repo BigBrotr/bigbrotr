@@ -12,7 +12,7 @@ use bigbrotr_core::filter::Filter;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, Level, PubKey, clock, num};
+use bigbrotr_core::{Kind, PubKey, clock, num};
 use bigbrotr_pages::list::List;
 use bigbrotr_pages::pubkey::{
     DeletionRequests, Followed, Followers, Follows, Metadata, OnRelay, Pubkey, Rank, RelayList,
@@ -21,7 +21,6 @@ use bigbrotr_pages::pubkey::{
 use bigbrotr_pages::shape::{Count, Counts, EVENTS, Hours, OverTime, Thing, Value};
 use bigbrotr_pages::things::{Names, RelayState, Standing};
 use bigbrotr_store::lookup::Registered;
-use bigbrotr_store::periods::Of;
 
 use self::copies::{Copied, Here};
 use self::rows::{Follower, Key, Newest, OfKind};
@@ -115,12 +114,11 @@ impl Query {
                 .filter(|one| one.kind == kind)
                 .map(|one| one.events)
                 .sum();
-            let is_kept = self.kinds.level(Kind(kind)) != Level::Skip;
-            (is_kept || found > 0).then_some(found)
+            (self.keeps(kind) || found > 0).then_some(found)
         };
         let metadata = newest.get(&PROFILE).map(metadata);
         let list = newest.get(&RELAY_LIST);
-        let named = list.filter(|list| list.has_tags).map(named);
+        let named = list.map(named);
 
         let (relays, hours, tags, vanish) = (
             db.part(|db| self.relays_now(now_ms, db)).await,
@@ -150,7 +148,7 @@ impl Query {
             db.part(|db| self.rank_of(key, db)).await,
         );
         let (followers, mut names) = followers.flatten().unzip();
-        let (follows, others) = follows.flatten().unzip();
+        let (follows, others) = follows.unzip();
         names
             .get_or_insert_default()
             .extend(others.unwrap_or_default());
@@ -362,19 +360,15 @@ impl Query {
         Ok(Some((followers, names)))
     }
 
-    /// The pubkeys of its follow list, with their names; `None` where the record has the list without its tags.
+    /// The pubkeys of its follow list, with their names.
     async fn followed(
         &self,
         key: &Key,
         list: Option<&Newest>,
         pages: &Pages,
         db: Reader<'_>,
-    ) -> Result<Option<(Follows, Names)>, ReadError> {
-        let named = match list {
-            Some(list) if !list.has_tags => return Ok(None),
-            Some(list) => list.pubkeys(),
-            None => Vec::new(),
-        };
+    ) -> Result<(Follows, Names), ReadError> {
+        let named = list.map(Newest::pubkeys).unwrap_or_default();
         let back = match list {
             Some(list) if self.lists_known(FOLLOWS, db).await?.is_some() => {
                 let list = (list.created_at, list.id.as_str());
@@ -401,28 +395,26 @@ impl Query {
                 rows: rows.rows.into_iter().map(row).collect(),
             },
         };
-        Ok(Some((follows, names)))
+        Ok((follows, names))
     }
 
-    /// The last day of the lists of `kind` that the day job read, when it knows what each of them names.
+    /// The last day of the lists of `kind` that the day job read; `None` for a kind that is not kept.
     async fn lists_known(&self, kind: u16, db: Reader<'_>) -> Result<Option<u16>, ReadError> {
         self.counted_to("list_span", kind, db).await
     }
 
-    /// The last day of `table`, when its numbers over the tags of `kind` are whole.
+    /// The last day of `table`; `None` for a kind that is not kept.
     async fn counted_to(
         &self,
         table: &'static str,
         kind: u16,
         db: Reader<'_>,
     ) -> Result<Option<u16>, ReadError> {
-        let day = self.last_day(&[table], db.rest).await;
-        let Ok(day) = day.map_err(|e| db.refused(e))? else {
+        if !self.keeps(kind) {
             return Ok(None);
-        };
-        let periods = self.periods(db.rest).await.map_err(|e| db.refused(e))?;
-        let is_known = periods.known(&self.kinds, kind, Of::Table(table)).is_ok();
-        Ok(is_known.then_some(day))
+        }
+        let day = self.last_day(&[table], db.rest).await;
+        Ok(day.map_err(|e| db.refused(e))?.ok())
     }
 
     async fn traffic(
@@ -431,13 +423,12 @@ impl Query {
         own: impl Fn(u16) -> Option<u64>,
         db: Reader<'_>,
     ) -> Result<Traffic, ReadError> {
-        let periods = self.periods(db.rest).await.map_err(|e| db.refused(e))?;
         let named = db.part(|db| db.named_by(key)).await;
-        // a kind without its tags names nobody, and 0 would be false
         let of = |kind: u16| {
-            periods.known(&self.kinds, kind, Of::Events).ok()?;
             let found = named.as_ref()?.iter().find(|(of, ..)| *of == kind);
-            Some(found.map_or((0, 0), |(_, events, pubkeys)| (*events, *pubkeys)))
+            let found = found.map(|(_, events, pubkeys)| (*events, *pubkeys));
+            // of a kind that is not kept, 0 would be false
+            found.or(self.keeps(kind).then_some((0, 0)))
         };
         let counted = async |kind, db| self.counted_to("author_counts", kind, db).await;
         let day_counts = db.part(|db| async move {

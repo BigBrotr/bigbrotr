@@ -100,9 +100,9 @@ async fn long_list_of_a_walk() {
     run(
         &db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT {kind}, unhex('{A1}'), {T0} + intDiv(number, 3), SHA256(toString(number)), \
-                    unhex(repeat('00', 64)), [{tag}], 'text', 4, 'full', 20000 FROM numbers({n})"
+                    unhex(repeat('00', 64)), [{tag}], 'text', 4, 20000 FROM numbers({n})"
         ),
     )
     .await;
@@ -124,22 +124,20 @@ async fn long_list_of_a_walk() {
 }
 
 // Property: the pages of a filter to their end, its count and its set of ids are one list, for the operator and for a
-// reader without a token: the events that are stored full, each once, of a kind with versions the newest one alone, whether
+// reader without a token: the events that have their text, each once, of a kind with versions the newest one alone, whether
 // `current` knows it or it came today, also for a filter that names a replaced version by its id. Source of truth: the rows
 // of the fixture, filtered here by NIP-01.
 #[tokio::test]
 async fn one_set() {
     let db = fixture().await;
     let mut rows = common::fixture::bodies();
-    // the later part of this body raised it (`fixture`)
-    rows[6].level = "full";
     // `current` was written before the last five versions came
     let known: Vec<Ev> = rows[..55].to_vec();
     winners(&db, &known).await;
     let all = rows.clone();
     rows.sort_by(|a, b| (b.created_at, &a.id).cmp(&(a.created_at, &b.id)));
     let served = |of: &dyn Fn(&Ev) -> bool| -> Vec<String> {
-        let is_served = |e: &&Ev| e.level == "full" && stands(e, &all) && of(e);
+        let is_served = |e: &&Ev| e.has_text && stands(e, &all) && of(e);
         rows.iter()
             .filter(is_served)
             .map(|e| e.id.clone())
@@ -206,9 +204,9 @@ async fn an_event_larger_than_a_page() {
     let db = common::database().await;
     let write = async |salt: &str, at: u64, characters: u64| {
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT 1, unhex('{A1}'), {T0} + {at}, SHA256('{salt}'), unhex(repeat('00', 64)), [], \
-             repeat('x', {characters}), {characters}, 'full', {}",
+             repeat('x', {characters}), {characters}, {}",
             common::INS
         );
         run(&db, &sql).await;

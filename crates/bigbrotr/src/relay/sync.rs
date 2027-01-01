@@ -5,11 +5,9 @@
 
 use std::collections::BTreeSet;
 use std::pin::pin;
-use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::doc::{ProblemType, RelayState};
-use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::DayOrMonth;
@@ -279,19 +277,13 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
             .await
             .map_err(Fail::Store)?
             .pop();
-        let kinds = store.record_kinds().await.map_err(Fail::Store)?;
         let admitted = check::admitted(&budget, url, clock::now(), here).await;
         let row = match admitted.map_err(Fail::Store)? {
             Ok(row) => row,
             Err(no) => return Ok(Err(check::failure_of(url, &no, false, &again))),
         };
-        let policy = config.keep.kinds.policy();
-        let asks = Asking {
-            policy: Arc::new(policy.clone()),
-            lists: LiveLists::of(policy, kinds),
-            // A reading by lists answers no challenge.
-            auth: None,
-        };
+        // A reading by lists answers no challenge.
+        let asks = Asking::now(&store, None).await.map_err(Fail::Store)?;
         let stored = Stored {
             history_filter: probed
                 .and_then(|p| p.probe.history_filter)

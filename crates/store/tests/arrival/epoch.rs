@@ -174,7 +174,7 @@ async fn end_of_walk() {
     ];
     for (acknowledged, open, want) in cases {
         let pg = db.postgres();
-        pg.batch_execute("TRUNCATE batch, open_epoch, open_body")
+        pg.batch_execute("TRUNCATE batch, open_epoch")
             .await
             .unwrap();
         for (i, epoch) in acknowledged.iter().enumerate() {
@@ -203,7 +203,7 @@ async fn end_of_walk() {
     // history is, also after a first epoch of a restart, which has W 0.
     let pg = db.postgres();
     pg.batch_execute(
-        "TRUNCATE batch, open_epoch, open_body;
+        "TRUNCATE batch, open_epoch;
          INSERT INTO batch VALUES (10, 'live', to_timestamp(100), 0, 0, 0), (20, 'bulk', to_timestamp(900), 0, 0, 0),
              (30, 'live', 'epoch', 0, 0, 0);
          INSERT INTO open_epoch VALUES (25, 'bulk'), (35, 'live')",

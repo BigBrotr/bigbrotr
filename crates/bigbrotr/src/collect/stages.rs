@@ -756,10 +756,6 @@ impl Tally {
                 } else {
                     ratio(t.by_map, t.by_map + t.by_read)
                 },
-                repeated_bodies_share: ratio(
-                    t.run.unsure.both().iter().map(|u| u.repeated).sum(),
-                    t.run.bodies,
-                ),
             },
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),

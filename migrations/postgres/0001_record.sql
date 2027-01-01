@@ -52,16 +52,8 @@ CREATE INDEX batch_insert_day ON batch (writer, insert_day);  -- for the last in
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
-  writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
-  bodies   integer NOT NULL DEFAULT 0    -- of an import: how many bodies its block writes; open_body holds their keys
+  writer   text NOT NULL                 -- live | bulk (the lanes of collect) | import:<id>
 );
-CREATE TABLE open_body (                 -- the bodies of each open block of an import, by their whole keys, written before the first of them is sent: nothing else names each of them once the writer has stopped; they go with the number
-  epoch    bigint NOT NULL REFERENCES open_epoch (epoch) ON DELETE CASCADE,
-  part     integer NOT NULL,             -- the place of the row among those of its block, from 0
-  keys     bytea STORAGE EXTERNAL NOT NULL, -- at most 10,000 keys of 74 B: kind 2, pubkey 32, created_at 8, id 32; little-endian
-  PRIMARY KEY (epoch, part)
-);
-
 CREATE TABLE keep_rule (                 -- one row, made by the first start from the file: what is stored, and what a person wants
   id         smallint PRIMARY KEY CHECK (id = 1),
   in_force   jsonb NOT NULL,             -- core::keep::Keep: what is stored now
@@ -69,6 +61,8 @@ CREATE TABLE keep_rule (                 -- one row, made by the first start fro
   wish_code  text,                       -- the code that says yes to exactly this wish
   floor      bigint NOT NULL DEFAULT 0 CHECK (floor >= 0), -- the oldest created_at that is kept, whatever the rule counts by. The worker alone raises it, once a night, so no clock of a writer decides; it only rises until a new rule
   text_floor bigint NOT NULL DEFAULT 0 CHECK (text_floor >= 0), -- the oldest created_at whose text is kept, in the same way
+  has_taken  boolean NOT NULL DEFAULT false, -- the rule took events out of the record
+  taking     bigint,                     -- the rules_version by which it takes some out now: from before the first one goes, when not_read says so, until no index names one that is gone. NULL: none goes
   next_month integer,                    -- with a size: the month that goes next, as a partition value, and since when a person was told
   said_at    timestamptz,
   CHECK ((wish IS NULL) = (wish_code IS NULL) AND (next_month IS NULL) = (said_at IS NULL))
@@ -76,26 +70,26 @@ CREATE TABLE keep_rule (                 -- one row, made by the first start fro
 CREATE TABLE removal (                   -- what a person removed. The row stays as long as it may not come back
   id         serial PRIMARY KEY,
   what       text NOT NULL CHECK (what IN ('pubkey', 'event', 'import')),
-  target     bytea NOT NULL,             -- the 32 B of a pubkey; the key of an event, as in open_body; the two bytes of an import, little-endian
-  asked_at   timestamptz NOT NULL DEFAULT now(),
+  target     bytea NOT NULL,             -- the 32 B of a pubkey; the key of an event: kind 2, pubkey 32, created_at 8, id 32; the two bytes of an import, little-endian
+  asked_at   timestamptz NOT NULL,
   epoch      bigint NOT NULL,            -- the highest number of open_epoch and batch when it was asked: what is on its way is at or below it
-  rules      bigint NOT NULL,            -- rules_version from which on nothing is judged by what goes; of an import it is set again once its copies are gone
+  rules      bigint NOT NULL,            -- rules_version when it began, or began again, and the number of what it took in removed_copies; of an import it is set again once its copies are gone
+  copies_gone_at timestamptz,            -- the counts go on from here. An import waits then for the next start of collect
   deletes_at timestamptz,                -- of an import: since when its events go. From here to done_at the tray keeps its days
   done_at    timestamptz,                -- NULL: it goes on
   allowed_at timestamptz,                -- a person took it back: the events may come in again
   CHECK (length(target) = CASE what WHEN 'pubkey' THEN 32 WHEN 'event' THEN 74 ELSE 2 END)
 );
 CREATE UNIQUE INDEX removal_once ON removal (what, target) WHERE allowed_at IS NULL;
-CREATE TABLE rules_version (             -- one row: a number that rises with each change of keep_rule, of removal and of not_read. A writer takes its number of open_epoch first and reads this one then, so it sees the rule or the rule sees its number
+CREATE TABLE rules_version (             -- one row: a number that rises with each change of keep_rule and of removal. A writer takes its number of open_epoch first and reads this one then, so it sees the rule or the rule sees its number
   id      smallint PRIMARY KEY CHECK (id = 1),
   version bigint NOT NULL
 );
 INSERT INTO rules_version (id, version) VALUES (1, 0);
-CREATE TABLE collect_start (             -- one row, written by each start of collect before it judges an event
+CREATE TABLE collect_start (             -- one row, written by each start of collect
   id    smallint PRIMARY KEY CHECK (id = 1),
   at    timestamptz NOT NULL,
-  epoch bigint NOT NULL,                 -- the highest number then: what is open at or below it is of an older process
-  rules bigint NOT NULL                  -- rules_version then
+  rules bigint                           -- rules_version when it judged its first event; null while the start goes on
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
@@ -306,12 +300,11 @@ CREATE TABLE invariant_day (             -- the invariant checks of one closed i
   PRIMARY KEY (insert_day, name)
 );
 
-CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
+CREATE TABLE repeats (                   -- one counter for each record partition
   tbl   text,                            -- 'events' | 'copy_changes'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
-  pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
-  PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
+  PRIMARY KEY (tbl, part)                -- rows is reset when the partition is compacted
 );
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
@@ -320,10 +313,6 @@ CREATE TABLE migration_announce (        -- one row while a migration waits for 
   at      timestamptz NOT NULL
 );
 
-CREATE TABLE richer_rows (               -- the stored events of a kind that got a richer row (statistics.md#richer-rows)
-  kind integer PRIMARY KEY,
-  rows bigint NOT NULL                   -- from an import or a live copy, since the installation began
-);
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
   publication text NOT NULL CHECK (publication IN ('nip66', 'nip85')),  -- the publication that signed it: its relays and its rests (nip66.md#own-events)
@@ -420,7 +409,7 @@ CREATE TABLE live_journal (              -- each epoch of live from its seal unt
   PRIMARY KEY (epoch, part)
 );
 
-CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer, and a prune that removes events before it reads the collect lock, replace the token (collect.md#collect-fence)
+CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer replaces the token
   id       smallint PRIMARY KEY CHECK (id = 1),
   token    uuid NOT NULL DEFAULT gen_random_uuid()  -- no secret: it opens nothing; a writer of collect that takes its lock again and finds another token exits 1
 );

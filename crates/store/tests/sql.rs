@@ -104,9 +104,9 @@ async fn dry_run(db: &TempDb, secrets: &Path, statement: &str) -> Estimate {
 /// granules than one, in more months than one when `n` is over 13,000.
 async fn scanned(db: &TempDb, n: u64) {
     for insert in [
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
          SELECT number % 5, unhex(repeat(hex(toUInt8(number % 7)), 32)), 1798761600 + number * 200, \
-                SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 'full', 20819 FROM numbers(?)",
+                SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 20819 FROM numbers(?)",
         "INSERT INTO copy_changes (created_at, id, relay_url_id, method, kind, first) \
          SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', number % 5, \
                 (20819, fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), '') FROM numbers(?)",
@@ -139,23 +139,23 @@ async fn items(db: &TempDb, secrets: &Path, args: &[&str]) -> Value {
     serde_json::from_str::<Value>(&text).unwrap()["items"].take()
 }
 
-/// The `bb_events` rows of the fixture events of `rows`: each `(id byte, kind, created_at, level, content)`, written
-/// as admin into `events`. The id and the key are 32 times their byte, so the hex of each is known here.
-async fn events(db: &TempDb, rows: &[(u8, u16, u64, &str, &str)]) {
-    for (b, kind, created_at, level, content) in rows {
+/// The `bb_events` rows of the fixture events of `rows`: each `(id byte, kind, created_at, content)`, `None` for a
+/// text that was not kept, written as admin into `events`. The id and the key are 32 times their byte, so the hex of each
+/// is known here.
+async fn events(db: &TempDb, rows: &[(u8, u16, u64, Option<&str>)]) {
+    for (b, kind, created_at, content) in rows {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                  VALUES (?, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('ab', 64)), [['t', 'x']], ?, \
-                 length(?), ?, 20000)",
+                 ?, 20000)",
             )
             .bind(*kind)
             .bind(format!("{b:02x}"))
             .bind(*created_at)
             .bind(format!("{b:02x}"))
-            .bind(*content)
-            .bind(*content)
-            .bind(*level)
+            .bind(content.unwrap_or_default())
+            .bind(content.map_or(7, |text| u32::try_from(text.len()).unwrap()))
             .execute()
             .await
             .unwrap();
@@ -212,8 +212,8 @@ async fn reader_limits_hold() {
     let insert = sql(
         &db,
         &secrets,
-        &["INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-           VALUES (1, '', 1, '', '', [], '', 0, 'full', 1)"],
+        &["INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+           VALUES (1, '', 1, '', '', [], '', 0, 1)"],
     )
     .await
     .unwrap_err();
@@ -316,9 +316,9 @@ async fn document_form() {
     events(
         &db,
         &[
-            (0x01, 1, 1_797_000_000, "full", hostile),
-            (0x02, 7, 1_797_000_001, "lean", "dropped"),
-            (0x03, 1, 1_797_000_002, "full", "plain"),
+            (0x01, 1, 1_797_000_000, Some(hostile)),
+            (0x02, 7, 1_797_000_001, None),
+            (0x03, 1, 1_797_000_002, Some("plain")),
         ],
     )
     .await;
@@ -576,7 +576,7 @@ async fn document_keys_are_the_schema() {
 async fn values_keep_digits_and_bytes() {
     let db = TempDb::new().await;
     let secrets = reader_secrets(&db).await;
-    events(&db, &[(0x01, 1, 1_797_000_000, "full", "x")]).await;
+    events(&db, &[(0x01, 1, 1_797_000_000, Some("x"))]).await;
     let mut wide = rows_of(
         sql(
             &db,
@@ -782,10 +782,9 @@ async fn describe(db: &TempDb, statement: &str) -> Vec<(String, String)> {
 
 // Property: `--out x.parquet` of 10,000 `bb.events` rows is ClickHouse's own Parquet: read back by ClickHouse as admin
 // from the file bytes (`input` with `FORMAT Parquet`, the structure of the view), it gives the same rows with the
-// types of the view; the schema of the file, as ClickHouse reads it, has the type of each column, but `level`, an
-// Enum8 whose names Parquet keeps as an ENUM byte array, which reads as String, and `insert_day`, a Date, which
-// Parquet keeps as its one DATE of 32 bits, which reads as Date32. Race: the file appears whole: a
-// statement that fails leaves the file that was there and no new file beside it, one that passes replaces it.
+// types of the view; the schema of the file, as ClickHouse reads it, has the type of each column, but
+// `insert_day`, a Date, which Parquet keeps as its one DATE of 32 bits, which reads as Date32. Race: the file appears
+// whole: a statement that fails leaves the file that was there and no new file beside it, one that passes replaces it.
 // Hostile: a missing folder, a FORMAT clause and a statement with no result set are refused (exit 2), with no file.
 // Source of truth: the view read by admin, `DESCRIBE` of the statement, and the Parquet magic `PAR1` (the Parquet
 // format specification).
@@ -795,12 +794,11 @@ async fn parquet_out_equals_rows() {
     let secrets = reader_secrets(&db).await;
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT number % 50, unhex(hex(SHA256(toString(number % 97)))), 1797000000 + number, \
              unhex(hex(SHA256(toString(number)))), unhex(repeat('cd', 64)), [['e', toString(number)], ['p']], \
              if(number % 3 = 0, '', concat('c', toString(number))), number % 1000, \
-             CAST(multiIf(number % 3 = 0, 'meta', number % 3 = 1, 'lean', 'full') AS Enum8('meta' = 10, 'lean' = 20, \
-             'full' = 30)), 20000 FROM numbers(10000)",
+             20000 FROM numbers(10000)",
         )
         .execute()
         .await
@@ -897,7 +895,6 @@ async fn parquet_out_equals_rows() {
         .into_iter()
         .map(|(n, t)| {
             let t = match n.as_str() {
-                "level" => "String".to_owned(),
                 "insert_day" => "Date32".to_owned(),
                 _ => t,
             };

@@ -9,6 +9,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::{Reject, admit};
 use std::collections::BTreeSet;
 
@@ -216,9 +217,9 @@ fn verdict_up_to(
     max_event_size: usize,
 ) -> Result<bigbrotr_core::verify::Admitted, Reject> {
     let r = fixtures::received(raw.as_bytes().to_vec()).unwrap();
-    let policy = KindPolicy::all(Level::Full);
+    let rule = Rule::all();
     let max = u32::try_from(max_event_size).unwrap();
-    admit(&r, &policy, max, |id| {
+    admit(&r, &rule, max, |id| {
         known.iter().find(|(k, _)| k == id).map(|(_, f)| *f)
     })
 }

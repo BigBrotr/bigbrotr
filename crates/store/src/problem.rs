@@ -32,7 +32,6 @@ impl Error {
             | Error::BackupRefused { .. }
             | Error::RestoreRefused { .. }
             | Error::KeepRule { .. }
-            | Error::PruneRefused { .. }
             | Error::MigrateRefused { .. }
             | Error::SqlRefused { .. } => 2,
             Error::Unreachable(_)
@@ -47,12 +46,7 @@ impl Error {
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
             | Error::RestoreFailed { .. }
-            | Error::PruneRunning { .. }
-            | Error::PruneNoRoom { .. }
-            | Error::PruneIndexIncomplete { .. }
-            | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
-            | Error::NotDeleted { .. }
             | Error::SchemaHeld { .. }
             | Error::Unproved { .. }
             | Error::LocatorRows { .. }
@@ -138,18 +132,6 @@ impl Error {
                     ],
                 );
             }
-            // The engine numbers its changes right from its start on.
-            Error::NotDeleted { .. } => {
-                return ProblemDoc::new(
-                    ProblemType::StoreUnavailable,
-                    "ClickHouse did not delete the rows".into(),
-                    self.to_string(),
-                    vec![
-                        "docker compose restart clickhouse".into(),
-                        "run the same command again: the prune goes on where it stopped".into(),
-                    ],
-                );
-            }
             Error::DiskSync { .. } => (
                 ProblemType::StoreUnavailable,
                 "the disk of the data did not take the rows",
@@ -169,7 +151,7 @@ impl Error {
             // Compose starts collect again, and that start loads a new dedupe map (docs/spec/collect.md#collect-fence).
             Error::CollectFenced => (
                 ProblemType::CollectFenced,
-                "collect lost its lock session while a prune or another collect changed the database",
+                "collect lost its lock session while another collect changed the database",
                 "docker compose ps -a collect",
             ),
             Error::CensusLocked => (
@@ -177,8 +159,7 @@ impl Error {
                 "another census holds this database",
                 "docker compose ps -a census",
             ),
-            // The same `import` again goes on from the checkpoint of its job row (docs/spec/collect.md#prune-pause,
-            // step 3).
+            // The same `import` again goes on from the checkpoint of its job row .
             Error::Import { .. } => (
                 ProblemType::ImportStopped,
                 "the import writes nothing more",
@@ -253,31 +234,6 @@ impl Error {
                     vec![fix.clone()],
                 );
             }
-            Error::PruneRefused { fix, .. } => (ProblemType::PruneRefused, "prune refused", fix),
-            Error::PruneRunning { .. } => (
-                ProblemType::PruneRunning,
-                "another prune runs on this database",
-                "bigbrotr doctor",
-            ),
-            Error::PruneNoRoom { fix, .. } => (
-                ProblemType::PruneNoRoom,
-                "the disk has no room for this prune",
-                fix,
-            ),
-            Error::PruneIndexIncomplete { fix, progress, .. } => {
-                return ProblemDoc::index_incomplete(
-                    "the prune cannot find its events now: a table that it reads is incomplete"
-                        .into(),
-                    self.to_string(),
-                    vec![fix.clone()],
-                    *progress,
-                );
-            }
-            Error::CollectNotStopped { fix, .. } => (
-                ProblemType::CollectNotStopped,
-                "a writer of the record did not stop for the prune",
-                fix,
-            ),
             Error::SchemaHeld { .. } => (
                 ProblemType::SchemaLocked,
                 "the old roles still hold the schema lock",
@@ -763,16 +719,6 @@ mod errors {
                 ],
             ),
             (
-                Error::NotDeleted { table: "events" },
-                ("store-unavailable", 503, 1),
-                "ClickHouse did not delete the rows",
-                own,
-                &[
-                    "docker compose restart clickhouse",
-                    "run the same command again: the prune goes on where it stopped",
-                ],
-            ),
-            (
                 Error::CollectLocked,
                 ("collect-locked", 503, 1),
                 "another collect holds this database",
@@ -782,7 +728,7 @@ mod errors {
             (
                 Error::CollectFenced,
                 ("collect-fenced", 503, 1),
-                "collect lost its lock session while a prune or another collect changed the database",
+                "collect lost its lock session while another collect changed the database",
                 own,
                 &["docker compose ps -a collect"],
             ),
@@ -944,54 +890,6 @@ mod errors {
                 },
                 ("not-found", 404, 4),
                 "no such backup",
-                own,
-                &["do this"],
-            ),
-            (
-                Error::PruneRefused {
-                    reason: text(),
-                    fix: fix(),
-                },
-                ("prune-refused", 400, 2),
-                "prune refused",
-                own,
-                &["do this"],
-            ),
-            (
-                Error::PruneRunning { detail: text() },
-                ("prune-running", 409, 1),
-                "another prune runs on this database",
-                own,
-                &["bigbrotr doctor"],
-            ),
-            (
-                Error::PruneNoRoom {
-                    detail: text(),
-                    fix: fix(),
-                },
-                ("prune-no-room", 507, 1),
-                "the disk has no room for this prune",
-                own,
-                &["do this"],
-            ),
-            (
-                Error::PruneIndexIncomplete {
-                    detail: text(),
-                    fix: fix(),
-                    progress: Some(0),
-                },
-                ("index-incomplete", 503, 1),
-                "the prune cannot find its events now: a table that it reads is incomplete",
-                own,
-                &["do this"],
-            ),
-            (
-                Error::CollectNotStopped {
-                    detail: text(),
-                    fix: fix(),
-                },
-                ("collect-not-stopped", 503, 1),
-                "a writer of the record did not stop for the prune",
                 own,
                 &["do this"],
             ),

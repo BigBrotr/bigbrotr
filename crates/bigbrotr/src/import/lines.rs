@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::host::in_cli_service;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::{self, HIDDEN_PATH, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{Access, Kind, Method, Received, RelayId};
@@ -107,7 +107,7 @@ pub(super) struct Batch {
 /// What a line must pass: the admission of collect.
 #[derive(Clone)]
 pub(super) struct Admission {
-    pub(super) policy: Arc<KindPolicy>,
+    pub(super) rule: Arc<Rule>,
     pub(super) max_event_size: u32,
     /// `admit` takes an event with its permit; the memory of an import is bound by its blocks.
     pub(super) pool: Pool,
@@ -200,7 +200,7 @@ impl Admission {
             recv_ms: 0,
             permit,
         };
-        match admit(&received, &self.policy, self.max_event_size, |_| None) {
+        match admit(&received, &self.rule, self.max_event_size, |_| None) {
             Ok(event) => {
                 let (seen, no_relay) = seen(&received.raw, self.now_ms, urls);
                 Ok(Right {

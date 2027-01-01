@@ -8,9 +8,7 @@ use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
-use bigbrotr_store::pg::rows::role_status::{
-    PRUNE_PAUSE, RESTARTS_MS, Role, RoleStatus, Sessions, State,
-};
+use bigbrotr_store::pg::rows::role_status::{RESTARTS_MS, Role, RoleStatus, Sessions, State};
 
 use super::stages::Collect;
 use super::{Rows, Runs, field};
@@ -66,8 +64,6 @@ pub const RESTARTED: &str = " restarted ";
 /// The names of collect and of maintain in the rows of the roles.
 pub const COLLECT: &str = "collect";
 pub const MAINTAIN: &str = "maintain";
-/// What holds a collect that stands still for a prune (docs/spec/collect.md#prune-pause).
-pub const PRUNE: &str = "prune";
 /// The name of the rule that judges a role as down, and of the one that judges it as late.
 pub const ROLE_DOWN: &str = "RoleDown";
 pub const ROLE_LATE: &str = "RoleLate";
@@ -75,7 +71,7 @@ pub const ROLE_LATE: &str = "RoleLate";
 /// What the row and the session of a role say of its process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Life {
-    /// It ticks, its operator stopped it, or a prune has it wait.
+    /// It ticks, or its operator stopped it.
     Well,
     /// Its process lives, and its last tick is older than 3 ticks: slow is not down.
     Late,
@@ -96,7 +92,7 @@ pub struct RoleRow {
     /// Its session is young and its tick old: a start that has given no tick. It proves nothing yet: a role can end at
     /// each start, before its first tick.
     pub starts: bool,
-    /// What holds a role that does not tick, when it is known: a stage, by a row, or `PRUNE`, by its lock.
+    /// The stage that holds a role that does not tick, when a row names it.
     pub held_by: Option<&'static str>,
     /// `EngineDown` fires and the first tick of the role needs ClickHouse: it can be late for as long as that lasts, and
     /// its restart mends nothing.
@@ -111,18 +107,13 @@ impl RoleRow {
     /// The one judgement of a role from its row and its session (docs/spec/flow.md#alerts); its restarts are apart.
     pub fn life(&self) -> Life {
         let most = if self.no_row { FIRST_TICK_MS } else { STALE_MS };
-        if self.stopped || self.waits() || self.age_ms <= most {
+        if self.stopped || self.age_ms <= most {
             Life::Well
         } else if self.alive && (self.engine_down || self.age_ms <= LATE_MS) {
             Life::Late
         } else {
             Life::Down
         }
-    }
-
-    /// A prune has the role stand still, however long it takes, and its process lives.
-    pub fn waits(&self) -> bool {
-        self.held_by == Some(PRUNE)
     }
 
     /// `collect late 47 s: a write takes long`, for a role that is late or was for too long.
@@ -232,14 +223,12 @@ fn made_now(rows: &Rows, now_ms: i64) -> Option<i64> {
 }
 
 /// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`; or
-/// the installation is that new. A collect that waits for a prune has a new session at each look, so its session is no
-/// start.
+/// the installation is that new.
 pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool {
     let live = &rows.sessions.live;
     let started = live.get(writer.name()).copied().flatten().map(unix_ms);
     let starts = started.is_some_and(|at_ms| first_moments(at_ms, now_ms));
-    let waits = writer == Service::Collect && live.contains_key(PRUNE_PAUSE);
-    !waits && (starts || made_now(rows, now_ms).is_some())
+    starts || made_now(rows, now_ms).is_some()
 }
 
 /// Every role that the file runs as the rules and `status` judge it at `now_ms`: collect from its
@@ -254,10 +243,7 @@ pub fn roles(rows: &Rows, runs: Runs, collect: Option<&Collect>, now_ms: i64) ->
         c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms))
     });
     let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
-    // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none
-    // (docs/spec/collect.md#prune-pause). With an old one it hangs, and the prune is no excuse for it.
     let alive = rows.sessions.live.contains_key(COLLECT);
-    let prunes = alive && age_ms <= LATE_MS && rows.sessions.live.contains_key(PRUNE_PAUSE);
     let holds = [ENGINE_DOWN, CLICKHOUSE_BUSY];
     let fires = |a: &Alert| holds.contains(&a.alert.as_str()) && a.state == AlertState::Firing;
     let mut roles: Vec<RoleRow> = runs
@@ -267,13 +253,8 @@ pub fn roles(rows: &Rows, runs: Runs, collect: Option<&Collect>, now_ms: i64) ->
             age_ms,
             alive,
             no_row: collect.is_none(),
-            // The session of a collect that waits for a prune is always young, and the wait is a sign of life.
-            starts: !prunes && starts(&rows.sessions, COLLECT, collect.map(|c| c.at_ms), now_ms),
-            held_by: if prunes {
-                Some(PRUNE)
-            } else {
-                held.then_some(CHAIN)
-            },
+            starts: starts(&rows.sessions, COLLECT, collect.map(|c| c.at_ms), now_ms),
+            held_by: held.then_some(CHAIN),
             engine_down: rows.alerts.iter().any(fires),
             stopped: collect.is_some_and(|c| c.stopped),
             restarts: restarts(&rows.sessions, COLLECT, now_ms),

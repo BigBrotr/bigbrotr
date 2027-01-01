@@ -68,9 +68,9 @@ async fn events(db: &TempDb, first: &str, months: u32, each: u32) {
     let mut month = Date::parse_month(first).unwrap();
     for _ in 0..months {
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT 1, unhex(repeat('07', 32)), {} + number, randomFixedString(32), '', [], \
-             randomPrintableASCII(1000), 1000, 'full', {} FROM numbers({each})",
+             randomPrintableASCII(1000), 1000, {} FROM numbers({each})",
             start_of(month),
             month.days()
         );

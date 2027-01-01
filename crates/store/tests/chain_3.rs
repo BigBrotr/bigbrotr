@@ -5,9 +5,9 @@
 
 mod chain_common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use bigbrotr_core::{Event, Level, RelayId};
+use bigbrotr_core::{Event, RelayId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
@@ -280,7 +280,7 @@ mod chain {
 
     #[derive(Clone, Debug)]
     struct Cover {
-        /// Indexes into the pool; an index already stored comes back as a richer row of a stored id.
+        /// Indexes into the pool; an index already stored comes back as a copy of a stored id.
         events: Vec<usize>,
         day: u8,
         /// The step whose right is revoked for the first commit.
@@ -297,9 +297,9 @@ mod chain {
     }
 
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
-    // and no other row. The epochs: new bodies of two months; no body; richer rows of stored ids beside new ones, one that
-    // failed at `events` first and was sent again. Source of truth: the `batch` rows and the `events` rows read by SQL: each epoch seals on a day of its own,
-    // a new body here is lean with that day as `insert_day`, and a full row is a richer one of the third epoch.
+    // and no other row. The epochs: new bodies of two months; no body; new bodies beside a copy of a stored one, which
+    // failed at `events` first and were sent again. Source of truth: the `batch` rows and the `events` rows read by SQL: each
+    // epoch seals on a day of its own, which is the `insert_day` of its bodies.
     #[tokio::test]
     async fn by_arrival_has_each_body() {
         let db = TempDb::without_fsync().await;
@@ -311,7 +311,7 @@ mod chain {
         }
         let ch = db.clickhouse();
         let mut w = db.writer().await;
-        for (number, new, richer) in [
+        for (number, new, known) in [
             (1, &events[..5], &events[..0]),
             (2, &[], &[]),
             (3, &events[5..], &events[..3]),
@@ -319,11 +319,10 @@ mod chain {
             let mut epoch = testkit::epoch(number);
             let sealed = seal_of(u8::try_from(number).unwrap());
             for e in new {
-                epoch.push(known_copy_at(e, relays[0], 1, Level::Lean), Seen::New);
+                epoch.push(known_copy(e, relays[0], 1), Seen::New);
             }
-            for e in richer {
-                let insert_day = u16::try_from(seal_of(1) / 86_400_000).unwrap();
-                epoch.push_stored(known_copy_at(e, relays[0], 1, Level::Full), insert_day);
+            for e in known {
+                epoch.push(known_copy(e, relays[0], 1), Seen::Unsure);
             }
             testkit::seal(&mut epoch, sealed, sealed - 1_000);
             if number == 3 {
@@ -347,10 +346,9 @@ mod chain {
         for (epoch, insert_day) in batch {
             let rows: Vec<(String, u16, u64, String)> = ch
                 .query(&format!(
-                    "SELECT {columns} FROM events WHERE level = 'lean' AND insert_day = ? OR level = 'full' AND ? = 3"
+                    "SELECT {columns} FROM events WHERE insert_day = ?"
                 ))
                 .bind(insert_day)
-                .bind(epoch)
                 .fetch_all()
                 .await
                 .unwrap();
@@ -358,7 +356,7 @@ mod chain {
             want.extend(rows.into_iter().map(|(i, k, c, p)| (epoch, i, k, c, p)));
         }
         want.sort();
-        assert_eq!(want.len(), 9 + 3);
+        assert_eq!(want.len(), 9);
         let mut found: Vec<(u64, String, u16, u64, String)> = ch
             .query("SELECT epoch, hex(id8), kind, created_at, hex(pk4) FROM by_arrival WHERE epoch > 0")
             .fetch_all()
@@ -368,39 +366,34 @@ mod chain {
         assert_eq!(found, want);
     }
 
-    // Property: over 200 random epochs (new bodies and richer rows of stored ids, on 6 insert days, a right revoked at
+    // Property: over 200 random epochs (new bodies and copies of stored ones, on 6 insert days, a right revoked at
     // a random step), every `events` row has its row in each locator, and no locator has a row of an event that `events`
     // does not hold: the `ANTI JOIN` of `events` with `ids` and with two lists of each event is empty on both sides.
-    // Source of truth: the rows read by SQL and the locator rules of docs/spec/data.md#locators (every body row, a richer one included).
+    // Source of truth: the rows read by SQL and the rule that every body has its row in each locator.
     #[test]
     fn locators_cover_every_body() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        // Lean bodies first: the second copy of an id is its full, richer row.
         let pool = synthetic(POOL);
         let db = rt.block_on(TempDb::without_fsync());
         let relays = rt.block_on(relays(&db, 2));
         let mut w = rt.block_on(db.writer());
-        let mut stored: HashMap<usize, u16> = HashMap::new();
+        let mut stored: HashSet<usize> = HashSet::new();
         let mut runner = TestRunner::deterministic();
         let strategy = cover();
-        let mut richer = 0;
         for number in 1..=200u64 {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("epoch {number}: {c:?}");
             let mut epoch = testkit::epoch(number);
             let sealed = seal_of(c.day);
             for &i in &c.events {
-                let e = &pool[i];
-                match stored.get(&i) {
-                    Some(&insert_day) => {
-                        epoch.push_stored(copy_at(e, relays[0], Level::Full), insert_day);
-                        richer += 1;
-                    }
-                    None => epoch.push(copy_at(e, relays[1], Level::Lean), Seen::New),
-                }
+                let (relay, seen) = match stored.contains(&i) {
+                    true => (relays[0], Seen::Unsure),
+                    false => (relays[1], Seen::New),
+                };
+                epoch.push(known_copy(&pool[i], relay, 1), seen);
             }
             testkit::seal(&mut epoch, sealed, sealed - 1_000);
             rt.block_on(async {
@@ -417,12 +410,8 @@ mod chain {
                         .unwrap_or_else(|e| panic!("{at}: {e}"));
                 }
             });
-            let insert_day = u16::try_from(sealed.div_euclid(86_400_000)).unwrap();
-            for &i in &c.events {
-                stored.entry(i).or_insert(insert_day);
-            }
+            stored.extend(&c.events);
         }
-        assert!(richer > 0, "no richer row");
         rt.block_on(async {
             // The prefixes as FixedString, the type of the locator column: a JOIN key of FixedString and String is
             // compared as String, and that cast drops the trailing zero bytes, so an id whose 8th byte is 0 would
@@ -459,7 +448,7 @@ mod chain {
     }
 
     // Property: an epoch whose `events` or `copy_changes` insert failed and was sent again adds every row of that table to
-    // `repeats.rows` of its partition, in the transaction of W; a body of a stored id adds 1; a failed transaction adds
+    // `repeats.rows` of its partition, in the transaction of W; a failed transaction adds
     // nothing, and a step that the engine acknowledged adds nothing. Source of truth: docs/spec/data.md#compaction and
     // the partitions of the rows the test sent, computed here from `created_at`.
     #[tokio::test]
@@ -508,98 +497,6 @@ mod chain {
                 "{table}"
             );
         }
-        // No fault: nothing repeats. A richer body of a stored id: 1 in its partition.
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 1).await;
-        let mut w = db.writer().await;
-        let e = &events[0];
-        let mut first = testkit::epoch(1);
-        first.push(copy_at(e, relays[0], Level::Lean), Seen::New);
-        testkit::seal(&mut first, SEAL_MS, W_MS);
-        w.commit(&first).await.unwrap();
-        assert_eq!(repeats(&db).await, []);
-        let mut second = testkit::epoch(2);
-        second.push_stored(copy_at(e, relays[0], Level::Full), SEAL_DAY);
-        testkit::seal(&mut second, SEAL_MS, W_MS);
-        w.commit(&second).await.unwrap();
-        assert_eq!(repeats(&db).await, [("events".to_owned(), 202_311, 1)]);
-    }
-
-    // Property: a richer body of a stored id adds 1 to the richer rows of its kind, in the transaction of W: a commit that
-    // failed in ClickHouse or in the transaction adds nothing, and the epoch counts once when it is sent again, also after
-    // its ack. A new id and a second copy of the id in one epoch add nothing. Source of truth:
-    // docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
-    #[tokio::test]
-    async fn richer_rows_are_counted() {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 2).await;
-        let mut w = db.writer().await;
-        let mut events = synthetic(6);
-        for (e, kind) in events.iter_mut().zip([5, 5, 5, 7, 62, 5]) {
-            e.kind = bigbrotr_core::Kind(kind);
-            e.id = e.computed_id();
-        }
-        let mut poorer = testkit::epoch(1);
-        for e in &events[..5] {
-            poorer.push(known_copy_at(e, relays[0], 1, Level::Meta), Seen::New);
-        }
-        testkit::seal(&mut poorer, SEAL_MS, W_MS);
-        w.commit(&poorer).await.unwrap();
-        let counted = async || -> Vec<(i32, i64)> {
-            let sql = "SELECT kind, rows FROM richer_rows ORDER BY kind";
-            let rows = db.postgres().query(sql, &[]).await.unwrap();
-            rows.iter().map(|r| (r.get(0), r.get(1))).collect()
-        };
-
-        let mut richer = testkit::epoch(2);
-        richer.push_stored(
-            known_copy_at(&events[0], relays[0], 1, Level::Full),
-            SEAL_DAY,
-        );
-        richer.push_stored(
-            known_copy_at(&events[0], relays[1], 1, Level::Full),
-            SEAL_DAY,
-        );
-        richer.push_stored(
-            known_copy_at(&events[3], relays[0], 1, Level::Full),
-            SEAL_DAY,
-        );
-        richer.push_stored(
-            known_copy_at(&events[4], relays[0], 1, Level::Full),
-            SEAL_DAY,
-        );
-        richer.push(
-            known_copy_at(&events[5], relays[0], 1, Level::Full),
-            Seen::New,
-        );
-        testkit::seal(&mut richer, SEAL_MS + 86_400_000, W_MS);
-        for step in ["events", "ids", "batch"] {
-            refuse(&db, step).await;
-            assert!(w.commit(&richer).await.is_err(), "{step}");
-            assert_eq!(counted().await, [], "{step}");
-            allow(&db, step).await;
-        }
-        for _ in 0..2 {
-            w.commit(&richer).await.unwrap();
-            assert_eq!(counted().await, [(5, 1), (7, 1), (62, 1)]);
-        }
-        let row = "SELECT concat(toString(level), ' ', toString(insert_day)) FROM events FINAL WHERE id = unhex(?)";
-        let row: String = db
-            .clickhouse()
-            .query(row)
-            .bind(id_hex(&events[0]))
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(row, format!("full {SEAL_DAY}"));
-
-        let mut next = testkit::epoch(3);
-        for e in &events[1..3] {
-            next.push_stored(known_copy_at(e, relays[0], 1, Level::Full), SEAL_DAY);
-        }
-        testkit::seal(&mut next, SEAL_MS + 86_400_000, W_MS);
-        w.commit(&next).await.unwrap();
-        assert_eq!(counted().await, [(5, 3), (7, 1), (62, 1)]);
     }
 
     /// The rows of an id in `events` and in the lists of its tags as `columns` of each, in order.
@@ -613,150 +510,67 @@ mod chain {
         rows.fetch_all().await.unwrap()
     }
 
-    // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in `events`, and its rows in
-    // `lists`, at any level, also when the stored rows wait for a merge and when the id was made richer
-    // before; at the stored level or below it, or of a lowered row, it changes no stored value. It is a richer row when
-    // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
-    // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
-    // the epoch and add nothing. Source of truth: docs/spec/data.md#events ("`insert_day` of a stored id"),
-    // docs/spec/statistics.md#richer-rows, and the bodies that the test sent.
+    // Property: a copy of a stored event that came `Unsure` changes no row of it, in `events` or in `lists`, also when its
+    // epoch failed and is sent again; an event that is new, and one that left the record, get the day of the epoch. Source
+    // of truth: the rows before, and the days on which the epochs were sealed.
     #[tokio::test]
     async fn unsure_copy_keeps_first_day() {
         const DAY_MS: i64 = 86_400_000;
         let db = TempDb::without_fsync().await;
         let r = relays(&db, 2).await;
         let mut w = db.writer().await;
-        let mut ev = synthetic(10);
+        let mut ev = synthetic(3);
         for e in &mut ev {
-            e.kind = bigbrotr_core::Kind(5);
             e.tags = vec![vec!["e".to_owned(), "target".to_owned()]];
             e.id = e.computed_id();
         }
-        let epoch = |number: u64, copies: &[(usize, usize, Level, Seen)]| {
-            let mut epoch = testkit::epoch(number);
-            for &(i, relay, level, seen) in copies {
-                epoch.push(known_copy_at(&ev[i], r[relay], 1, level), seen);
-            }
-            epoch
+        let [stays, left, new] = &ev[..] else {
+            unreachable!("three events")
         };
-        let mut first = epoch(
-            1,
-            &[
-                (0, 0, Level::Lean, Seen::New),
-                (1, 0, Level::Meta, Seen::New),
-                (2, 0, Level::Full, Seen::New),
-                (3, 0, Level::Lean, Seen::New),
-                (4, 0, Level::Lean, Seen::New),
-                (5, 0, Level::Full, Seen::New),
-                (8, 0, Level::Lean, Seen::New),
-                (9, 0, Level::Full, Seen::New),
-            ],
-        );
+        let mut first = testkit::epoch(1);
+        for e in [stays, left] {
+            first.push(known_copy(e, r[0], 1), Seen::New);
+        }
         testkit::seal(&mut first, SEAL_MS, W_MS);
         w.commit(&first).await.unwrap();
-        // The id 5 as a prune leaves it.
         for (table, key) in [("events", "id"), ("lists", "id4")] {
-            admin(
-                &db,
-                &format!(
-                    "ALTER TABLE {table} DELETE WHERE {key} = substring(unhex('{}'), 1, length({key})) \
-                     SETTINGS mutations_sync = 2",
-                    id_hex(&ev[5])
-                ),
-            )
-            .await;
+            let id = format!("substring(unhex('{}'), 1, length({key}))", id_hex(left));
+            admin(&db, &format!("DELETE FROM {table} WHERE {key} = {id}")).await;
         }
-        db.lower(&ev[9].id).await;
         stop_merges(&db).await;
         let kept = async |e: &Event| {
-            let row = "hex(toString(tuple(*, ver))) FROM events FINAL";
-            body_rows(&db, e, row, "hex(toString(tuple(*))) FROM lists FINAL").await
+            let row = "hex(toString(tuple(*, ver))) FROM events";
+            body_rows(&db, e, row, "hex(toString(tuple(*))) FROM lists").await
         };
-        let unchanged = [&ev[2], &ev[3], &ev[9]];
-        let mut before = Vec::new();
-        for e in unchanged {
-            before.push(kept(e).await);
-        }
+        let before = kept(stays).await;
 
-        let mut second = epoch(
-            2,
-            &[
-                (0, 0, Level::Full, Seen::Unsure),
-                (1, 0, Level::Lean, Seen::Unsure),
-                (2, 0, Level::Lean, Seen::Unsure),
-                (3, 0, Level::Lean, Seen::Unsure),
-                (4, 0, Level::Lean, Seen::New),
-                (4, 1, Level::Full, Seen::Unsure),
-                (5, 0, Level::Full, Seen::Unsure),
-                (6, 0, Level::Full, Seen::Unsure),
-                (7, 0, Level::Full, Seen::New),
-                (8, 1, Level::Full, Seen::Unsure),
-                (9, 0, Level::Full, Seen::Unsure),
-            ],
-        );
-        second.push_stored(known_copy_at(&ev[8], r[0], 1, Level::Full), SEAL_DAY);
+        let mut second = testkit::epoch(2);
+        for e in [stays, left, new] {
+            second.push(known_copy(e, r[1], 1), Seen::Unsure);
+        }
         testkit::seal(&mut second, SEAL_MS + DAY_MS, W_MS);
-        let richer = "SELECT coalesce(sum(rows), 0)::bigint FROM richer_rows";
         for step in ["events", "copy_changes", "batch"] {
             refuse(&db, step).await;
             assert!(w.commit(&second).await.is_err(), "{step}");
-            assert_eq!(pg_count(&db, richer).await, 0, "{step}");
             allow(&db, step).await;
         }
         w.commit(&second).await.unwrap();
-        let added = pg_count(&db, richer).await;
-        // The rows of the id 1 at `meta` and at `lean` are not merged.
-        let mut third = epoch(3, &[(1, 0, Level::Full, Seen::Unsure)]);
-        testkit::seal(&mut third, SEAL_MS + 2 * DAY_MS, W_MS);
-        w.commit(&third).await.unwrap();
-        let added = (added, pg_count(&db, richer).await);
-
-        for merged in [false, true] {
-            for (i, (level, day)) in [
-                ("full", SEAL_DAY),
-                ("full", SEAL_DAY),
-                ("full", SEAL_DAY),
-                ("lean", SEAL_DAY),
-                ("full", SEAL_DAY),
-                ("full", SEAL_DAY + 1),
-                ("full", SEAL_DAY + 1),
-                ("full", SEAL_DAY + 1),
-                ("full", SEAL_DAY),
-                ("meta", SEAL_DAY),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let days = "DISTINCT toString(insert_day) FROM events";
-                let tags = "DISTINCT concat(toString(name), ' ', value) FROM lists";
-                let day = day.to_string();
-                assert_eq!(
-                    body_rows(&db, &ev[i], days, tags).await,
-                    [&day, "e target"],
-                    "id {i}, merged: {merged}"
-                );
-                let row = "concat(toString(level), ' ', toString(insert_day)) FROM events FINAL";
-                let kept = body_rows(&db, &ev[i], row, "'' FROM lists").await;
-                assert_eq!(kept.last(), Some(&format!("{level} {day}")), "id {i}");
-            }
-            for (e, before) in unchanged.into_iter().zip(&before) {
-                assert_eq!(&kept(e).await, before, "merged: {merged}");
-            }
-            for table in ["events", "lists"] {
-                admin(&db, &format!("SYSTEM START MERGES {table}")).await;
-                admin(&db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
-            }
+        assert_eq!(kept(stays).await, before);
+        for (e, day) in [(stays, SEAL_DAY), (left, SEAL_DAY + 1), (new, SEAL_DAY + 1)] {
+            let days = "DISTINCT toString(insert_day) FROM events";
+            let tags = "DISTINCT concat(toString(name), ' ', value) FROM lists";
+            let rows = body_rows(&db, e, days, tags).await;
+            assert_eq!(rows, [day.to_string(), "e target".to_owned()]);
         }
-        assert_eq!(added, (4, 5));
     }
 
-    /// The reads of the `Unsure` keys that the user `collect` started in this database (the fallback read with the level,
-    /// docs/spec/collect.md#dedupe-map), as the admin user reads `system.query_log`; `n` must be there. A `QueryStart`
+    /// The reads of the `Unsure` keys that the user `collect` started in this database (the read of what is
+    /// stored), as the admin user reads `system.query_log`; `n` must be there. A `QueryStart`
     /// row is logged before the answer, so a read that answered is never missing.
     async fn key_reads(db: &TempDb, n: usize) -> usize {
         db.query_log::<String>(
             "SELECT query_id FROM system.query_log WHERE current_database = ? AND endsWith(user, '_collect') \
-             AND type = 'QueryStart' AND startsWith(query, 'SELECT id, max(level) AS level, min(insert_day) AS insert_day')",
+             AND type = 'QueryStart' AND startsWith(query, 'SELECT id FROM events')",
             n,
         )
         .await
@@ -785,9 +599,8 @@ mod chain {
             .unwrap();
     }
 
-    // Property: a copy that came `Unsure` of an id that `events` holds at the same level or a richer one adds its
-    // copy and no row of a body, in `events` or in a table that has a row for each body, so no second arrival; one
-    // that is richer than the stored row is written with the first insert day, and arrives again. The chain gives the totals since it started in `Ack::unsure`.
+    // Property: a copy that came `Unsure` of an id that `events` holds adds its
+    // copy and no row of a body, in `events` or in a table that has a row for each body, so no second arrival. The chain gives the totals since it started in `Ack::unsure`.
     // `Unsure` bodies of 3 stored keys and of 2 new ones, the two kinds in one epoch too. `events` gets one read of an
     // epoch with an `Unsure` body that is stored, and none of another one. Source of truth: the copies sent here, the rows by SQL with the merges of
     // `events` stopped, and ClickHouse's own `system.query_log`.
@@ -799,8 +612,7 @@ mod chain {
         let events = synthetic(8);
         let (stored, new) = (&events[..3], &events[3..5]);
         let mut run = Run::start_hot(&db, CLOCK0, ROOM, Hot::Every).await;
-        let item =
-            |e: &Event, relay, level, seen| Item::Copy(copy_at(e, r[relay], level), seen, permit());
+        let item = |e: &Event, relay, seen| Item::Copy(known_copy(e, r[relay], 1), seen, permit());
         // The epochs, each with the copies it gets, and the totals after it: the ids of `events`, and the `Unsure`
         // copies of a stored one.
         type Copies<'a> = Vec<(&'a Event, Seen)>;
@@ -824,15 +636,11 @@ mod chain {
             let unsure = copies.iter().filter(|(_, s)| *s == Seen::Unsure).count();
             for (e, seen) in copies {
                 let relay = usize::from(seen == Seen::Unsure);
-                run.send(item(e, relay, Level::Full, seen)).await;
+                run.send(item(e, relay, seen)).await;
             }
             let ack = run.epoch().await;
             asked += u64::try_from(unsure).unwrap();
-            let want = UnsureBodies {
-                asked,
-                known,
-                repeated: 0,
-            };
+            let want = UnsureBodies { asked, known };
             assert_eq!(ack.unsure, want, "epoch {n}");
             for table in ["events", "by_arrival", "ids"] {
                 let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
@@ -845,28 +653,11 @@ mod chain {
             found = known;
             assert_eq!(key_reads(&db, reads).await, reads, "epoch {n}");
         }
-        // Richer than the stored row: the body is written over it.
-        run.send(item(&events[6], 0, Level::Lean, Seen::New)).await;
-        run.epoch().await;
-        run.send(item(&events[6], 1, Level::Full, Seen::Unsure))
-            .await;
-        // The read of a later epoch is in the log: the epochs with no stored body logged none before it.
-        let ack = run.epoch().await;
-        assert_eq!((ack.unsure.known, ack.unsure.repeated), (3, 1));
-        assert_eq!(repeated_rows(&db).await, 1);
-        // The leaner body and the richer one are two arrivals.
-        let arrivals = ch_count(&db, "SELECT count() FROM by_arrival").await;
-        assert_eq!(arrivals, 8);
-        assert_eq!(events_repeats(&db).await, 1);
-        assert_eq!(key_reads(&db, reads + 1).await, reads + 1);
-        let lean = "SELECT count() FROM events FINAL WHERE level != 'full'";
-        assert_eq!(ch_count(&db, lean).await, 0);
         run.stop().await;
     }
 
     // Property: copies of one id in one epoch are one body row, counted once: two `Unsure` copies of a stored id add
-    // 1; a `New` full copy and an `Unsure` lean copy of a stored id add 1 in either order (the row is unsure when one
-    // copy is, whichever copy gives the row); two `Unsure` copies, or an `Unsure` and a `New` copy, of a new id add 0.
+    // 1; a `New` copy and an `Unsure` copy of a stored id add 1 in either order; two `Unsure` copies, or an `Unsure` and a `New` copy, of a new id add 0.
     // The copies are of a cold month, so they reach the epoch from a cold buffer. No id has a second row. Source of
     // truth: `events` by SQL with merges stopped, and the rule of docs/spec/data.md#events (one row per id).
     #[tokio::test]
@@ -877,35 +668,33 @@ mod chain {
         let ev = synthetic(5);
         // The clock of 2026-12: the month of `synthetic`, 2023-11, is cold.
         let mut run = Run::start(&db, CLOCK0, ROOM).await;
-        let item =
-            |e: &Event, relay, level, seen| Item::Copy(copy_at(e, relay, level), seen, permit());
+        let item = |e: &Event, relay, seen| Item::Copy(known_copy(e, relay, 1), seen, permit());
         for e in [&ev[0], &ev[1], &ev[2]] {
-            run.send(item(e, r[0], Level::Full, Seen::New)).await;
+            run.send(item(e, r[0], Seen::New)).await;
         }
         // A cold buffer goes out once its first row waited 300 s.
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
         assert_eq!((ack.unsure.known, repeated_rows(&db).await), (0, 0));
-        for (e, relay, level, seen) in [
-            (&ev[0], r[0], Level::Full, Seen::Unsure),
-            (&ev[0], r[1], Level::Full, Seen::Unsure),
-            (&ev[1], r[0], Level::Full, Seen::New),
-            (&ev[1], r[1], Level::Lean, Seen::Unsure),
-            (&ev[2], r[0], Level::Lean, Seen::Unsure),
-            (&ev[2], r[1], Level::Full, Seen::New),
-            (&ev[3], r[0], Level::Full, Seen::Unsure),
-            (&ev[3], r[1], Level::Full, Seen::Unsure),
-            (&ev[4], r[0], Level::Full, Seen::Unsure),
-            (&ev[4], r[1], Level::Full, Seen::New),
+        for (e, relay, seen) in [
+            (&ev[0], r[0], Seen::Unsure),
+            (&ev[0], r[1], Seen::Unsure),
+            (&ev[1], r[0], Seen::New),
+            (&ev[1], r[1], Seen::Unsure),
+            (&ev[2], r[0], Seen::Unsure),
+            (&ev[2], r[1], Seen::New),
+            (&ev[3], r[0], Seen::Unsure),
+            (&ev[3], r[1], Seen::Unsure),
+            (&ev[4], r[0], Seen::Unsure),
+            (&ev[4], r[1], Seen::New),
         ] {
-            run.send(item(e, relay, level, seen)).await;
+            run.send(item(e, relay, seen)).await;
         }
         run.settle().await;
         let cold = run.cold.borrow().relays.clone();
         assert!(r.iter().all(|r| cold.contains_key(r)), "{cold:?}");
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
         assert_eq!((ack.unsure.known, repeated_rows(&db).await), (3, 0));
-        run.send(item(&ev[0], r[0], Level::Full, Seen::Unsure))
-            .await;
+        run.send(item(&ev[0], r[0], Seen::Unsure)).await;
         let ack = run.epoch_at(run.clock.now() + 301_000).await;
         assert_eq!((ack.unsure.known, repeated_rows(&db).await), (4, 0));
         run.stop().await;
@@ -961,8 +750,7 @@ mod chain {
     }
 
     // Property: `seen` holds each acknowledged epoch once: the bodies whose id no epoch before stored,
-    // and each relay with a copy. A richer body of a stored id, of an import (`push_stored`) or of an `Unsure`
-    // copy, is written and is no new event. An epoch whose transaction failed after its rows were on disk, and one sent
+    // and each relay with a copy. An epoch whose transaction failed after its rows were on disk, and one sent
     // again after its acknowledgement, count once; a writer that opens later goes on from the stored values. The next
     // day moves the count of the day, and a day before it (the clock was set back) starts both again. Source of truth:
     // the copies written here, by hand, and docs/spec/data.md#postgresql (`seen`).
@@ -977,7 +765,7 @@ mod chain {
         let epoch = |n: u64, at_ms: i64, copies: &[(usize, usize, Seen)]| {
             let mut e = testkit::epoch(n);
             for &(event, relay, seen) in copies {
-                e.push(copy_at(&ev[event], r[relay], Level::Lean), seen);
+                e.push(known_copy(&ev[event], r[relay], 1), seen);
             }
             testkit::seal(&mut e, at_ms, at_ms);
             e
@@ -1021,17 +809,6 @@ mod chain {
             .unwrap();
         assert_eq!(read(next).await, (4, 3, [1, 3, 0]));
 
-        let mut raised = testkit::epoch(4);
-        raised.push_stored(copy_at(&ev[1], r[0], Level::Full), SEAL_DAY);
-        raised.push(copy_at(&ev[0], r[0], Level::Full), Seen::Unsure);
-        testkit::seal(&mut raised, next, next);
-        w.commit(&raised).await.unwrap();
-        let full = format!(
-            "SELECT count() FROM events FINAL WHERE level = 'full' AND insert_day = {SEAL_DAY}"
-        );
-        assert_eq!(ch_count(&db, &full).await, 2);
-        assert_eq!(read(next).await, (4, 3, [1, 3, 0]));
-
         w.commit(&epoch(5, next + DAY_MS, &[])).await.unwrap();
         assert_eq!(read(next + DAY_MS).await, (4, 3, [0, 1, 0]));
         w.commit(&epoch(6, SEAL_MS, &[(4, 0, Seen::New)]))
@@ -1059,7 +836,7 @@ mod chain {
         };
         let commit = async |w: &mut bigbrotr_store::writer::Writer, n: usize, relay: RelayId| {
             let mut e = testkit::epoch(u64::try_from(n).unwrap());
-            e.push(copy_at(&ev[n], relay, Level::Lean), Seen::New);
+            e.push(known_copy(&ev[n], relay, 1), Seen::New);
             testkit::seal(&mut e, SEAL_MS, SEAL_MS);
             w.commit(&e).await.unwrap();
         };
@@ -1190,9 +967,9 @@ mod chain {
         for (table, rows) in [
             (
                 "events",
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                  SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
-                 toFixedString('', 64), [], '', 0, 'meta', 20796",
+                 toFixedString('', 64), [], '', 0, 20796",
             ),
             (
                 "by_arrival",
@@ -1312,7 +1089,10 @@ mod chain {
                 "ids",
                 "copy_changes",
                 "readings",
-                "relay_urls"
+                "relay_urls",
+                "tray_copy_changes",
+                "tray_events",
+                "tray_readings",
             ])
         );
     }

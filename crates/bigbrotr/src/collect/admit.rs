@@ -826,10 +826,10 @@ impl Stage {
             self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
             if known.contains(&p.copy.event().id) {
                 let seen = write_map(&self.map).stored(&p.copy);
-                self.send_copy(p, seen, None, By::Read)?;
+                self.send_copy(p, seen, By::Read)?;
             } else {
                 let seen = self.enter(&p);
-                self.send_copy(p, seen, None, By::Absent)?;
+                self.send_copy(p, seen, By::Absent)?;
             }
             self.waited(of);
         }
@@ -859,7 +859,7 @@ impl Stage {
     /// of this verified signature when it had none) and goes to the chain.
     fn write(&mut self, p: Pending, by: By) -> Result<(), Closed> {
         let seen = self.enter(&p);
-        self.send_copy(p, seen, None, by)
+        self.send_copy(p, seen, by)
     }
 
     /// The tag of an id that enters the map now.
@@ -889,15 +889,8 @@ impl Stage {
     /// reading alone.
     ///
     /// The permit goes with it: it holds the bytes of the rows until their epoch is acknowledged, or until they are written
-    /// when they wait in a cold buffer while the total holds. `raised`: the insert day of the poorer stored row that this
-    /// body makes richer.
-    fn send_copy(
-        &mut self,
-        p: Pending,
-        seen: Seen,
-        raised: Option<u16>,
-        by: By,
-    ) -> Result<(), Closed> {
+    /// when they wait in a cold buffer while the total holds.
+    fn send_copy(&mut self, p: Pending, seen: Seen, by: By) -> Result<(), Closed> {
         let now = self.clock.now_ms();
         let how = by.decided(seen);
         let e = p.copy.event();
@@ -941,13 +934,12 @@ impl Stage {
                 return Ok(());
             }
         }
-        let item = match (raised, seen, by) {
-            (Some(day), ..) => Item::Raised(p.copy, day, p.permit),
-            // No read checked it: the chain reads whether `events` holds its body.
-            (None, Seen::New, By::Unchecked) => Item::Copy(p.copy, Seen::Unsure, p.permit),
-            (None, ..) => Item::Copy(p.copy, seen, p.permit),
+        // No read checked it: the chain reads whether `events` holds its body.
+        let seen = match (seen, by) {
+            (Seen::New, By::Unchecked) => Seen::Unsure,
+            (seen, _) => seen,
         };
-        self.send(item)
+        self.send(Item::Copy(p.copy, seen, p.permit))
     }
 
     /// The queue of the known read on its gauge, and the copies that wait to the tally. The first in line of each list is

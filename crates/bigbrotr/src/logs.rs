@@ -249,7 +249,7 @@ mod tests {
         for role in [true, false] {
             let got = text(LevelFilter::INFO, role, || {
                 let job =
-                    tracing::info_span!(target: "bigbrotr", "job", name = "prune", id = 1_u64);
+                    tracing::info_span!(target: "bigbrotr", "job", name = "rebuild", id = 1_u64);
                 let _j = job.enter();
                 job.record("id", 7_u64);
                 tracing::warn!(target: "bigbrotr", zebra = 1_u64, level = "fake", apple = true, "a \"name\"");
@@ -261,8 +261,8 @@ mod tests {
                 .map(|l| l.split_at(24).1)
                 .collect();
             let want = [
-                r#"","level":"warn","msg":"a \"name\"","target":"bigbrotr","zebra":1,"apple":true,"job.name":"prune","job.id":7}"#,
-                r#"","level":"error","msg":"","target":"bigbrotr","job.name":"prune","job.id":7}"#,
+                r#"","level":"warn","msg":"a \"name\"","target":"bigbrotr","zebra":1,"apple":true,"job.name":"rebuild","job.id":7}"#,
+                r#"","level":"error","msg":"","target":"bigbrotr","job.name":"rebuild","job.id":7}"#,
             ];
             assert_eq!(rest, want, "role: {role}");
         }

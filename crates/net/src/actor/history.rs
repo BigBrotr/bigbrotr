@@ -1,5 +1,5 @@
 //! The history queue of one actor: one socket beside that of live, one subscription at a time on it and one question in
-//! flight. A reading of the past (`past`), a fetch of richer bodies and the probe of `relay check` take turns. Each question
+//! flight. A reading of the past (`past`), one by lists (`lists`) and the probe of `relay check` (`probe`) take turns. Each question
 //! waits for the room of its answer in memory and for its turn at the server, and for nothing else.
 
 mod lists;

@@ -260,7 +260,7 @@ async fn fill(db: &TempDb) {
         let (id, author, length) = (hex(id), hex(author), content.len());
         events.push(format!(
             "({kind}, unhex('{author}'), {at}, unhex('{id}'), unhex(repeat('{id}', 2)), [{tags}], '{content}', {length}, \
-              'full', {DAY})"
+             {DAY})"
         ));
         let by_default = [&("", 1, 0, "req", false, 0)];
         for (_, relay, change, method, with_auth, after) in match given.as_slice() {
@@ -277,7 +277,7 @@ async fn fill(db: &TempDb) {
     }
     for (into, rows) in [
         (
-            "events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day)",
+            "events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day)",
             events,
         ),
         (

@@ -24,7 +24,6 @@ mod maintain;
 mod metrics;
 mod open;
 mod places;
-mod prune;
 mod read;
 mod rebuild;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
@@ -32,6 +31,7 @@ mod rebuild;
 #[path = "../tests/common/record.rs"]
 mod record;
 mod relay;
+mod remove;
 mod render;
 mod report;
 mod restore;
@@ -197,7 +197,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
                 (Err(e), _) | (_, Err(e)) => e.print(out),
             }
         }
-        Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor {
             full,
             strict,
@@ -225,6 +224,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Notify => alerts::notify::by_hand::command(global, out),
         // #702: the documents of the query core.
         Command::Import(args) => import::command(&args, global, out),
+        Command::Remove(args) => remove::command(&args, out),
+        Command::Removed(args) => remove::list(&args, out),
         Command::Export(args) => export::command(&args, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
@@ -765,24 +766,10 @@ mod tests {
                 detail: text(),
                 fix: text(),
             },
-            Error::PruneRefused {
-                reason: text(),
-                fix: text(),
-            },
-            Error::PruneRunning { detail: text() },
-            Error::PruneNoRoom {
-                detail: text(),
-                fix: text(),
-            },
-            Error::CollectNotStopped {
-                detail: text(),
-                fix: text(),
-            },
             Error::ChainHeld {
                 table: "events",
                 form: "chain",
             },
-            Error::NotDeleted { table: "events" },
             Error::SchemaHeld {
                 waited_s: 300,
                 holders: vec![],
@@ -837,7 +824,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 36);
+        assert_eq!(seen, 31);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

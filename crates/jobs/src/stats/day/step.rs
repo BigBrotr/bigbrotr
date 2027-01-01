@@ -38,26 +38,6 @@ enum Fill {
     Deletion,
 }
 
-/// The kinds of the events whose tags a step reads. A richer row of one brings what its level left out, and the table is
-/// counted again (docs/spec/statistics.md#richer-rows).
-#[derive(Clone, Copy, Debug)]
-pub(in crate::stats) enum Tags {
-    None,
-    /// It reads these events and no other one.
-    Only(&'static [u16]),
-    /// It reads the other events too.
-    Of(&'static [u16]),
-}
-
-impl Tags {
-    pub(in crate::stats) fn reads(self, kind: u16) -> bool {
-        match self {
-            Tags::None => false,
-            Tags::Only(kinds) | Tags::Of(kinds) => kinds.contains(&kind),
-        }
-    }
-}
-
 /// One table of the day job.
 #[derive(Debug)]
 pub(in crate::stats) struct Step {
@@ -65,7 +45,9 @@ pub(in crate::stats) struct Step {
     /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` for that column
     /// of `day_new`.
     pub(in crate::stats) pass: &'static [&'static str],
-    pub(in crate::stats) tags: Tags,
+    /// The kinds of the events that the step reads in the working tables, so a rebuild of such tables alone reads no other
+    /// body; none: every kind.
+    pub(in crate::stats) kinds: &'static [u16],
     pub(in crate::stats) place: Place,
     fill: Fill,
 }
@@ -74,16 +56,7 @@ impl Step {
     /// The kinds of the lists that the table holds; `None`: it is no table of lists. A day reads the working tables only to
     /// find the authors of new lists, so a rebuild of it reads the record and not the months.
     pub(in crate::stats) fn lists(&self) -> Option<&'static [u16]> {
-        matches!(self.fill, Fill::Lists | Fill::WriteRelays).then(|| self.kinds())
-    }
-
-    /// The kinds of the events that the step reads in the working tables, so a rebuild of such tables alone reads no other
-    /// body; none: every kind.
-    pub(in crate::stats) fn kinds(&self) -> &'static [u16] {
-        match self.tags {
-            Tags::Only(kinds) => kinds,
-            _ => &[],
-        }
+        matches!(self.fill, Fill::Lists | Fill::WriteRelays).then_some(self.kinds)
     }
 
     /// The form of `<table>_part` (`Fill::Summed`).
@@ -122,42 +95,42 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "author_kind",
         pass: &[NEW],
-        tags: Tags::None,
+        kinds: &[],
         place: Place::Once,
         fill: Fill::Slices,
     },
     Step {
         table: "current",
         pass: &[EVENTS, NEW],
-        tags: Tags::None,
+        kinds: &[],
         place: Place::Once,
         fill: Fill::Slices,
     },
     Step {
         table: "deletion",
         pass: &[NEW],
-        tags: Tags::Only(&[5, 62]),
+        kinds: &[5, 62],
         place: Place::Attach,
         fill: Fill::Deletion,
     },
     Step {
         table: "list_span",
         pass: &[EVENTS, NEW],
-        tags: Tags::Only(&[3, 10_000]),
+        kinds: &[3, 10_000],
         place: Place::Attach,
         fill: Fill::Lists,
     },
     Step {
         table: "write_relay_span",
         pass: &[EVENTS, NEW],
-        tags: Tags::Only(lists::RELAYS),
+        kinds: lists::RELAYS,
         place: Place::Attach,
         fill: Fill::WriteRelays,
     },
     Step {
         table: "author_counts",
         pass: &[NEW, FACETS],
-        tags: Tags::Of(&[1, 7, 1984]),
+        kinds: &[],
         place: Place::Attach,
         fill: Fill::Summed("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, insert_day)"),
     },
@@ -278,7 +251,7 @@ pub(in crate::stats) async fn fill(
             };
             each_sliced(job, session, fill, rows.cells, (rows.k, rows.k)).await
         }
-        Fill::Lists => lists::spans(job, session, step.kinds(), rows.days, rows.k).await,
+        Fill::Lists => lists::spans(job, session, step.kinds, rows.days, rows.k).await,
         Fill::WriteRelays => lists::relays(job, session, rows.days, rows.k).await,
         Fill::Deletion => {
             // Two parts can have rows of one key: the table keeps the largest of each.

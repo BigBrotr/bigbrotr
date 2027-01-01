@@ -1,6 +1,5 @@
-//! Events by their keys. An event can lie in the record twice until a merge, as it was and as a removal or a richer copy
-//! left it. So the newest row is taken first, and only then the filter is asked of it: with the filter inside, an event
-//! would come back with a text that was removed.
+//! Events by their keys. An event can lie in the record twice until a merge, as a stop had it written again. So the newest
+//! row is taken first, and only then the filter is asked of it.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -37,6 +36,11 @@ const VALUE: usize = 8;
 const HAS_VERSIONS: &str =
     "(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)";
 
+/// The text of an event; NULL for one whose text is not kept, which `content_len` tells from an empty one.
+pub(crate) const CONTENT: &str = "if(content = '' AND content_len > 0, NULL, content) AS content";
+/// Only an event whose text is kept: with no text its signature proves nothing.
+pub(crate) const WITH_TEXT: &str = "(content != '' OR content_len = 0)";
+
 /// Which stored events an answer has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
@@ -48,7 +52,7 @@ pub enum Kept {
 /// What a statement reads of an event.
 pub(crate) trait Version: RowOwned + RowRead {
     /// Its columns, by the names of `events`.
-    const COLUMNS: &'static str;
+    fn columns() -> String;
     /// `size`, as an expression over `events`.
     const SIZE: &'static str;
 
@@ -93,14 +97,16 @@ pub struct Stored {
     pub tags: Vec<Vec<String>>,
     /// `None`: it is not kept.
     pub content: Option<String>,
-    /// In hex; empty: it is not kept.
+    /// In hex.
     pub sig: String,
     pub insert_day: u16,
 }
 
 impl Version for Stored {
-    const COLUMNS: &'static str = "id, pubkey, created_at, kind, tags, if(level = 'full', content, NULL) AS content, \
-                                   if(level = 'meta', '', lower(hex(sig))) AS sig, insert_day";
+    fn columns() -> String {
+        format!("id, pubkey, created_at, kind, tags, {CONTENT}, lower(hex(sig)) AS sig, insert_day")
+    }
+
     const SIZE: &'static str =
         "300 + length(content) + arraySum(t -> arraySum(v -> 8 + length(v), t), tags)";
 
@@ -176,8 +182,10 @@ pub(crate) struct Mark {
 }
 
 impl Version for Mark {
-    const COLUMNS: &'static str =
-        "id, pubkey, created_at, kind, arrayFirst(t -> t[1] = 'd', tags)[2] AS d";
+    fn columns() -> String {
+        "id, pubkey, created_at, kind, arrayFirst(t -> t[1] = 'd', tags)[2] AS d".to_owned()
+    }
+
     const SIZE: &'static str = "300";
 
     fn size(&self) -> u64 {
@@ -237,7 +245,7 @@ impl Conditions {
         let mut all = vec!["1".to_owned()];
         if kept == Kept::Whole {
             all.push(format!(
-                "level = 'full' AND ({} OR NOT {HAS_VERSIONS})",
+                "(content_len = 0 OR content != '') AND ({} OR NOT {HAS_VERSIONS})",
                 can_be_newest("created_at", "insert_day")
             ));
         }
@@ -356,11 +364,11 @@ impl Reader<'_> {
             let sql = format!(
                 "SELECT {} FROM (\
                    SELECT *, {} AS size, sum(size) OVER (ORDER BY created_at DESC, id) AS so_far FROM (\
-                     SELECT id, pubkey, created_at, kind, tags, content, sig, insert_day, level, search_text, ver \
+                     SELECT id, pubkey, created_at, kind, tags, content, sig, insert_day, content_len, search_text, ver \
                      FROM bigbrotr.events WHERE {} ORDER BY created_at DESC, id, ver DESC LIMIT 1 BY id) \
                    WHERE {}) \
                  WHERE so_far - size < {} ORDER BY created_at DESC, id",
-                T::COLUMNS,
+                T::columns(),
                 T::SIZE,
                 at_keys(keys),
                 of.0,

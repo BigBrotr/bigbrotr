@@ -423,8 +423,8 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
     ch(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
-             ({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], {}, {}, 'full', {})",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES \
+             ({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], {}, {}, {})",
             e.kind,
             e.pubkey,
             e.created_at,

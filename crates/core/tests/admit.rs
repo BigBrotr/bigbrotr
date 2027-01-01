@@ -4,18 +4,13 @@
 
 mod common;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::{Reject, admit};
-use bigbrotr_core::{Kind, KindPolicy, Level, parse};
+use bigbrotr_core::{Kind, parse};
 use common::{MAX_EVENT_SIZE, Signer, map_strings, received, spread, utf16_escape};
 
 fn verdict(raw: &[u8], max: u32) -> Result<(), Reject> {
-    admit(
-        &received(raw.to_vec()),
-        &KindPolicy::all(Level::Full),
-        max,
-        |_| None,
-    )
-    .map(|_| ())
+    admit(&received(raw.to_vec()), &Rule::all(), max, |_| None).map(|_| ())
 }
 
 /// The same event with whitespace between every token, and with every character of every string as `\uXXXX`.

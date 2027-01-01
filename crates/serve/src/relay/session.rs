@@ -284,7 +284,7 @@ async fn counted(
     let of_all = filters.iter().find(|filter| filter.is_all());
     if let ([one], _) | (_, Some(one)) = (filters, of_all) {
         let read = reader.ask(async |core, budget| {
-            let lacks = core.lacks_of_relay(one, budget).await?;
+            let lacks = core.lacks_of_relay(one).await?;
             let count = core.served_count(one, budget).await?;
             Ok((count, lacks))
         });
@@ -301,7 +301,7 @@ async fn counted(
     for filter in filters {
         drop(open.take());
         let read = reader.ask(async |core, budget| {
-            let lacks = core.lacks_of_relay(filter, budget).await?;
+            let lacks = core.lacks_of_relay(filter).await?;
             let ids = core.served_ids(filter, most, budget).await?;
             Ok((ids, lacks))
         });

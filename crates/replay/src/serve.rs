@@ -5,8 +5,9 @@ use std::io::{self, BufRead, BufReader};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use bigbrotr_core::Event;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Event, KindPolicy, Level};
 
 use crate::fixtures::received;
 use crate::{Config, Handle, Rate, ServedLog, Server};
@@ -44,7 +45,7 @@ pub async fn start(args: &Args) -> io::Result<Handle> {
 }
 
 fn events(args: &Args) -> io::Result<Vec<Event>> {
-    let all = KindPolicy::all(Level::Full);
+    let all = Rule::all();
     let lines = BufReader::new(std::fs::File::open(&args.events)?).split(b'\n');
     let event = |(n, line): (usize, io::Result<Vec<u8>>)| {
         let refused = |why: &str| {

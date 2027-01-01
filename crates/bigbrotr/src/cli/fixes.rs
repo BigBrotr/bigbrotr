@@ -79,10 +79,6 @@ const SENTENCES: &[(&str, &str)] = &[
         "bigbrotr init",
     ),
     (
-        "bigbrotr prune [OPTIONS] --before",
-        "bigbrotr prune --before <YYYY-MM>",
-    ),
-    (
         "bigbrotr relay list prints the relays",
         "bigbrotr relay list",
     ),
@@ -93,10 +89,6 @@ const SENTENCES: &[(&str, &str)] = &[
     // The suggestion for a word that is no command of its group.
     ("bigbrotr {} takes {}", "bigbrotr schema"),
     ("bigbrotr init writes it", "bigbrotr init"),
-    (
-        "bigbrotr prune --before YYYY-MM frees space",
-        "bigbrotr prune --before <YYYY-MM>",
-    ),
     (
         "bigbrotr migrate --dry-run prints each pending migration with its full name and type",
         "bigbrotr migrate --dry-run",

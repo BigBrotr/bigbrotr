@@ -6,6 +6,7 @@
 mod tests;
 mod tries;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{KindRuns, Window};
 use bigbrotr_net::actor::Part;
@@ -28,10 +29,23 @@ pub(super) struct Wants {
     pub(super) since: Option<u64>,
     /// The kinds that a reading of all has to ask for its time to count as read.
     pub(super) all: KindRuns,
-    /// Those of the present state of people, which are wanted from before `since` too; `None`: the policy keeps none.
+    /// Those of the present state of people, which are wanted from before `since` too; `None`: the rule keeps none.
     pub(super) present: Option<KindRuns>,
     /// The part of its time in which a relay is read again, in percent; 0: never.
     pub(super) again: u64,
+}
+
+impl Wants {
+    /// What `rule` keeps, and so what history asks.
+    pub(super) fn of(rule: &Rule, again: u64) -> Wants {
+        let present = rule.kinds().below_since();
+        Wants {
+            since: rule.history_from(),
+            all: KindRuns::wanted(rule.kinds()),
+            present: (!present.is_empty()).then(|| present.into_iter().collect()),
+            again,
+        }
+    }
 }
 
 /// A window that the operator asks (`relay sync`).

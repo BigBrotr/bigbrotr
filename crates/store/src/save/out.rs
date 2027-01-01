@@ -135,6 +135,7 @@ impl<'a> Saver<'a> {
                 let Month { table, partition } = month;
                 let yesterday = at.day.days_ago(1);
                 let which = if what.is_of_tray() {
+                    no_undo(self.store).await?;
                     // Else it has one half of an epoch, and no copy of a day before it has the other.
                     written_out(self.store.postgres(), yesterday).await?;
                     Which::Before(partition, at.day.days())
@@ -161,6 +162,9 @@ impl<'a> Saver<'a> {
         }
         if matches!(what, What::Count(_)) && !counted(self.store).await?.contains(&what) {
             return Err(replaced());
+        }
+        if what.is_of_tray() {
+            no_undo(self.store).await?;
         }
         draft.end(&list).await?;
         let here = self.shelf(Some(what)).await?;
@@ -199,7 +203,7 @@ impl<'a> Saver<'a> {
     }
 }
 
-async fn now(store: &Store) -> Result<Stamp, Error> {
+pub(super) async fn now(store: &Store) -> Result<Stamp, Error> {
     let now: u32 = store
         .clickhouse()
         .query("SELECT toUnixTimestamp(now())")
@@ -264,6 +268,24 @@ pub(super) async fn counted(store: &Store) -> Result<BTreeSet<What>, Error> {
     Ok(numbers.into_iter().map(What::Count).collect())
 }
 
+/// An error while an import is undone: the copies of its events are gone and the events are not, and a month that is saved
+/// now would bring these back for ninety nights, with nothing that names them.
+async fn no_undo(store: &Store) -> Result<(), Error> {
+    match is_undoing(store).await? {
+        false => Ok(()),
+        true => Err(failed(
+            "an import is undone, and its events go at the next start of collect".to_owned(),
+            "start collect again, and ask again",
+        )),
+    }
+}
+
+async fn is_undoing(store: &Store) -> Result<bool, Error> {
+    let sql = "SELECT count() FROM undone_events";
+    let listed = store.clickhouse().query(sql).fetch_one::<u64>().await;
+    Ok(listed.map_err(ch_error("read the import that is undone"))? > 0)
+}
+
 /// The next count deletes the rows of each number that the last one joined with others: so they were all there for as long as
 /// the number counts.
 fn replaced() -> Error {
@@ -280,7 +302,9 @@ pub(super) async fn day(store: &Store, target: &Target, day: Date) -> Result<Tur
     let saver = Saver::open(store, target).await?;
     let (what, at) = (What::Day(day), now(store).await?);
     let here = saver.shelf(Some(what)).await?;
-    let is_over = |at: Stamp, copy| copy == Copy::Whole && at.day > day;
+    // A day that stayed, as a removal needed it, is saved anew when that took rows of it.
+    let changed = changed(store, day).await?;
+    let is_over = |at: Stamp, copy| copy == Copy::Whole && at.day > day && at > changed;
     if here.newest(what, is_over).is_none() {
         // Read first: the rows of these epochs are all in the tray.
         let epoch: i64 = lock
@@ -316,6 +340,23 @@ pub(super) async fn day(store: &Store, target: &Target, day: Date) -> Result<Tur
         draft.end(&list).await?;
     }
     Ok(Turn::Done)
+}
+
+/// When the last part of `day` was written in the tray, also by a merge or a delete.
+async fn changed(store: &Store, day: Date) -> Result<Stamp, Error> {
+    let trays: Vec<String> = clickhouse(Saved::Tray).map(tray).collect();
+    let at: u32 = store
+        .clickhouse()
+        .query(
+            "SELECT max(toUnixTimestamp(modification_time)) FROM system.parts \
+             WHERE database = currentDatabase() AND active AND table IN ? AND partition_id = ?",
+        )
+        .bind(&trays)
+        .bind(day.days().to_string())
+        .fetch_one()
+        .await
+        .map_err(ch_error("read when a day of the tray changed"))?;
+    Ok(Stamp::of_unix(at))
 }
 
 fn tray(table: &Table) -> String {
@@ -450,14 +491,7 @@ pub(super) async fn state(
 }
 
 pub(super) async fn due(store: &Store, target: &Target, today: Date) -> Result<Vec<What>, Error> {
-    // While an import is undone, its list names events that no row of a copy would tell from others.
-    let undone: u64 = store
-        .clickhouse()
-        .query("SELECT count() FROM undone_events")
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the import that is undone"))?;
-    if undone > 0 {
+    if is_undoing(store).await? {
         return Ok(Vec::new());
     }
     let saver = Saver::open(store, target).await?;

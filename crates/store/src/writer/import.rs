@@ -1,7 +1,8 @@
 //! The writer of one import run: the one door by which the events of another source, and what it says of their relays,
-//! enter the record beside a running collect. Each block is an epoch of the writer `import:<run>`: its number, its
-//! `by_arrival` rows, its bodies, then its `copy_changes` and the rows of the other locators, and one PostgreSQL
-//! transaction. Every change has `import_id` = the run, so a run is counted apart and removed again.
+//! enter the record beside a running collect. Each block is an epoch of the writer `import:<run>`: its number, the rule in
+//! force and what the record knows by then, the tray, then the tables as the chain writes them, and one PostgreSQL
+//! transaction. Every copy has `import_id` = the run, so a run is counted apart and undone again. A block that was cut is
+//! finished from the tray (`left`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU16;
@@ -9,7 +10,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::policy::Removed;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::relay_state::IMPORTED;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::Admitted;
@@ -19,27 +20,29 @@ use tokio_postgres::{Client, GenericClient};
 
 use super::{
     COMMIT_CEILING, ChangeRow, Epoch, EventRow, Found, ImportIds, PresenceChange, by_arrival_rows,
-    content_len, copied_ids, ids_rows, insert_client, registry_rows, row_bytes, send,
+    copied_ids, ids_rows, insert_client, left, registry_rows, send, send_tray_events, tray_copies,
+    tray_events,
 };
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
-use crate::coverage;
-use crate::dedupe::fallback::{self, Key, Stored};
+use crate::dedupe::fallback::{self, Key};
 use crate::dedupe::known;
 use crate::disk_sync::{DiskSync, Since};
-use crate::partition::partition;
+use crate::door;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::{batch, registry, repeats, richer};
+use crate::pg::rows::{batch, job, registry, removal};
 use crate::{Error, Store, count, pg_error};
 
 /// The longest wait for the job lock of a run. `maintain` holds it for milliseconds at a tick
 /// (`Store::free_stopped_writers`); a process that writes the run holds it to its end.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
-/// The longest wait of a run that goes on for the inserts of its earlier process: the bound of a prune for the same
-/// wait (docs/spec/collect.md#prune-pause, step 3).
+/// The longest wait of a run that goes on for the inserts of its earlier process.
 const STOP_WAIT: Duration = Duration::from_secs(300);
 /// The time between two reads of a wait.
 const POLL: Duration = Duration::from_millis(200);
+/// Why an import that a person took out writes no more.
+const UNDONE: &str =
+    "it was undone with `bigbrotr remove`; `bigbrotr removed --allow` takes that back";
 /// A block that waits for the disk says so to its caller this often.
 const DISK_WAITS: Duration = Duration::from_secs(1);
 
@@ -54,10 +57,9 @@ impl Default for Block {
 }
 
 impl Block {
-    /// A verified body, at its level.
+    /// A verified event.
     pub fn push_body(&mut self, a: &Admitted) {
-        let e = a.event();
-        self.0.body(e, a.level(), content_len(e), None, false);
+        self.0.body(a.event(), false);
     }
 
     /// What the source says of an event on the relay with the registry id of the address that it names. How the source
@@ -78,12 +80,8 @@ pub struct BlockAck {
     pub epoch: u64,
     /// The bodies of ids that the record did not hold.
     pub new: u64,
-    /// The bodies that replace a poorer row of a stored id.
-    pub richer: u64,
-    /// The bodies that the record held at their level or a richer one: not written again.
-    pub known: u64,
-    /// The events that a person removed by name: no import brings them back.
-    pub removed: u64,
+    /// The events that the rule in force does not keep, as those that a person removed.
+    pub not_kept: u64,
     /// The rows that say on which relay an event was.
     pub copies: u64,
     /// The copies on relays that the source names.
@@ -129,8 +127,6 @@ pub struct ImportWriter {
     disk: DiskSync,
     clock: Arc<dyn Clock>,
     ids: ImportIds,
-    /// The blocks that an earlier process left open: one, as a rule.
-    cut: Vec<Cut>,
     /// The session of the job lock: every PostgreSQL request of the run goes on it. A call takes it, and gives it back at
     /// its good end. `None` once the run has ended.
     session: Option<JobLock>,
@@ -139,49 +135,29 @@ pub struct ImportWriter {
     hosts: HashSet<u32>,
     /// The pseudo relay of a named import, `import:<name>`: each of its events has a copy there.
     own: RelayId,
-    /// The relays that the source names, by their URL (`Turn::relays`).
+    /// The relays that the source names, by their URL (`ImportWriter::relays`).
     named: HashMap<RelayUrl, RelayId>,
+    /// The events of a cut block that were stored from the tray, and that no block of the caller has counted.
+    finished: u64,
+    /// The rule in force, and the `rules_version` that it is of.
+    rule: (Rule, i64),
 }
-
-/// A block that a stop cut: its number, which is open still, and the keys of the bodies that it was writing, stored with
-/// the number before the first of them. The run reads the same block from its source again and writes these whole, under
-/// that number. It does not ask whether they are known: a copy of the cut block can be there, and its body not.
-struct Cut {
-    number: u64,
-    keys: HashSet<Key>,
-}
-
-impl Cut {
-    async fn read(pg: &Client, run: NonZeroU16) -> Result<Vec<Cut>, Error> {
-        let mut cut = Vec::new();
-        for block in open_epoch::blocks(pg, run).await? {
-            let mut keys = HashSet::new();
-            for part in 0..block.parts {
-                keys.extend(open_epoch::keys(pg, block.epoch, part).await?);
-            }
-            let number = u64::try_from(block.epoch).unwrap_or(0);
-            cut.push(Cut { number, keys });
-        }
-        Ok(cut)
-    }
-}
-
-/// The turn of one block of an import (`ImportWriter::turn`).
-pub struct Turn<'a>(&'a mut ImportWriter);
 
 impl Store {
     /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
-    /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, and waits until no
-    /// insert of that process runs. The block that it left open (`Cut`) ends when the run has read it again. A run that does not go on starts at the checkpoint `first`: a new one, one that is `done` and is written
-    /// again, and one that a `prune --import` of another run set `failed`. The statement that sets the row `running` writes
-    /// it, so a stop at any moment leaves a row that names its source. An error while
-    /// another process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
-    /// nothing is written to the record, and the job row is `running` by then.
+    /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
+    /// insert of that process runs, and finishes the blocks that it left open. A run that does not go on starts at the
+    /// checkpoint `first`; the statement that sets the row `running` writes it, so a stop at any moment leaves a row that
+    /// names its source. An error while another process holds the lock, and when the import was undone: nothing is written.
+    /// An error too when an earlier insert outlasts the wait, and the job row is `running` by then.
     pub async fn import(&self, run: NonZeroU16, first: &Checkpoint) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
-        let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
+        let mut lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
             .await?
             .ok_or_else(|| ended("another process writes it"))?;
+        if removal::is_undone(&lock.pg, run).await? {
+            return Err(ended(UNDONE));
+        }
         let (job, checkpoint) = start_job(&lock.pg, run, first).await?;
         let ch = insert_client(self.clickhouse().clone());
         let ids = ImportIds::read(&ch, &lock.pg, run).await?;
@@ -192,7 +168,9 @@ impl Store {
             }
             tokio::time::sleep(POLL).await;
         }
-        let cut = Cut::read(&lock.pg, run).await?;
+        left::finish(&ch, &ids, &mut lock.pg, &self.disk).await?;
+        let finished = job::finished_of(&lock.pg, job).await?;
+        let rule = door::in_force(&lock.pg).await?;
         let (relays, hosts) = copied_ids(&ch).await?;
         Ok(ImportWriter {
             run,
@@ -202,11 +180,12 @@ impl Store {
             hosts,
             own: RelayId(0),
             named: HashMap::new(),
+            finished,
+            rule,
             ch,
             disk: self.disk.clone(),
             clock: Arc::new(Wall),
             ids,
-            cut,
             session: Some(lock),
         })
     }
@@ -267,7 +246,7 @@ async fn earlier(pg: &Client, source: &str) -> Result<Option<Earlier>, Error> {
         Some(Earlier {
             run: run_number(row.get::<_, Option<i64>>(0)?)?,
             is_done: state == "done",
-            // A `failed` one counts on events that a removal took: it reads from the start.
+            // A `failed` one counts on events that went when it was undone: it reads from the start.
             checkpoint: match state.as_str() {
                 "failed" => Checkpoint::new(),
                 _ => serde_json::from_str(row.get(2)).unwrap_or_default(),
@@ -294,7 +273,7 @@ fn relay_id(id: i32) -> RelayId {
 }
 
 /// The `job` row of the run, `running`, and its checkpoint: a new row, the row that an earlier process left, or the row
-/// of a run that is `done` (`import --again`, docs/spec/cli.md#import) or `failed` (`job::start_over`), at `first` again:
+/// of a run that is `done` (`import --again`) or `failed` (`job::import_is_undone`), at `first` again:
 /// its caller reads the source from the start. Two keys are the row's own: `started_ms`, when this reading of the source
 /// began, and `new`, the events that the run brought in all its readings.
 async fn start_job(
@@ -326,61 +305,27 @@ async fn start_job(
 }
 
 impl Epoch {
-    /// Keeps the bodies of ids that are not in `stored`, and those that are richer than the stored row, which keep its
-    /// insert day. Returns how many are new and how many richer.
-    fn keep_richer(&mut self, stored: Vec<Stored>) -> (u64, u64) {
-        let stored: HashMap<[u8; 32], Stored> = stored.into_iter().map(|s| (s.id, s)).collect();
-        let mut richer = 0;
-        self.bodies.retain_mut(|b| match stored.get(&b.row.id) {
-            None => true,
-            Some(s) => {
-                b.stored = s.raised_by_value(b.row.level);
-                richer += u64::from(b.stored.is_some());
-                b.stored.is_some()
-            }
-        });
-        let at = |(i, b): (usize, &super::Body)| (b.row.id, i);
-        self.body_at = self.bodies.iter().enumerate().map(at).collect();
-        self.body_bytes = self.bodies.iter().map(|b| row_bytes(&b.row)).sum();
-        (count(self.bodies.len()) - richer, richer)
-    }
-
-    /// Takes out the events that a person removed, their copies too; gives how many.
-    fn leave_out(&mut self, removed: &Removed) -> u64 {
-        if removed.is_empty() {
-            return 0;
-        }
-        let keys = self.bodies.iter().map(|b| b.row.key());
-        let gone = keys.filter(|key| removed.has(&key.id, &key.pubkey, key.created_at));
-        let gone: HashSet<[u8; 32]> = gone.map(|key| key.id.0).collect();
-        self.bodies.retain(|b| !gone.contains(&b.row.id));
-        self.changes.retain(|_, c| !gone.contains(&c.id));
-        count(gone.len())
+    /// Keeps the bodies whose id is not in `stored`, and returns how many.
+    fn keep_new(&mut self, stored: &HashSet<[u8; 32]>) -> u64 {
+        self.bodies.retain(|b| !stored.contains(&b.row.id));
+        self.index();
+        count(self.bodies.len())
     }
 
     fn on_relays(&self, own: RelayId) -> u64 {
         let named = |c: &&ChangeRow| c.relay_url_id != own.0 && c.change_number == 0;
         count(self.changes.values().filter(named).count())
     }
-
-    /// The keys of the bodies, by partition: `maintain` reads each one for itself when nobody goes on with the run.
-    fn keys(&self) -> Vec<Key> {
-        let mut keys: Vec<Key> = self.bodies.iter().map(|b| b.row.key()).collect();
-        keys.sort_unstable_by_key(|key| (partition(key.kind, key.created_at), *key));
-        keys
-    }
 }
 
-/// The transaction of a block: its `batch` row, the rows that repeat a stored key (docs/spec/data.md#compaction), the
-/// richer rows of stored events (docs/spec/statistics.md#richer-rows), the delete of its open number,
-/// and the checkpoint of the run in its job row.
+/// The transaction of a block: its `batch` row, the delete of its open number, its `new` events and the checkpoint of the
+/// run in its job row.
 async fn acknowledge(
     pg: &mut Client,
     writer: BodyWriter,
     epoch: &Epoch,
     chain_ms: u64,
-    (job, new): (i64, u64),
-    checkpoint: &str,
+    (job, new, checkpoint): (i64, u64, &str),
 ) -> Result<(), Error> {
     let at = "acknowledge a block of an import";
     let tx = pg.transaction().await.map_err(pg_error(at))?;
@@ -394,18 +339,13 @@ async fn acknowledge(
         chain_ms,
     )
     .await?;
-    for (part, rows) in epoch.stored_bodies(&Found::new()) {
-        let part = i32::try_from(part).unwrap_or(i32::MAX);
-        repeats::add(&tx, repeats::Table::Events, part, rows).await?;
-    }
-    richer::add(&tx, &epoch.richer_kinds(&Found::new())).await?;
     open_epoch::acknowledged(&tx, epoch.number).await?;
     set_checkpoint(&tx, job, new, checkpoint).await?;
     tx.commit().await.map_err(pg_error(at))
 }
 
 /// Sets the keys of `checkpoint`, a JSON object, in the checkpoint of the job row `job`, and counts `new` more events; the
-/// other keys stay.
+/// other keys stay, but for what `job::finished` left there: this run has taken it up.
 async fn set_checkpoint(
     c: &impl GenericClient,
     job: i64,
@@ -413,71 +353,13 @@ async fn set_checkpoint(
     checkpoint: &str,
 ) -> Result<(), Error> {
     c.execute(
-        "UPDATE job SET checkpoint = checkpoint || $1::text::jsonb \
+        "UPDATE job SET checkpoint = (checkpoint - 'finished') || $1::text::jsonb \
            || jsonb_build_object('new', (checkpoint ->> 'new')::bigint + $3::bigint) WHERE id = $2",
         &[&checkpoint, &job, &i64::try_from(new).unwrap_or(i64::MAX)],
     )
     .await
     .map_err(pg_error("write the checkpoint of an import"))?;
     Ok(())
-}
-
-impl<'a> Turn<'a> {
-    /// The pseudo relay of a named import: its events were found in this import, at the time of the import.
-    pub fn own(&self) -> RelayId {
-        self.0.own
-    }
-
-    /// The registry ids of the relays that the source names. One that the registry does not hold enters it `dormant`, found
-    /// by this import: what its maker knows of its state is no check of ours.
-    pub async fn relays(
-        &mut self,
-        urls: impl Iterator<Item = &RelayUrl>,
-    ) -> Result<&HashMap<RelayUrl, RelayId>, Error> {
-        /// The new ones of one transaction: about a second of work, so no other writer of one of these URLs waits longer.
-        const GROUP: usize = 500;
-        let writer = &mut *self.0;
-        let new: BTreeSet<&RelayUrl> = urls.filter(|url| !writer.named.contains_key(url)).collect();
-        let new: Vec<RelayUrl> = new.into_iter().cloned().collect();
-        if !new.is_empty() {
-            let mut lock = writer.take()?;
-            let source = format!("{IMPORTED}{}", writer.run);
-            for group in new.chunks(GROUP) {
-                let entered = registry::bring(&mut lock.pg, group, clock::now(), &source);
-                let ids = writer
-                    .answer("enter the relays of a source", entered)
-                    .await?;
-                let ids = group.iter().cloned().zip(ids.into_iter().map(relay_id));
-                writer.named.extend(ids);
-            }
-            writer.session = Some(lock);
-        }
-        Ok(&writer.named)
-    }
-
-    /// The next turn, `wait` later: a prune that waits for this one goes first.
-    pub async fn later(self, wait: Duration) -> Result<Turn<'a>, Error> {
-        tokio::time::sleep(wait).await;
-        self.0.turn().await
-    }
-
-    /// Writes one block and acknowledges it. `checkpoint` gives the keys that the block sets in the checkpoint of the run
-    /// from what the block wrote, so the counts of a run are as exact as its progress: one transaction holds both. A body
-    /// goes in when the record does not hold its id, or holds it at a poorer level: then with the stored insert day
-    /// (docs/spec/data.md#events, "`insert_day` of a stored id"). While the block waits for the disk, `waits` hears since when:
-    /// a disk that hangs or refuses has no bound here, so the caller tells the person.
-    pub async fn block(
-        self,
-        block: Block,
-        checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
-        waits: impl FnMut(SystemTime),
-    ) -> Result<BlockAck, Error> {
-        let writer = self.0;
-        let mut lock = writer.take()?;
-        let ack = writer.write(&mut lock, block.0, checkpoint, waits).await?;
-        writer.session = Some(lock);
-        Ok(ack)
-    }
 }
 
 impl ImportWriter {
@@ -501,6 +383,35 @@ impl ImportWriter {
     /// The number of the import.
     pub fn run(&self) -> NonZeroU16 {
         self.run
+    }
+
+    /// The pseudo relay of a named import: its events were found in this import, at the time of the import.
+    pub fn own(&self) -> RelayId {
+        self.own
+    }
+
+    /// The registry ids of the relays that the source names. One that the registry does not hold enters it `dormant`, found
+    /// by this import: what its maker knows of its state is no check of ours.
+    pub async fn relays(
+        &mut self,
+        urls: impl Iterator<Item = &RelayUrl>,
+    ) -> Result<&HashMap<RelayUrl, RelayId>, Error> {
+        /// The new ones of one transaction: about a second of work, so no other writer of one of these URLs waits longer.
+        const GROUP: usize = 500;
+        let new: BTreeSet<&RelayUrl> = urls.filter(|url| !self.named.contains_key(url)).collect();
+        let new: Vec<RelayUrl> = new.into_iter().cloned().collect();
+        if !new.is_empty() {
+            let mut lock = self.take()?;
+            let source = format!("{IMPORTED}{}", self.run);
+            for group in new.chunks(GROUP) {
+                let entered = registry::bring(&mut lock.pg, group, clock::now(), &source);
+                let ids = self.answer("enter the relays of a source", entered).await?;
+                let ids = group.iter().cloned().zip(ids.into_iter().map(relay_id));
+                self.named.extend(ids);
+            }
+            self.session = Some(lock);
+        }
+        Ok(&self.named)
     }
 
     /// Enters the pseudo relay of the import `name` and its row in `imports`, which names what a copy of it came from. It
@@ -527,8 +438,8 @@ impl ImportWriter {
         let at = format!("write the imports row of import {}", self.run);
         self.ch
             .query(
-                "INSERT INTO imports (id, job, source, relay_url_id, started, meta_kinds) \
-                 SELECT ?, ?, ?, ?, fromUnixTimestamp64Milli(?), [] \
+                "INSERT INTO imports (id, job, source, relay_url_id, started) \
+                 SELECT ?, ?, ?, ?, fromUnixTimestamp64Milli(?) \
                  WHERE (SELECT count() FROM imports WHERE id = ?) = 0",
             )
             .with_setting("query_id", self.ids.next())
@@ -568,56 +479,20 @@ impl ImportWriter {
         Ok(())
     }
 
-    /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
-    /// (docs/spec/collect.md#prune-pause, step 3), so a run that waits for something else, as for the go-ahead of the
-    /// governor, takes turns in that wait too, or it holds up each prune. No prune removes a row while the turn lasts: what
-    /// a block takes from the record is read within its turn. An error ends the run, also when a `prune --import` ended
-    /// it: the job row is then no longer `running` (docs/spec/data.md#prune-import).
-    pub async fn turn(&mut self) -> Result<Turn<'_>, Error> {
-        let lock = self.take()?;
-        let pause = lock::Key::PRUNE_PAUSE;
-        let paused = async || {
-            self.answer("read prune_pause", lock::held(&lock.pg, &pause))
-                .await
-        };
-        while paused().await? {
-            // A command shows its warnings.
-            tracing::warn!(
-                run = self.run,
-                "the import waits for a prune, and goes on when it ends"
-            );
-            let free = lock.unlock("free the job lock for a prune");
-            self.answer("free the job lock", free).await?;
-            while paused().await? {
-                tokio::time::sleep(POLL).await;
-            }
-            let taken = self.answer("take the job lock", lock.lock_within(LOCK_WAIT));
-            if !taken.await? {
-                return Err(self.error("another process took it during the pause of a prune"));
-            }
-        }
-        let state = "SELECT EXISTS (SELECT 1 FROM job WHERE id = $1 AND state = 'running')";
-        let runs = async {
-            let row = lock.pg.query_one(state, &[&self.job]).await;
-            row.map(|r| r.get(0))
-                .map_err(pg_error("read the state of a run"))
-        };
-        if !self.answer("read the state of the run", runs).await? {
-            return Err(self.error(
-                "a prune --import took events that it counts on: it reads its source again from the start",
-            ));
-        }
-        self.session = Some(lock);
-        Ok(Turn(self))
-    }
-
-    /// The turn and the write of a block that takes nothing from the record.
+    /// Writes one block and acknowledges it. `checkpoint` gives the keys that the block sets in the checkpoint of the run
+    /// from what the block wrote, so the counts of a run are as exact as its progress: one transaction holds both. While the
+    /// block waits for the disk, `waits` hears since when: a disk that hangs or refuses has no bound here, so the caller
+    /// tells the person. An error ends the run, as when a person undid it.
     pub async fn block(
         &mut self,
         block: Block,
         checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
+        waits: impl FnMut(SystemTime),
     ) -> Result<BlockAck, Error> {
-        self.turn().await?.block(block, checkpoint, |_| {}).await
+        let mut lock = self.take()?;
+        let ack = self.write(&mut lock, block.0, checkpoint, waits).await?;
+        self.session = Some(lock);
+        Ok(ack)
     }
 
     /// Sets `keys` in the checkpoint of the run with no block, as the report of a run after its last block.
@@ -667,39 +542,21 @@ impl ImportWriter {
         self.copy_registry(lock, &epoch).await?;
         let start = Instant::now();
         let writer = BodyWriter::Import(self.run);
-        let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
-        let has = |key: &Key| epoch.body_at.contains_key(&key.id.0);
-        // The number first. What the block then reads of the record, and of what was removed, holds until it ends: who
-        // takes something out reads which numbers are open.
-        let cut = (self.cut.iter()).position(|cut| cut.keys.iter().all(has));
-        let cut = cut.map(|i| self.cut.remove(i));
-        let sealed = match &cut {
-            // Its day is that of its number, which has kept the day open.
-            Some(cut) => i64::try_from(cut.number).unwrap_or(i64::MAX),
-            None => self.clock.now_ms(),
-        };
-        epoch.number = match &cut {
-            Some(cut) => cut.number,
-            None => {
-                let number = open_epoch::take(&lock.pg, writer, sealed);
-                self.answer("take an epoch number", number).await?
-            }
-        };
-        let removed = epoch.leave_out(&coverage::removed(&self.ch).await?);
-        // A copy says that an event is known, never its body alone: that can be one that a removal takes now, or that a cut
-        // block left. Written once more, it keeps its first insert day (`ver`). What a cut block was writing is not asked at
-        // all (`Cut`).
-        let is_cut = |key: &Key| (cut.iter().chain(&self.cut)).any(|cut| cut.keys.contains(key));
-        let asked: Vec<Key> = keys.iter().filter(|key| !is_cut(key)).copied().collect();
-        let known = known::with_copies(&self.ch, &asked).await?;
-        let (new, richer) = epoch.keep_richer(fallback::stored(&self.ch, &known).await?);
-        let bodies = epoch.keys();
-        let held = open_epoch::hold(&mut lock.pg, epoch.number, &bodies);
-        self.answer("store the keys of a block", held).await?;
+        let sealed = self.clock.now_ms();
+        let number = open_epoch::take(&lock.pg, writer, sealed);
+        epoch.number = self.answer("take an epoch number", number).await?;
         epoch.seal(sealed, sealed);
         for c in epoch.changes.values_mut() {
             c.import_id = self.run.get();
         }
+        let of_source = count(epoch.bodies.len());
+        // Under the number, what is removed and what is known: who removes something later finds the number, and waits.
+        self.look_at_the_rule(lock).await?;
+        epoch.obey(&self.rule.0);
+        let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
+        // A copy says that an event is known, never its body alone: that can be one that a removal takes now.
+        let known = known::with_copies(&self.ch, &keys).await?;
+        let new = epoch.keep_new(&fallback::stored(&self.ch, &known).await?);
         let epoch = &epoch;
         let mut wait = RETRY_FIRST;
         // Its first call counts, also when it failed and the block went out again.
@@ -720,27 +577,22 @@ impl ImportWriter {
         // No body of it came `Unsure`: the import read its keys.
         let found = &Found::new();
         let rows = epoch.rows(found);
+        // The run reads a cut block again: what came in from the tray is known by now, and was new then.
+        let finished = self.finished.min(count(keys.len()) - new);
         let ack = BlockAck {
             epoch: epoch.number,
-            new,
-            richer,
-            known: count(keys.len()) - removed - new - richer,
-            removed,
-            on_relays: epoch.on_relays(self.own),
+            new: new + finished,
+            not_kept: of_source - count(keys.len()),
             copies: count(epoch.changes.len()),
+            on_relays: epoch.on_relays(self.own),
         };
         // An object of JSON values always serializes.
         let checkpoint = serde_json::to_string(&checkpoint(&ack)).unwrap_or_default();
         let chain_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let written = acknowledge(
-            &mut lock.pg,
-            writer,
-            epoch,
-            chain_ms,
-            (self.job, new),
-            &checkpoint,
-        );
+        let of_run = (self.job, new, &*checkpoint);
+        let written = acknowledge(&mut lock.pg, writer, epoch, chain_ms, of_run);
         self.answer("acknowledge a block", written).await?;
+        self.finished = 0;
         tracing::debug!(
             run = self.run,
             epoch = epoch.number,
@@ -762,6 +614,18 @@ impl ImportWriter {
         waits: &mut impl FnMut(SystemTime),
     ) -> Result<(), Error> {
         let found = &Found::new();
+        // The tray first and on the disk: after a power cut too it names all that a table can hold of the block.
+        let copies = tray_copies(epoch.changes.values(), epoch.number);
+        self.insert(lock, "tray_copy_changes", &copies).await?;
+        let events = tray_events(epoch.bodies.iter(), epoch.number, Some(self.run));
+        if !events.is_empty() {
+            self.prove(lock).await?;
+            send_tray_events(&self.ch, &events, self.ids.next())
+                .await
+                .map_err(|e| self.failed("tray_events", e))?;
+        }
+        drop((copies, events));
+        self.wait_for_disk(since, waited, waits).await?;
         self.insert(lock, "by_arrival", &by_arrival_rows(epoch, found))
             .await?;
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
@@ -811,6 +675,24 @@ impl ImportWriter {
         Ok(())
     }
 
+    /// Reads the rule again when it changed; an error once the import is undone.
+    async fn look_at_the_rule(&mut self, lock: &JobLock) -> Result<(), Error> {
+        let version = self
+            .answer("read the rule", removal::version(&lock.pg))
+            .await?;
+        if version == self.rule.1 {
+            return Ok(());
+        }
+        let undone = removal::is_undone(&lock.pg, self.run);
+        if self.answer("read the rule", undone).await? {
+            return Err(self.error(UNDONE));
+        }
+        self.rule = self
+            .answer("read the rule", door::in_force(&lock.pg))
+            .await?;
+        Ok(())
+    }
+
     async fn insert<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
         lock: &JobLock,
@@ -836,10 +718,12 @@ impl ImportWriter {
         self.prove(lock).await?;
         send(&self.ch, table, rows, self.ids.next())
             .await
-            .map_err(|e| {
-                self.ids
-                    .error(&format!("insert {table} of import {}", self.run), e)
-            })
+            .map_err(|e| self.failed(table, e))
+    }
+
+    fn failed(&self, table: &str, e: clickhouse::error::Error) -> Error {
+        self.ids
+            .error(&format!("insert {table} of import {}", self.run), e)
     }
 
     /// An answer on the session of the job lock.

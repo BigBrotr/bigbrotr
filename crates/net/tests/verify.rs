@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
-use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId};
+use bigbrotr_core::{Event, EventId, Method, Received, RelayId};
 use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::fixtures;
 use futures_util::FutureExt;
@@ -49,11 +50,11 @@ fn copy(e: &Event, permits: &Pool) -> Received {
 fn check(
     pool: &Verify,
     r: Received,
-    policy: &Arc<KindPolicy>,
+    rule: &Arc<Rule>,
 ) -> impl Future<Output = (Received, Result<Admitted, Reject>)> {
-    let policy = Arc::clone(policy);
+    let rule = Arc::clone(rule);
     pool.run(move || {
-        let verdict = admit(&r, &policy, MAX_EVENT_SIZE, |_| None);
+        let verdict = admit(&r, &rule, MAX_EVENT_SIZE, |_| None);
         (r, verdict)
     })
 }
@@ -72,13 +73,13 @@ fn check(
 async fn pool_busy_time() {
     const COPIES: usize = 20_000;
     let events = fixtures::synthetic(COPIES);
-    let (bytes, policy) = (permits(), Arc::new(KindPolicy::all(Level::Full)));
+    let (bytes, rule) = (permits(), Arc::new(Rule::all()));
     let pool = Verify::new(NonZeroUsize::MIN);
     assert_eq!(pool.threads(), 1);
     let start = Instant::now();
     let mut checks: FuturesUnordered<_> = events
         .iter()
-        .map(|e| check(&pool, copy(e, &bytes), &policy))
+        .map(|e| check(&pool, copy(e, &bytes), &rule))
         .collect();
     let mut done = Vec::with_capacity(COPIES);
     let (mut from, mut to) = (None, None);
@@ -105,7 +106,7 @@ async fn pool_busy_time() {
         .iter()
         .map(|(r, verdict)| {
             let copy = verdict.as_ref().unwrap();
-            let own = admit(r, &policy, MAX_EVENT_SIZE, |_| None).unwrap();
+            let own = admit(r, &rule, MAX_EVENT_SIZE, |_| None).unwrap();
             assert_eq!(
                 (own.event().id, own.check(), own.fingerprint()),
                 (copy.event().id, copy.check(), copy.fingerprint())
@@ -131,7 +132,7 @@ async fn pool_busy_time() {
 #[tokio::test]
 async fn flood_waits_its_turn() {
     let events = fixtures::synthetic(201);
-    let (bytes, policy) = (permits(), Arc::new(KindPolicy::all(Level::Full)));
+    let (bytes, rule) = (permits(), Arc::new(Rule::all()));
     let pool = Verify::new(NonZeroUsize::MIN);
     let flooded = Arc::new(AtomicUsize::new(0));
     let flood = async {
@@ -139,9 +140,9 @@ async fn flood_waits_its_turn() {
             let mut forged = e.clone();
             forged.sig[0] ^= 1;
             let r = copy(&forged, &bytes);
-            let (policy, flooded) = (Arc::clone(&policy), Arc::clone(&flooded));
+            let (rule, flooded) = (Arc::clone(&rule), Arc::clone(&flooded));
             let verdict = pool.run(move || {
-                let verdict = admit(&r, &policy, MAX_EVENT_SIZE, |_| None).map(|_| ());
+                let verdict = admit(&r, &rule, MAX_EVENT_SIZE, |_| None).map(|_| ());
                 flooded.fetch_add(1, Ordering::SeqCst);
                 verdict
             });
@@ -153,11 +154,11 @@ async fn flood_waits_its_turn() {
             tokio::task::yield_now().await;
         }
         let r = copy(&events[200], &bytes);
-        let (policy, flooded) = (Arc::clone(&policy), Arc::clone(&flooded));
+        let (rule, flooded) = (Arc::clone(&rule), Arc::clone(&flooded));
         let before = flooded.load(Ordering::SeqCst);
         let checked = pool.run(move || {
             let passed = flooded.load(Ordering::SeqCst) - before;
-            let verdict = admit(&r, &policy, MAX_EVENT_SIZE, |_| None).unwrap();
+            let verdict = admit(&r, &rule, MAX_EVENT_SIZE, |_| None).unwrap();
             (verdict.check(), passed)
         });
         checked.await
@@ -182,15 +183,15 @@ async fn flood_waits_its_turn() {
 #[tokio::test]
 async fn dropped_checks_give_their_permits_back() {
     let events = fixtures::synthetic(101);
-    let (bytes, policy) = (permits(), Arc::new(KindPolicy::all(Level::Full)));
+    let (bytes, rule) = (permits(), Arc::new(Rule::all()));
     let pool = Verify::new(NonZeroUsize::MIN);
     for e in &events[..100] {
         // Polled once, so the copy is in the pool, then dropped before its verdict.
-        drop(check(&pool, copy(e, &bytes), &policy).now_or_never());
+        drop(check(&pool, copy(e, &bytes), &rule).now_or_never());
     }
     let last = copy(&events[100], &bytes);
     let held = last.permit.bytes();
-    let (r, verdict) = check(&pool, last, &policy).await;
+    let (r, verdict) = check(&pool, last, &rule).await;
     assert_eq!(verdict.unwrap().event().id, events[100].id);
     assert_eq!(bytes.in_use(PoolKind::History), held);
     drop(r);

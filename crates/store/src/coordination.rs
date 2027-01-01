@@ -49,6 +49,7 @@ use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{
     self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
 };
+use crate::pg::rows::removal::{self, Gone};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
@@ -402,6 +403,15 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let stored = seen::stored(&c).await;
             (c, stored)
+        })
+        .await
+    }
+
+    /// Whether events left the record, and if some go now.
+    pub async fn gone(&self) -> Result<Gone, Error> {
+        self.run(Again::Always, |c| async move {
+            let gone = removal::gone(&c).await;
+            (c, gone)
         })
         .await
     }

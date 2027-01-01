@@ -170,7 +170,7 @@ async fn no_sentinel() {
     );
     assert_eq!(
         null("SELECT toString(count()) FROM bb.copy_changes WHERE import_id IS NULL").await,
-        text(&["36"]),
+        text(&["35"]),
         "what this installation noticed"
     );
     assert_eq!(
@@ -186,8 +186,8 @@ async fn no_sentinel() {
     // 2026-12-01 is day 20,788: what vanished then is of that day, and one copy of E5 came on the 3rd
     assert_eq!(
         null("SELECT concat(relay, ' ', toString(change_number), ' ', toString(insert_day)) FROM bb.copy_changes \
-              WHERE id LIKE 'e5%' AND insert_day <= '2026-12-01'").await,
-        text(&["wss://live.example 0 2026-10-03"])
+              WHERE id LIKE 'e6%' AND insert_day <= '2026-12-01'").await,
+        text(&["wss://live.example 0 2026-11-01"])
     );
     assert_eq!(
         null("SELECT concat(relay, ' ', toString(change_number), ' ', toString(insert_day)) FROM bb.copy_changes WHERE insert_day > '2026-12-01'")

@@ -2,7 +2,6 @@
 //! `missing` of a document; the reason is for a person, on every surface the same. Unknown is not zero.
 
 use bigbrotr_core::doc::{CollectionOf, CollectionRole, CollectionScope, FirstCount, MissingWord};
-use bigbrotr_core::{Kind, Level};
 
 use crate::Query;
 
@@ -108,9 +107,8 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
 }
 
 impl Query {
-    /// Whether no event of `kinds` is stored, one of an import neither: each of them is at `skip`. No kind: of all.
+    /// Whether no event of `kinds` is stored, one of an import neither: none of them is kept. No kind: of all.
     pub fn skips(&self, kinds: &[u16]) -> bool {
-        let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
-        !kinds.is_empty() && kinds.iter().all(is_skipped)
+        !kinds.is_empty() && !kinds.iter().any(|kind| self.keeps(*kind))
     }
 }

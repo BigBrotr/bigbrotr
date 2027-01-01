@@ -4,9 +4,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::event::OUTSIDE_PREIMAGE;
-use crate::{
-    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, parse,
-};
+use crate::keep::{Facts, Rule, Stored};
+use crate::{Access, Event, EventId, Kind, Method, PubKey, Received, RelayId, parse};
 
 /// A copy that passed every check. Only `admit` builds one, so the writer takes no unverified event.
 #[derive(Clone, Debug)]
@@ -19,7 +18,6 @@ pub struct Admitted {
     recv_ms: i64,
     check: Check,
     fingerprint: [u8; 8],
-    level: Level,
     extra_keys: u32,
 }
 
@@ -59,10 +57,6 @@ impl Admitted {
         self.fingerprint
     }
 
-    pub fn level(&self) -> Level {
-        self.level
-    }
-
     /// Unknown keys of the object, dropped; each is counted as `extra_key`.
     pub fn extra_keys(&self) -> u32 {
         self.extra_keys
@@ -95,7 +89,7 @@ pub enum Reject {
     BadId,
     /// Step 7: the Schnorr check of `sig` fails, or `pubkey` is not a point.
     BadSig,
-    /// A kind at level `skip`, or an event that a person removed: counted before steps 5 to 7, so never verified. Not
+    /// An event that the rule does not keep: counted before steps 5 to 7, so never verified. Not
     /// an error. It carries the id and `created_at` that steps 1 to 4 read: neither proves anything, as the id is not
     /// computed again (step 6), but a REQ walk pages by them (docs/spec/collect.md#req-walk, rule 2).
     Skipped { id: EventId, created_at: u64 },
@@ -120,23 +114,21 @@ impl Reject {
     }
 }
 
-/// Steps 1 to 4 (`parse`), then a kind at `skip` or an event that a person removed is `Reject::Skipped`, then the
+/// Steps 1 to 4 (`parse`), then an event that `rule` does not keep is `Reject::Skipped`, then the
 /// canonical size against `max_event_size` (step 5), the id computed again (step 6, also for copies) and the full
-/// Schnorr check of the signature (step 7), or for a known id the fingerprint of the signature (step 8). The level is
-/// that of the kind and the size of the content (`KindPolicy::level_for`).
+/// Schnorr check of the signature (step 7), or for a known id the fingerprint of the signature (step 8).
 ///
 /// `fingerprint` is the dedupe map lookup: the fingerprint of the verified signature of a known id. A copy with that
 /// fingerprint costs one SHA-256 of 64 bytes; an id with no fingerprint, or another one, gets the full check.
 pub fn admit(
     r: &Received,
-    policy: &KindPolicy,
+    rule: &Rule,
     max_event_size: u32,
     fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>,
 ) -> Result<Admitted, Reject> {
     let parsed = parse(&r.raw)?;
     let event = parsed.event;
-    let level = policy.level_for(&event, event.content.len());
-    if level == Level::Skip {
+    if rule.stored(&Facts::of(&event)) == Stored::Nothing {
         return Err(Reject::Skipped {
             id: event.id,
             created_at: event.created_at,
@@ -168,7 +160,6 @@ pub fn admit(
         recv_ms: r.recv_ms,
         check,
         fingerprint,
-        level,
         extra_keys: parsed.extra_keys,
         event,
     })

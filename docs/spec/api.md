@@ -340,7 +340,7 @@ Rules:
 | `bigbrotr.alert_rules/1` | `bigbrotr schema alerts` | — | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.<noun>.<action>/1`, `bigbrotr.<action>/1` | the reports of `prune`, `migrate`, `backup verify`, `key new`, `key import` | — | [cli.md](cli.md) |
 
-Committed schemas. The JSON Schema of each document with a schema is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/doctor-1.json`). The gate generates every schema and fails when a committed one differs ([code.md#ci](code.md#ci)), so a changed document shows its old and its new form in the pull request. Until `1.0.0` a document may change in any way, with every consumer in the same pull request; from `1.0.0` it takes additions only, and a breaking change is a new major (`/2`).
+Committed schemas. The JSON Schema of each document with a schema is committed, one file per document, in the crate that defines its Rust type (`crates/<crate>/schemas/<name>-<major>.json`, for example `crates/store/schemas/sql-1.json`). The gate generates every schema and fails when a committed one differs ([code.md#ci](code.md#ci)), so a changed document shows its old and its new form in the pull request. Until `1.0.0` a document may change in any way, with every consumer in the same pull request; from `1.0.0` it takes additions only, and a breaking change is a new major (`/2`).
 
 <a id="names"></a>
 ### The names that change with their issue
@@ -1259,9 +1259,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `release-unavailable` | 503 | 1 | GitHub did not give the list of the releases or a file of one |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
 | `backup-failed`, `restore-failed`, `export-failed` | 503 | 1 | a backup, a restore or an export that did not complete |
-| `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
-| `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
-| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and collect, an import, or a statement that writes stored rows again ([data.md#no-row-comes-back](data.md#no-row-comes-back)) did not end; or a killed collect left epochs that its next start writes again ([collect.md#prune-pause](collect.md#prune-pause)). The text names what still ran, and what to do. A prune of an import also exits at once, with no wait, while a process writes that import or another one of a folder ([data.md#prune-import](data.md#prune-import)) |
+| `rebuild-running` | 409 | 1 | another process runs the same job |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
 | `sql-out-failed` | 507 | 1 | the file of `sql --out` could not be written |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |

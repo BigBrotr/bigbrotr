@@ -32,12 +32,11 @@ async fn world() -> TempDb {
     db
 }
 
-/// The ids of the bodies stored full with `of`, newest first. The fixture has raised body 6.
+/// The ids of the bodies that have their text with `of`, newest first.
 fn kept(of: &dyn Fn(&Ev) -> bool) -> Vec<String> {
     let mut rows = bodies();
     rows.sort_by(|a, b| (Reverse(a.created_at), &a.id).cmp(&(Reverse(b.created_at), &b.id)));
-    let is_full = |e: &&Ev| e.level == "full" || e.id == id_of(6);
-    let rows = rows.iter().filter(is_full).filter(|e| of(e));
+    let rows = rows.iter().filter(|e| e.has_text && of(e));
     rows.map(|e| e.id.clone()).collect()
 }
 
@@ -195,8 +194,8 @@ async fn count_equals_req() {
         assert_eq!(client.count(&filters).await, want, "{filters:?}");
         counts.push(ids.len());
     }
-    // all of the 64, where of the 12 profiles and the 12 articles only the newest of the 4 authors and the 4 addresses stand
-    assert_eq!((counts[0], counts[5]), (64 - 24 + 8, 0));
+    // all of the 64 but the one without its text, where of the 12 profiles and the 12 articles only the newest of the 4 authors and the 4 addresses stand
+    assert_eq!((counts[0], counts[5]), (63 - 24 + 8, 0));
 }
 
 // Property: a filter with no `until` has no end: `REQ`, `COUNT` and a NIP-77 session give also an event that is dated
@@ -212,7 +211,7 @@ async fn a_date_in_the_future() {
         pubkey: A4,
         kind: 1,
         created_at: LATER,
-        level: "full",
+        has_text: true,
         tags: vec![],
     };
     run(&db, &insert_events(&[later])).await;
@@ -391,48 +390,6 @@ async fn refused_filters() {
             wrong[2].as_str().unwrap().starts_with("invalid: since"),
             "{wrong}"
         );
-    }
-}
-
-// Property: a `COUNT` by a tag that stored events of a kind can have lost is `approximate` where it finds some, as the
-// number can be too low, and a `CLOSED` with the kind where it finds none, never 0; so are several filters together. A
-// kind that keeps its tags has its number. Source of truth: NIP-45 (`approximate`, and `CLOSED` for a refusal), the
-// levels and the bodies of the fixture.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_count_by_a_lost_tag() {
-    let db = world().await;
-    let rules = [(Selector::Kind(Kind(7)), Level::Meta)];
-    let kinds = KindPolicy::new(&rules, Level::Full).unwrap();
-    let store = async || db.store_as(&db.reader().await).await;
-    let operator = common::query_storing(&db, store().await, kinds.clone()).await;
-    let visitor = common::query_storing(&db, store().await, kinds).await;
-    let installation = Box::pin(common::installation(&db.postgres_url())).await;
-    let app = App::public(common::access(), operator, visitor, installation);
-    let addr = start(std::sync::Arc::new(app.limited(common::HOUR))).await;
-    let mut client = Client::open(addr).await;
-    let of = |kinds: &[u16], tag: &str| json!({ "kinds": kinds, "#t": [tag] });
-    let notes = client.req(&whole(&[of(&[1], "nostr")])).await.0.len();
-    // with the reactions that came before the kind went down to `meta`
-    let both = client.req(&whole(&[of(&[1, 7], "nostr")])).await.0.len();
-    assert!(notes > 0 && both > notes);
-    let why = "unsupported: stored events of kind 7 can be without their tags, so a filter by a tag can miss them";
-    let closed = json!(["CLOSED", "s", why]);
-    let number = |count: Value| json!(["COUNT", "s", count]);
-    for (filters, want) in [
-        (vec![of(&[1], "nostr")], number(json!({ "count": notes }))),
-        (vec![of(&[1], "none")], number(json!({ "count": 0 }))),
-        (
-            vec![of(&[1, 7], "nostr")],
-            number(json!({ "count": both, "approximate": true })),
-        ),
-        (vec![of(&[1, 7], "none")], closed.clone()),
-        (
-            vec![of(&[1], "nostr"), of(&[1, 7], "none")],
-            number(json!({ "count": notes, "approximate": true })),
-        ),
-        (vec![of(&[1], "none"), of(&[1, 7], "none")], closed),
-    ] {
-        assert_eq!(client.count(&filters).await, want, "{filters:?}");
     }
 }
 

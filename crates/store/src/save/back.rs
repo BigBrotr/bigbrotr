@@ -2,17 +2,16 @@
 //! function, so what runs after each part that the engine lost is what runs when a machine died.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::clock;
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::{Date, Partition};
+use bigbrotr_core::{KindRuns, Window, clock};
 use schemars::JsonSchema;
 use serde::Serialize;
 use tokio_postgres::Client;
 
 use super::list::{Copy, File, List, Rows, Shelf, Stamp, What, folder, good, read, shelf};
-use super::out::{counted, database, has_its_disk, in_tray, written};
+use super::out::{counted, database, has_its_disk, in_tray, now, written};
 use super::place::Target;
 use super::rows::{self, Shape};
 use super::told::{self, RestorePlan};
@@ -23,7 +22,7 @@ use crate::migrations::{self, Mode};
 use crate::ops::{REBUILT, check_day, rebuild, repair};
 use crate::partition::OF_STANDING;
 use crate::pg::lock::{JobLock, Key};
-use crate::pg::rows::{derived, installation, job};
+use crate::pg::rows::{derived, installation, job, removal};
 use crate::tables::{Saved, TABLES, Table, saved};
 use crate::upkeep::{Turn, Waits};
 use crate::writer::doubt;
@@ -31,9 +30,10 @@ use crate::{Engine, Error, Store, canon, ch_error, disk, pg_error};
 
 /// What was removed, what was lost and what was counted stays so when an earlier night comes back: these tables are those of
 /// the newest one.
-const NEWEST: [&str; 5] = [
+const NEWEST: [&str; 6] = [
     "keep_rule",
     "removal",
+    "undone_events",
     "rules_version",
     "not_read",
     "counted",
@@ -261,7 +261,8 @@ impl Restore {
         )
         .await
         .map_err(at())?;
-        open_removals(pg).await?;
+        // What a copy brings back can have what a person removed since.
+        removal::begin_again(pg, None).await?;
         pg.batch_execute(NO_NIP66).await.map_err(at())?;
         pg.execute(NIP85_AFTER, &[&clock::now()])
             .await
@@ -372,16 +373,6 @@ async fn recorded(store: &Store) -> Result<Option<String>, Error> {
         .map_err(ch_error("read whether the record is empty"))
 }
 
-/// What a copy brings back can have what a person removed since: the acts of each removal run again.
-async fn open_removals(pg: &Client) -> Result<(), Error> {
-    pg.batch_execute(
-        "UPDATE removal SET done_at = NULL, deletes_at = NULL WHERE allowed_at IS NULL; \
-         UPDATE rules_version SET version = version + 1",
-    )
-    .await
-    .map_err(pg_error("open the removals again"))
-}
-
 /// A restore that goes on.
 pub(super) struct Begun {
     pub installation: String,
@@ -487,6 +478,11 @@ pub(super) async fn goes_on(store: &Store, target: &Target) -> Result<Turn, Erro
         Turn::Done => {}
         waits => return Ok(waits),
     }
+    // A copy of a month has what came before its day, and no writer brought here what came in today.
+    let today = now(store).await?.day;
+    for table in door::OF_TRAY {
+        door::fill(store, table, today, today).await?;
+    }
     check_day::fill(store.clickhouse(), clock::now()).await?;
     // Each insert into `events` wrote its rows of the lists. The others are made by the worker, after this.
     rebuild::is_whole(store, pg, Locator::Lists).await?;
@@ -535,18 +531,14 @@ async fn one(
     Ok(true)
 }
 
-/// Acts A and B for each removal that is open.
+/// Acts A and B until no removal is open.
 async fn removals(store: &Store) -> Result<Turn, Error> {
-    for removal in door::removals(store).await? {
-        while removal.done_at.is_none() && removal.allowed_at.is_none() {
-            match door::remove(store, &removal).await? {
-                Turn::Done => break,
-                Turn::More => {}
-                waits => return Ok(waits),
-            }
+    loop {
+        match door::go_on(store).await? {
+            Turn::More => {}
+            turn => return Ok(turn),
         }
     }
-    Ok(Turn::Done)
 }
 
 /// What came of a month of which the engine lost a part.
@@ -573,7 +565,9 @@ pub(super) async fn mend(
     let pg = &lock.pg;
     let own = What::Month(month);
     if let Some(table) = month.table.strip_prefix("tray_") {
-        into_tray(store, table, month).await?;
+        // An epoch of the day before can have written some of its rows after midnight.
+        let day = Date::from_days(month.partition.into());
+        door::fill(store, table, day.days_ago(1), day).await?;
         return Ok(match repair::lost_tables(store).await?.contains(table) {
             true => Mended::InPart,
             false => Mended::Whole,
@@ -594,7 +588,10 @@ pub(super) async fn mend(
         };
     }
     if own.is_of_tray() {
-        open_removals(pg).await?;
+        // Of today a copy can have what the tray lost too.
+        let today = now(store).await?.day;
+        door::fill(store, month.table, today, today).await?;
+        door::begin_again(store, None).await?;
     }
     door::not_read(store, &month.not_read("part lost")).await?;
     Ok(match is_whole(store, pg, month, &loaded).await? {
@@ -680,25 +677,6 @@ async fn load_month(
         }
     }
     Ok(Loaded::Good(good))
-}
-
-/// Writes the rows of a day of the tray of `table` again, from the record. An epoch of the day before can have written some
-/// of its rows after midnight.
-async fn into_tray(store: &Store, table: &str, month: Month) -> Result<(), Error> {
-    let (from, tray) = (
-        Shape::of(store, table).await?,
-        Shape::of(store, month.table).await?,
-    );
-    let (columns, day) = (rows::quoted(&from.shared_with(&tray)), month.partition);
-    let insert_day = from.insert_day.as_deref().unwrap_or("0");
-    let sql = format!(
-        "INSERT INTO `{}` ({columns}, written) SELECT {columns}, {day} FROM `{table}` \
-         WHERE {insert_day} BETWEEN {} AND {day}",
-        month.table,
-        day.saturating_sub(1),
-    );
-    let done = store.job_query(&sql, "save.tray")?.execute().await;
-    done.map_err(ch_error("write the rows of a day into the tray again"))
 }
 
 /// Writes the rows of the month that the tray has into its table.
@@ -940,47 +918,40 @@ impl Month {
         if !self.is_of_tray() || self.table == "readings" {
             return Vec::new();
         }
+        let standing: KindRuns = STANDING.into_iter().collect();
         let (created, kinds) = if self.partition == OF_STANDING {
-            ((0, u64::MAX), STANDING.map(|k| (k.0, k.0)).to_vec())
+            (ALL_TIME, standing)
         } else {
             let Some(month) = Partition::new(self.partition) else {
                 return Vec::new();
             };
             let seconds = month.seconds();
-            let others = not_standing();
-            ((*seconds.start(), seconds.end().saturating_add(1)), others)
+            let time = Window {
+                t_from: *seconds.start(),
+                t_to: seconds.end().saturating_add(1),
+            };
+            (time, KindRuns::all().without(&standing))
         };
         vec![NotRead {
             created,
             kinds,
-            ended: (UNIX_EPOCH, clock::now()),
+            ended_ms: (0, clock::now_ms()),
             why,
         }]
     }
 }
 
-/// Every kind but those of `STANDING`, as runs.
-fn not_standing() -> Vec<(u16, u16)> {
-    let (mut runs, mut from) = (Vec::new(), 0);
-    for kind in STANDING {
-        if kind.0 > from {
-            runs.push((from, kind.0 - 1));
-        }
-        from = kind.0 + 1;
-    }
-    runs.push((from, u16::MAX));
-    runs
-}
+const ALL_TIME: Window = Window {
+    t_from: 0,
+    t_to: u64::MAX,
+};
 
 /// What a reading said that ended on `day`, whose rows are lost.
 fn day_not_read(day: Date) -> NotRead {
-    let start = |day: Date| -> SystemTime {
-        UNIX_EPOCH + Duration::from_millis(u64::try_from(day.start_ms()).unwrap_or(0))
-    };
     NotRead {
-        created: (0, u64::MAX),
-        kinds: vec![(0, u16::MAX)],
-        ended: (start(day), start(Date::from_days(day.days() + 1))),
+        created: ALL_TIME,
+        kinds: KindRuns::all(),
+        ended_ms: (day.start_ms(), Date::from_days(day.days() + 1).start_ms()),
         why: "copy damaged",
     }
 }

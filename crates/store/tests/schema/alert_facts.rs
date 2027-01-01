@@ -234,9 +234,9 @@ fn growth_of_the_readings() {
     // Only the last 7 days count: 1,000 on the day before them is not in the growth.
     let older = daily(&[0, 1_000, 1_010, 1_020, 1_030, 1_040, 1_050, 1_060, 1_070]);
     assert_eq!(growth(&older, last(&older)), Some(10));
-    // A prune of 500 on day 4: that day is left out, 60 in 6 days.
-    let pruned = daily(&[1_000, 1_010, 1_020, 1_030, 530, 540, 550, 560]);
-    assert_eq!(growth(&pruned, last(&pruned)), Some(10));
+    // A removal of 500 on day 4: that day is left out, 60 in 6 days.
+    let removed = daily(&[1_000, 1_010, 1_020, 1_030, 530, 540, 550, 560]);
+    assert_eq!(growth(&removed, last(&removed)), Some(10));
     // Tables that only shrink, and tables of one size, do not grow.
     let shrinks = daily(&[80, 70, 60, 50, 40, 30, 20, 10]);
     assert_eq!(growth(&shrinks, last(&shrinks)), Some(0));

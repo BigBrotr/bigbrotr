@@ -534,10 +534,12 @@ const FUZZED: &[(&str, &str)] = &[
 ];
 /// The one function of `store::lookup` that the binary calls itself: it gives a number for a notification and no document.
 const LOOKUPS: &[&str] = &["silent"];
-/// Rule 5: the only files that may insert into `events` or `copy_changes`: the writer, and what brings its rows back.
+/// Rule 5: the only files that may insert into `events` or `copy_changes`: the writer, the door, which puts back an event that
+/// came again while its import was undone, and what brings their rows back from a copy.
 const WRITER_FILES: &[&str] = &[
     "crates/store/src/writer.rs",
     "crates/store/src/writer/",
+    "crates/store/src/door/",
     "crates/store/src/save/",
 ];
 const RECORD_TABLES: &[&str] = &["events", "copy_changes"];
@@ -777,9 +779,6 @@ fn record_insert_findings(root: &Path) -> Vec<String> {
     found
 }
 
-/// Rule 8: the files that are open in another change, each with its name. The list ends with them.
-const SHORT_KEYS_LATER: &[(&str, &str)] = &[("crates/store/src/writer/doubt.rs", "door")];
-
 /// Rule 8 on a tree: a pubkey or an id that lost the zero bytes at its end, or can lose them. `toString` and a cast take them
 /// off a `FixedString`; and a `FixedString` is not found among the Strings of a subquery or of a `JOIN`, such as the first
 /// 4 or 8 bytes by `substring`. So Rust has a short key from `store::locator::short_key`, and a file of SQL writes
@@ -978,13 +977,7 @@ fn only_the_writer_inserts_the_record() {
 
 #[test]
 fn a_short_key_has_a_fixed_length() {
-    let mut found = short_key_findings(&workspace_root());
-    let is_later = |one: &String| {
-        SHORT_KEYS_LATER
-            .iter()
-            .any(|(path, _)| one.starts_with(path))
-    };
-    found.retain(|one| !is_later(one));
+    let found = short_key_findings(&workspace_root());
     assert!(found.is_empty(), "a short key as a String: {found:?}");
 }
 

@@ -5,7 +5,7 @@
 mod chain_common;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::{Access, Event, KindRuns, Level, RelayId, Window};
+use bigbrotr_core::{Access, Event, KindRuns, RelayId, Window};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -856,9 +856,9 @@ mod chain {
             let insert = tokio::spawn(async move {
                 // One part per block of 100 rows, one block each 0.3 s: rows land while it runs.
                 ch.query(&format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                      SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
-                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers({ROWS}) \
+                     toFixedString('', 64), [], '', 0, 20796 FROM numbers({ROWS}) \
                      WHERE sleepEachRow(0.003) = 0 \
                      SETTINGS max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0"
                 ))
@@ -884,22 +884,19 @@ mod chain {
     }
 
     // Property: the completion of a cut epoch gives an arrival to each body that the epoch brought, and none to one
-    // that the store held before it: an `Unsure` copy at the stored level, and a richer one that did not land. The
+    // that the store held before it: an `Unsure` copy. The
     // epoch is cut before its bodies land, and after. Source of truth: `by_arrival` by SQL; docs/spec/api.md#arrival
-    // ("What an arrival is": the first body of an id, and a richer body of a stored id).
+    // ("What an arrival is": the first body of an id).
     #[tokio::test]
     async fn completion_gives_a_stored_body_no_second_arrival() {
         for landed in [false, true] {
             let db = TempDb::without_fsync().await;
             let relay = relays(&db, 1).await[0];
             let events = synthetic(3);
-            let [same, richer, new] = &events[..] else {
-                panic!("three events");
-            };
             let mut both = Both::start(db.writers().await, SEAL_MS);
-            for (e, level) in [(same, Level::Full), (richer, Level::Meta)] {
+            for e in &events[..2] {
                 let permit = permit_of(Lane::Live);
-                both.send(Item::Copy(copy_at(e, relay, level), Seen::New, permit));
+                both.send(Item::Copy(known_copy(e, relay, 1), Seen::New, permit));
             }
             both.epoch(Lane::Live).await;
 
@@ -907,7 +904,7 @@ mod chain {
             refuse(&db, refused).await;
             for e in &events {
                 let permit = permit_of(Lane::Live);
-                let again = copy_at(e, relay, Level::Full);
+                let again = known_copy(e, relay, 1);
                 both.send(Item::Copy(again, Seen::Unsure, permit));
             }
             // Each insert has its answer: a kill ends none that is under way, and it lands once the right is back.
@@ -921,13 +918,13 @@ mod chain {
             let mut live = db.writers().await.live;
             assert_eq!(live.complete_journal().await.unwrap().len(), 1);
             let mut arrivals = Vec::new();
-            for e in [same, richer, new] {
+            for e in &events {
                 let id = hex::encode(e.id.0);
                 let of =
                     format!("SELECT count() FROM by_arrival WHERE id8 = unhex(left('{id}', 16))");
                 arrivals.push(ch_count(&db, &of).await);
             }
-            let want = if landed { [0, 1, 1] } else { [0, 0, 0] };
+            let want = if landed { [0, 0, 1] } else { [0, 0, 0] };
             assert_eq!(arrivals, want, "landed: {landed}");
             db.known_by_the_rule().await;
         }
@@ -942,7 +939,7 @@ mod chain {
     }
 
     // Property: an epoch with no crash gives the same arrivals as the completion of a cut one: none to an `Unsure` copy
-    // of a body that is stored at its level, one to a richer body and one to a new one. Source of truth: `by_arrival`
+    // of a body that is stored, and one to a new one. Source of truth: `by_arrival`
     // by SQL; docs/spec/api.md#arrival ("What an arrival is").
     #[tokio::test]
     async fn stored_body_arrives_once() {
@@ -950,16 +947,16 @@ mod chain {
         let relays = relays(&db, 2).await;
         let events = synthetic(3);
         let mut both = Both::start(db.writers().await, SEAL_MS);
-        for (e, level) in events.iter().zip([Level::Full, Level::Meta]) {
+        for e in &events[..2] {
             both.send(Item::Copy(
-                copy_at(e, relays[0], level),
+                known_copy(e, relays[0], 1),
                 Seen::New,
                 permit_of(Lane::Live),
             ));
         }
         both.epoch(Lane::Live).await;
         for e in &events {
-            let again = copy_at(e, relays[1], Level::Full);
+            let again = known_copy(e, relays[1], 1);
             both.send(Item::Copy(again, Seen::Unsure, permit_of(Lane::Live)));
         }
         both.epoch(Lane::Live).await;
@@ -969,7 +966,7 @@ mod chain {
             assert!(has_copy(&db, e, relays[1]).await);
             got.push(arrivals(&db, e).await);
         }
-        assert_eq!(got, [1, 2, 1]);
+        assert_eq!(got, [1, 1, 1]);
         assert_eq!(broken(&db).await, []);
     }
 
@@ -984,7 +981,7 @@ mod chain {
         let e = &synthetic(1)[0];
         let mut both = Both::start(db.writers().await, SEAL_MS);
         both.send(Item::Copy(
-            copy_at(e, relays[0], Level::Full),
+            known_copy(e, relays[0], 1),
             Seen::New,
             permit_of(Lane::Live),
         ));
@@ -994,7 +991,7 @@ mod chain {
             .execute()
             .await
             .unwrap();
-        let again = copy_at(e, relays[1], Level::Full);
+        let again = known_copy(e, relays[1], 1);
         both.send(Item::Copy(again, Seen::Unsure, permit_of(Lane::Live)));
         both.fails(Lane::Live, "unsure").await;
         assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
@@ -2054,11 +2051,10 @@ mod one_sync {
 
     // Property: ClickHouse gives the block numbers of the highest parts again once these are gone and it has started again
     // (here DETACH and ATTACH, which count from the parts that are left, as a start does). An epoch that gets such a
-    // number, after `prune --before` took the month of the last parts away, and whose call failed, still goes in again at
+    // number, after the rule took the month of the last parts away, and whose call failed, still goes in again at
     // the start that follows. Source of truth: the parts of the table before and after it.
     #[tokio::test]
     async fn rows_with_the_number_of_a_dropped_part_are_in_doubt() {
-        use bigbrotr_store::ops::prune::{self, History, Month};
         let (mut db, disk, relays) = setup().await;
         let ch = db.clickhouse().clone();
         let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
@@ -2081,13 +2077,16 @@ mod one_sync {
         live.complete_journal().await.unwrap();
         drop(live);
 
-        let month = Month::parse("2023-12").unwrap();
-        prune::before(db.store(), month, History::LiveOnly, Some("2023-12"), false)
-            .await
-            .unwrap();
+        let of = "SELECT DISTINCT _partition_id FROM copy_changes";
+        for month in ch.query(of).fetch_all::<String>().await.unwrap() {
+            run(&format!(
+                "ALTER TABLE copy_changes DROP PARTITION ID '{month}'"
+            ))
+            .await;
+        }
         let left = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'copy_changes'";
         while ch_count(&db, left).await > 0 {}
-        run("DETACH TABLE copy_changes").await;
+        run("DETACH TABLE copy_changes SYNC").await;
         run("ATTACH TABLE copy_changes").await;
         run(&format!("SYSTEM STOP MERGES {}.copy_changes", db.name())).await;
 
@@ -2140,7 +2139,7 @@ mod one_sync {
         db.clickhouse().query(theirs).execute().await.unwrap();
         let mut epoch = testkit::epoch(0);
         for e in &events {
-            epoch.push(known_copy_at(e, relays[1], 1, Level::Full), Seen::Unsure);
+            epoch.push(known_copy(e, relays[1], 1), Seen::Unsure);
         }
         let mut live = db.writers().await.live;
         testkit::commit(&mut live, &mut epoch).await.unwrap();

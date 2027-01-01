@@ -7,10 +7,11 @@ use std::pin::pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId};
+use bigbrotr_core::{Event, Method, Received, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::canon::{self, Change, Daily, Decision, Refusal, RegistryRow};
 use bigbrotr_store::coordination::Coordination;
@@ -33,7 +34,7 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
         recv_ms: T0,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
+    admit(&r, &Rule::all(), 1 << 20, |_| None).unwrap()
 }
 
 /// The user that the dictionary `relay_of_url_now` logs in as (docs/spec/security.md#secrets), made by SQL on the test engine:

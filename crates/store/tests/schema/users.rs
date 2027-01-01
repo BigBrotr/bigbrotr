@@ -337,9 +337,7 @@ async fn collect_runs_doctor() {
         .await
         .unwrap();
         assert_eq!(report.exit_code(), 0, "{report:?}");
-        let OpsReport::Doctor(doc) = report else {
-            panic!("not a doctor document")
-        };
+        let OpsReport::Doctor(doc) = report;
         assert!(doc.disk.free_bytes > 0);
         assert_eq!(doc.detached_parts, Some(0));
     }

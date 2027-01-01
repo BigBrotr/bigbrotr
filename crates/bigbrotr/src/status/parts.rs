@@ -9,8 +9,7 @@ use bigbrotr_query::status::View;
 use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
 use bigbrotr_query::status::stages::{Sizes, Stages};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, History, MonthBytes, PartitionBytes, PartitionName};
-use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::governor::{self, History, PartitionBytes, PartitionName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -232,13 +231,13 @@ pub(crate) struct DiskDoc {
     pub(crate) collection_guard_bytes: u64,
     /// The free space under which ClickHouse refuses inserts, in bytes.
     pub(crate) refuse_bytes: u64,
-    /// The free space is under `refuse_bytes`, and ClickHouse refuses nothing: a removal of whole months takes the refusal
+    /// The free space is under `refuse_bytes`, and ClickHouse refuses nothing: a removal takes the refusal
     /// off, and it comes on once there is room.
     pub(crate) refusal_off: bool,
     /// What the governor stopped: `none`, `history` or `collection` (history too).
     pub(crate) guard: String,
-    /// The whole months that `prune --before` drops at once; null when the row does not hold them.
-    pub(crate) months: Option<Months>,
+    /// The months before the current one; null when the row does not hold them.
+    pub(crate) months: Option<governor::Months>,
     /// The tables of `used_bytes`, the largest first; null when the row does not hold them.
     pub(crate) tables: Option<Vec<TableUse>>,
 }
@@ -264,38 +263,6 @@ pub(crate) struct FreeMin {
     pub(crate) bytes: u64,
     /// The partition that `auto` follows; null for a size, a percent and the floor.
     pub(crate) largest_partition: Option<PartitionBytes>,
-}
-
-/// The months of `created_at` before the current one that `events` or `copy_changes` hold.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(transform = every_key_required)]
-pub(crate) struct Months {
-    /// How many months there are.
-    pub(crate) count: u64,
-    /// The bytes of their events.
-    pub(crate) events_bytes: u64,
-    /// The bytes of their copies.
-    pub(crate) copies_bytes: u64,
-    /// The oldest three.
-    pub(crate) oldest: Vec<MonthBytes>,
-    /// The month that `prune --before` takes to drop those of `oldest`; null with none.
-    pub(crate) before: Option<String>,
-}
-
-impl Months {
-    fn of(row: &governor::Months) -> Months {
-        // `before 2020` is one partition: the first month that `prune` takes ends it.
-        let before = row.oldest.last().map(|m| {
-            Month::parse(&m.month).map_or_else(|_| "2020-01".to_owned(), |m| m.next().to_string())
-        });
-        Months {
-            count: row.count,
-            events_bytes: row.events_bytes,
-            copies_bytes: row.copies_bytes,
-            oldest: row.oldest.clone(),
-            before,
-        }
-    }
 }
 
 /// The documents of the parts, from the view of the first screen. `Err`: the part draws the row of the governor, and
@@ -421,8 +388,7 @@ impl Parts for View {
             days_to_history_guard: disk.days_to_history_guard,
             disk_free_min: FreeMin {
                 setting: match min {
-                    // The settings never have a refusal.
-                    DiskFreeMin::Auto | DiskFreeMin::Refusal(_) => "auto".to_owned(),
+                    DiskFreeMin::Auto => "auto".to_owned(),
                     DiskFreeMin::Bytes(b) => size::text(*b),
                     DiskFreeMin::Percent(p) => format!("{p}%"),
                 },
@@ -435,7 +401,7 @@ impl Parts for View {
             refuse_bytes: guards.refuse,
             refusal_off: g.refusal_off && disk.free_bytes < guards.refuse,
             guard: g.guard.clone(),
-            months: g.months.as_ref().map(Months::of),
+            months: g.months.clone(),
             tables: g.tables.as_ref().map(|tables| {
                 let tables = tables.iter();
                 let of = |(table, rows, bytes): &(String, u64, u64)| TableUse {

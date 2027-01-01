@@ -1,16 +1,13 @@
 //! What collect reads of the record when it starts and at its ticks: what each relay gave on the last closed day and sends
-//! live, and what a prune took. In `window`: how many relays gave their history of a time.
+//! live. In `window`: how many relays gave their history of a time.
 
 mod window;
 
 use std::collections::HashMap;
 
-use bigbrotr_core::policy::Removed;
 pub(crate) use bigbrotr_core::unix_ms;
 use bigbrotr_core::{Kind, RelayId, clock};
 
-use crate::client::Client;
-use crate::ops::prune::Select;
 use crate::{Error, Store, ch_error};
 
 pub use window::{CoverageAt, Covered};
@@ -66,34 +63,4 @@ impl Store {
             .map_err(ch_error("read the live bytes of each relay"))?;
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
     }
-
-    /// The events that a `prune` by author or by id took (docs/spec/data.md#stays-removed): of a row in any state, as the
-    /// row is there before the first of them goes.
-    pub async fn removed(&self) -> Result<Removed, Error> {
-        removed(self.clickhouse()).await
-    }
-}
-
-/// `Store::removed` with the client `ch`: a writer reads it under its number.
-pub(crate) async fn removed(ch: &Client) -> Result<Removed, Error> {
-    let rows: Vec<(String, String, u32)> = ch
-        .query(
-            "SELECT toString(what), arg, toUnixTimestamp(at) FROM prune_log FINAL \
-                 WHERE what IN ('author', 'id')",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read what a prune took by name"))?;
-    let mut removed = Removed::default();
-    for (what, arg, at) in rows {
-        match Select::parse(&what, &arg) {
-            Some(Select::Author(author)) => {
-                let last = removed.authors.entry(author).or_default();
-                *last = u64::from(at).max(*last);
-            }
-            Some(Select::Id(id)) => _ = removed.ids.insert(id),
-            Some(Select::Kind { .. }) | None => {}
-        }
-    }
-    Ok(removed)
 }

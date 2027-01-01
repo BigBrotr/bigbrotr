@@ -38,7 +38,7 @@ What is free to change until `1.0.0`: `DECISIONS.md`, "Everything may change unt
 | net | `crates/net/` | dial guard, actor, codec, REQ walk, NIP-77 client and server set | yes |
 | store | `crates/store/` | the writer and chain, dedupe, governor, lookups, `sql`, the relay map, the census writer, `StoreCmd`, the test kit | yes |
 | store-schema | `migrations/`, `crates/store/src/migrations/`, `crates/store/src/pg/rows/`, `crates/store/tests/schema/`, `crates/store/tests/migrate.rs` | the schema files (tables, users, `bb.*` views), the ledger and `migrate`, the DDL tests, `SCHEMA.md`, the coordination row functions | yes |
-| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/`, `crates/store/schemas/doctor-1.json` | compaction, prune, the repair of a broken part, `doctor` (`OpsCmd`) | yes |
+| store-ops | `crates/store/src/ops/`, `crates/store/tests/ops/` | compaction, the repair of a broken part, `doctor` (`OpsCmd`) | yes |
 | app | `crates/bigbrotr/` | the CLI, render, status, alerts, `maintain`, keys | no |
 | deploy | `crates/bigbrotr/src/install/`, `crates/bigbrotr/src/settings/`, `crates/bigbrotr/tests/deploy/`, `config/`, `compose.yaml`, `Dockerfile`, `deploy/` | the settings, `init`, `apply`, the files of an installation, the image, the shipped lists (`config/`), staging | no |
 | collect | `crates/bigbrotr/src/collect/`, `crates/bigbrotr/tests/collect.rs`, `crates/bigbrotr/tests/collect/` | the scheduler, admission, the collect wiring | yes |
@@ -74,4 +74,3 @@ None is built: each waits for its trigger.
 | ClickHouse object storage disk | an installation outgrows its local disks | `record` can take an S3 disk |
 | Read replica | reads slow the writer under the [reader limits](docs/spec/flow.md#reader-limits) | the reader user and the `bb.*` views are the only read contract |
 | Bitmaps of events per relay | a question needs set operations on many relays at once, and a direct count over sightings is measured too slow | none needed: built from `sightings` |
-| A level between two levels | a user needs a storage depth that no level gives | the gaps of 10 between `meta`, `lean` and `full` |

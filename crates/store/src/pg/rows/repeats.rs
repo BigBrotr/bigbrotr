@@ -1,8 +1,5 @@
-//! `repeats`: the harm counters of each record partition (docs/spec/data.md#compaction). The writer adds the repeated
-//! rows in the epoch transaction; maintain marks a prune, and takes off what it read when it has compacted the
-//! partition. When to compact is maintain's rule, not this one.
-
-use std::time::SystemTime;
+//! `repeats`: the rows of each record partition that repeat a stored key. The writer adds them in the epoch transaction;
+//! maintain takes off what it read when it has compacted the partition. When to compact is its rule, not this one.
 
 use tokio_postgres::GenericClient;
 
@@ -31,36 +28,18 @@ pub async fn add(c: &impl GenericClient, tbl: Table, part: i32, rows: u64) -> Re
     Ok(())
 }
 
-/// Records a prune with lightweight deletes on the partition at `at`.
-pub async fn mark_pruned(
-    c: &impl GenericClient,
-    tbl: Table,
-    part: i32,
-    at: SystemTime,
-) -> Result<(), Error> {
-    c.execute(
-        "INSERT INTO repeats (tbl, part, pruned_at) VALUES ($1, $2, $3) \
-         ON CONFLICT (tbl, part) DO UPDATE SET pruned_at = EXCLUDED.pruned_at",
-        &[&tbl.as_str(), &part, &at],
-    )
-    .await
-    .map_err(pg_error("mark a pruned partition"))?;
-    Ok(())
-}
-
 /// The counters of one partition, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repeats {
     pub table: Table,
     pub part: i32,
     pub rows: i64,
-    pub pruned_at: Option<SystemTime>,
 }
 
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Repeats>, Error> {
     let at = "read the harm counters";
     c.query(
-        "SELECT tbl, part, rows, pruned_at FROM repeats ORDER BY tbl, part",
+        "SELECT tbl, part, rows FROM repeats ORDER BY tbl, part",
         &[],
     )
     .await
@@ -71,27 +50,17 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Repeats>, Error> {
             table: get(r, 0, at)?,
             part: get(r, 1, at)?,
             rows: get(r, 2, at)?,
-            pruned_at: get(r, 3, at)?,
         })
     })
     .collect()
 }
 
-/// The partition was compacted: its counters lose `rows` and `pruned_at`, what was read before the rewrite, in
-/// one statement. The writer adds rows in its epoch transaction and a prune marks a partition at any time; what came
-/// during the rewrite stays, because its rows can be in parts that the rewrite did not take.
-pub async fn reset(
-    c: &impl GenericClient,
-    tbl: Table,
-    part: i32,
-    rows: i64,
-    pruned_at: Option<SystemTime>,
-) -> Result<(), Error> {
+/// The partition was compacted: its counter loses `rows`, what was read before the rewrite. The writer adds rows at any
+/// time; what came during the rewrite stays, because its rows can be in parts that the rewrite did not take.
+pub async fn reset(c: &impl GenericClient, tbl: Table, part: i32, rows: i64) -> Result<(), Error> {
     c.execute(
-        "UPDATE repeats SET rows = greatest(rows - $3, 0), \
-           pruned_at = CASE WHEN pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE pruned_at END \
-         WHERE tbl = $1 AND part = $2",
-        &[&tbl.as_str(), &part, &rows, &pruned_at],
+        "UPDATE repeats SET rows = greatest(rows - $3, 0) WHERE tbl = $1 AND part = $2",
+        &[&tbl.as_str(), &part, &rows],
     )
     .await
     .map_err(pg_error("reset the counters of a compacted partition"))?;

@@ -24,7 +24,7 @@ struct Version {
     kind: u16,
     d: &'static str,
     at: u64,
-    level: &'static str,
+    has_text: bool,
     insert_day: i32,
     /// The value of its tag `t`.
     t: &'static str,
@@ -56,34 +56,34 @@ fn author(n: usize) -> String {
 fn versions() -> Vec<Version> {
     let mut all: Vec<Version> = Vec::new();
     for kind in KINDS {
-        let mut add = |n: usize, at: u64, insert_day: i32, level: &'static str| {
+        let mut add = |n: usize, at: u64, insert_day: i32, has_text: bool| {
             all.push(Version {
                 id: id_of(all.len()),
                 author: author(n),
                 kind,
                 d: "a",
                 at,
-                level,
+                has_text,
                 insert_day,
                 t: if insert_day == CLOSED { "old" } else { "new" },
             });
         };
         for (n, at) in (1..=9).zip(TODAY - 1_000..) {
-            add(n, at, CLOSED, "full");
+            add(n, at, CLOSED, true);
         }
         // three more of one author, and two of one second
         for at in [100, 200, 300] {
-            add(1, TODAY + at, CLOSED + 1, "full");
+            add(1, TODAY + at, CLOSED + 1, true);
         }
-        add(3, TODAY + 150, CLOSED + 1, "full");
-        add(3, TODAY + 150, CLOSED + 1, "full");
+        add(3, TODAY + 150, CLOSED + 1, true);
+        add(3, TODAY + 150, CLOSED + 1, true);
         // the current one is stored without its content
-        add(4, TODAY + 250, CLOSED + 1, "meta");
+        add(4, TODAY + 250, CLOSED + 1, false);
         // two days ahead
-        add(6, TODAY + 200_000, CLOSED + 1, "full");
+        add(6, TODAY + 200_000, CLOSED + 1, true);
         // it came late
-        add(9, TODAY - 50_000, CLOSED + 1, "full");
-        add(10, TODAY + 50, CLOSED + 1, "full");
+        add(9, TODAY - 50_000, CLOSED + 1, true);
+        add(10, TODAY + 50, CLOSED + 1, true);
     }
     for (n, before) in (1..=10).zip(1..) {
         let of = |kind: u16, d, at| Version {
@@ -92,7 +92,7 @@ fn versions() -> Vec<Version> {
             kind,
             d,
             at,
-            level: "full",
+            has_text: true,
             insert_day: CLOSED,
             t: "old",
         };
@@ -104,27 +104,23 @@ fn versions() -> Vec<Version> {
 
 async fn insert(db: &TempDb, versions: &[Version]) {
     let rows = versions.iter().map(|v| {
-        let tags = v
-            .tags()
-            .into_iter()
-            .filter(|t| v.level == "full" || t[0] == "d");
-        let tags: Vec<String> = tags
+        let tags: Vec<String> = (v.tags().into_iter())
             .map(|[name, value]| format!("[{}, {}]", quote(name), quote(value)))
             .collect();
         format!(
-            "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], '', 0, '{}', {})",
+            "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], '', {}, {})",
             v.kind,
             v.author,
             v.at,
             v.id,
             tags.join(", "),
-            v.level,
+            // one without its text had some
+            u8::from(!v.has_text),
             v.insert_day
         )
     });
     let rows: Vec<String> = rows.collect();
-    let columns =
-        "kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day";
+    let columns = "kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day";
     run(
         db,
         &format!("INSERT INTO events ({columns}) VALUES {}", rows.join(", ")),
@@ -186,7 +182,7 @@ fn current(versions: &[Version]) -> Vec<Version> {
         }
     }
     stand.extend(of.into_values().cloned());
-    stand.retain(|v| v.level == "full");
+    stand.retain(|v| v.has_text);
     stand.sort_by(|a, b| (Reverse(a.at), &a.id).cmp(&(Reverse(b.at), &b.id)));
     stand
 }
@@ -338,7 +334,7 @@ async fn a_version_that_is_being_stored_replaces_the_old_one() {
             kind: *kind,
             d: "a",
             at: TODAY + 700,
-            level: "full",
+            has_text: true,
             insert_day: CLOSED + 1,
             t: "old",
         })
@@ -406,9 +402,9 @@ async fn a_list_of_people_takes_the_statements_of_one() {
     let db = database().await;
     let of = |rows: usize, at: &str, insert_day: i32| {
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT 0, unhex(repeat(hex(toUInt8(number % {PEOPLE} + 1)), 32)), {at}, \
-                    SHA256(concat('{insert_day} ', toString(number))), unhex(repeat('00', 64)), [], '{{}}', 2, 'full', {insert_day} \
+                    SHA256(concat('{insert_day} ', toString(number))), unhex(repeat('00', 64)), [], '{{}}', 2, {insert_day} \
              FROM numbers({rows})"
         )
     };

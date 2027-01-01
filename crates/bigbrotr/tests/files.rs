@@ -583,7 +583,7 @@ async fn an_export_is_the_record() {
     assert_eq!(here.doc(&["import", "old.jsonl"]).0["new"], 2);
     // The text of one was removed, and a relay wrote its own address.
     let removed = sent.iter().find(|e| !e.tags.is_empty()).unwrap().id;
-    here.db.lower(&removed).await;
+    here.db.without_text(&removed).await;
     let sql = format!(
         "INSERT INTO relay_checks SELECT * REPLACE(now64(3) AS at, 'see r0.replay.test{SECRET}' AS text) \
          FROM relay_checks WHERE relay_url_id IN (SELECT id FROM relay_urls WHERE secret_path = 1) LIMIT 1"

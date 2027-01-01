@@ -5,23 +5,24 @@
 
 mod chain_common;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::keep::{Keep, Stored};
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, RelayId};
+use bigbrotr_core::{Access, Event, Kind, Method, Received, RelayId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::pg::rows::named_url;
 use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
-use bigbrotr_store::writer::Ack;
+use bigbrotr_store::upkeep::keep;
+use bigbrotr_store::writer::{Ack, Reading, ReadingRows};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -285,9 +286,10 @@ async fn an_epoch_full_of_names_holds_nothing_up() {
     assert_eq!(pg_count(&db, &honest).await, 2_000);
 }
 
-// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
-// of events, which makes one part for each month partition, then copy_changes and the four locators, then readings:
-// each starts after the one before finished, so what a row speaks of is there before it. Source of truth: the query log
+// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival and the copies of
+// the tray, its events, one insert of events, which makes one part for each month partition, then copy_changes, the four
+// locators and the readings of the tray, then readings: each starts after the one before finished, so what a row speaks of
+// is there before it, and the tray names all that a kill can leave behind. Source of truth: the query log
 // of ClickHouse (start and end of every INSERT of the user collect in this database) and its part log (the partition and
 // rows of the parts of each INSERT, as the DDL partitions them).
 #[tokio::test]
@@ -312,7 +314,7 @@ async fn chain_order_events_first() {
         ))
         .await
         .unwrap();
-    // hosts, relays, by_arrival, events, copy_changes, the four locators, readings (`TempDb::query_log`).
+    // The three of the tray, and hosts, relays, by_arrival, events, copy_changes, the four locators, readings.
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
             &format!(
@@ -321,7 +323,7 @@ async fn chain_order_events_first() {
                  WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' \
                  AND type = 'QueryFinish'"
             ),
-            10,
+            13,
         )
         .await;
     let of = |t: &str| -> Vec<(i64, i64)> {
@@ -364,14 +366,17 @@ async fn chain_order_events_first() {
     );
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relay_urls"]);
-    let bodies = span(&["by_arrival", "events"]);
-    let parallel = span(&["copy_changes", "ids"]);
+    let copies = span(&["by_arrival", "tray_copy_changes"]);
+    let (tray, bodies) = (span(&["tray_events"]), span(&["events"]));
+    let parallel = span(&["copy_changes", "ids", "tray_readings"]);
     let readings_step = span(&["readings"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
-    assert!(relays_step.1 <= bodies.0, "{log:?}");
+    assert!(relays_step.1 <= copies.0, "{log:?}");
+    assert!(copies.1 <= tray.0, "{log:?}");
+    assert!(tray.1 <= bodies.0, "{log:?}");
     assert!(bodies.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= readings_step.0, "{log:?}");
-    assert_eq!(log.len(), 7, "one insert per table: {log:?}");
+    assert_eq!(log.len(), 10, "one insert per table: {log:?}");
 }
 
 // Property: the same epoch committed twice leaves the record of one commit: equal FINAL counts and rows, and no
@@ -577,106 +582,6 @@ async fn unknown_relay_is_refused() {
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
 }
 
-/// The columns of a body row that a test compares, in the order of `Body`.
-const BODY: &str = "hex(id) AS id, toString(level) AS level, insert_day, content, content_len, tags, hex(sig) AS sig";
-
-#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, serde::Deserialize)]
-struct Body {
-    id: String,
-    level: String,
-    insert_day: u16,
-    content: String,
-    content_len: u32,
-    tags: Vec<Vec<String>>,
-    sig: String,
-}
-
-impl Body {
-    /// The row of `e` with every field kept.
-    fn of(e: &Event, level: &str, insert_day: u16) -> Body {
-        Body {
-            id: hex::encode_upper(e.id.0),
-            level: level.to_owned(),
-            insert_day,
-            content: e.content.clone(),
-            content_len: u32::try_from(e.content.len()).unwrap(),
-            tags: e.tags.clone(),
-            sig: hex::encode_upper(e.sig),
-        }
-    }
-}
-
-// Property: a `lean` row and then a `full` row of the same id, the second in an epoch of a later day with the stored
-// `insert_day` that the fallback read gives, leave one `full` row with the first `insert_day` in `events FINAL`, with every field of
-// the event: with and without a merge between the two epochs, and with the `full` epoch sent twice. Source of truth:
-// the version rule of data.md#events (`ver = 65536 × level + (65535 − insert_day)`) computed by the test, and the event.
-#[tokio::test]
-async fn lean_row_replaced_by_full() {
-    const LATER_MS: i64 = SEAL_MS + 3 * 86_400_000;
-    for merge in [false, true] {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 2).await;
-        let e = synthetic(1).remove(0);
-        assert!(!e.content.is_empty() && !e.tags.is_empty());
-        let mut w = db.writer().await;
-        let mut lean = testkit::epoch(1);
-        lean.push(copy_at(&e, relays[0], Level::Lean), Seen::New);
-        testkit::seal(&mut lean, SEAL_MS, W_MS);
-        w.commit(&lean).await.unwrap();
-        if merge {
-            db.clickhouse()
-                .query("OPTIMIZE TABLE events FINAL")
-                .execute()
-                .await
-                .unwrap();
-        }
-        let found = resolve(db.store(), &[Key::of(&e)]).await.unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].insert_day, SEAL_DAY);
-        let mut full = testkit::epoch(2);
-        full.push_stored(copy_at(&e, relays[1], Level::Full), found[0].insert_day);
-        testkit::seal(&mut full, LATER_MS, LATER_MS);
-        w.commit(&full).await.unwrap();
-        w.commit(&full).await.unwrap();
-        // Both rows before any merge: the full rows carry the first insert day.
-        // The rows before any merge of the second epoch: every row carries the first insert day.
-        let raw: Vec<(String, u16, u32)> = db
-            .clickhouse()
-            .query("SELECT toString(level), insert_day, ver FROM events ORDER BY ALL")
-            .fetch_all()
-            .await
-            .unwrap();
-        let ver = |level: u32, insert_day: u16| 65_536 * level + (65_535 - u32::from(insert_day));
-        assert_eq!(
-            raw,
-            [
-                ("full".to_owned(), SEAL_DAY, ver(30, SEAL_DAY)),
-                ("full".to_owned(), SEAL_DAY, ver(30, SEAL_DAY)),
-                ("lean".to_owned(), SEAL_DAY, ver(20, SEAL_DAY)),
-            ],
-            "merge {merge}"
-        );
-        let kept: Vec<Body> = db
-            .clickhouse()
-            .query(&format!("SELECT {BODY} FROM events FINAL"))
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(kept, [Body::of(&e, "full", SEAL_DAY)], "merge {merge}");
-        // Each copy has its row, on the day of its epoch.
-        let copies: Vec<(u32, u16)> = db
-            .clickhouse()
-            .query("SELECT relay_url_id, insert_day FROM copy_changes FINAL ORDER BY relay_url_id")
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(
-            copies,
-            [(relays[0].0, SEAL_DAY), (relays[1].0, SEAL_DAY + 3)]
-        );
-    }
-}
-
 mod writer {
     use super::*;
 
@@ -737,214 +642,70 @@ mod writer {
         assert_eq!(batch, [i32::from(day)]);
     }
 
-    // Property: inside one epoch an id has one body row, whatever the number of copies; a known id writes only its
-    // copy; a lean row keeps no content and a meta row no signature or content, and none of the tags `t`.
-    // Source of truth: the rows of events and copy_changes read by the test, and NIP-01 for the stored fields.
+    // Property: an epoch writes what the rule in force keeps: one row of an event, whatever the number of its copies; without
+    // its text, and with its length, where the text is left out; nothing of a kind that is not kept. An event that is known
+    // writes its copy alone, and a reading says nothing of the kinds that were left out. Source of truth: the rule and the
+    // events written here.
     #[tokio::test]
-    async fn one_body_per_id_and_levels() {
+    async fn an_epoch_stores_what_the_rule_keeps() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 3).await;
-        let events = synthetic(9);
-        let mut epoch = testkit::epoch(1);
-        for &r in &relays {
-            epoch.push(copy(&events[0], r, 9), Seen::New);
-        }
-        let known = copy(&events[1], relays[0], 9);
-        let sig8 = Some(known.fingerprint());
-        epoch.push(known, Seen::Known { sig8 });
-        for (e, level) in [(&events[3], Level::Lean), (&events[6], Level::Meta)] {
-            let raw = e.to_json();
-            let len = u64::try_from(raw.len()).unwrap();
-            let r = Received {
-                relay: relays[0],
-                method: Method::Live,
-                access: bigbrotr_core::Access::Anon,
-                raw: raw.into(),
-                recv_ms: 9,
-                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-            };
-            epoch.push(
-                admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap(),
-                Seen::Unsure,
-            );
-        }
-        testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        db.writer().await.commit(&epoch).await.unwrap();
-        let bodies: Vec<(String, String, u32, String, u64, String)> = db
-            .clickhouse()
-            .query(
-                "SELECT hex(id), content, content_len, toString(level), length(tags), hex(sig) FROM events ORDER BY id",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>();
-        let row = |e: &Event, content: &str, level: &str, tags: usize, sig: String| {
-            (
-                hex(&e.id.0),
-                content.to_owned(),
-                u32::try_from(e.content.len()).unwrap(),
-                level.to_owned(),
-                u64::try_from(tags).unwrap(),
-                sig,
-            )
+        let keep = Keep {
+            kinds: vec![
+                (Selector::Kind(Kind(6)), Stored::WithoutText),
+                (Selector::Kind(Kind(7)), Stored::Nothing),
+            ],
+            ..Keep::ALL
         };
-        let (full, lean, meta) = (&events[0], &events[3], &events[6]);
-        let mut want = vec![
-            row(full, &full.content, "full", full.tags.len(), hex(&full.sig)),
-            row(lean, "", "lean", lean.tags.len(), hex(&lean.sig)),
-            row(meta, "", "meta", 0, "0".repeat(128)),
-        ];
-        want.sort();
-        assert_eq!(bodies, want);
-        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 6);
-        // synthetic gives the tag ["t", "replay"] to events 0, 3 and 6: the meta row has none.
-        assert_eq!(full.tags, [["t", "replay"]]);
-        assert_eq!(meta.tags, full.tags);
-        let tagged: HashSet<String> = db
-            .clickhouse()
-            .query("SELECT hex(id4) FROM lists WHERE name = 't'")
-            .fetch_all::<String>()
+        keep::take(db.store(), &keep, SystemTime::now())
             .await
-            .unwrap()
-            .into_iter()
-            .collect();
-        let want: HashSet<String> = [hex(&full.id.0[..4]), hex(&lean.id.0[..4])].into();
-        assert_eq!(tagged, want);
-    }
-
-    // Property: at `meta` an event keeps the first `d` tag of an addressable kind and the first `expiration` tag, each
-    // as its name and value, whatever the value is, and no other tag; an addressable event is in the list of its `d`, the
-    // empty one where it has none, and no event in one of `expiration`, which is no single letter. Source of truth: docs/spec/data.md#levels,
-    // applied by hand to the tags below, and the rows read by SQL.
-    #[tokio::test]
-    async fn meta_keeps_two_tags() {
-        type Case = (u16, &'static [&'static [&'static str]], &'static str);
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let cases: [Case; 9] = [
-            (
-                30_023,
-                &[
-                    &["e", "aa"],
-                    &["d", "v"],
-                    &["p", "bb"],
-                    &["expiration", "1796774400"],
-                ],
-                r#"[["d","v"],["expiration","1796774400"]]"#,
-            ),
-            (
-                1,
-                &[&["expiration", "1796774400"], &["t", "x"]],
-                r#"[["expiration","1796774400"]]"#,
-            ),
-            (1, &[&["e", "aa"], &["d", "v"]], "[]"),
-            (10_002, &[&["d", "v"], &["r", "wss://relay.example"]], "[]"),
-            (30_000, &[&["e", "aa"]], "[]"),
-            (30_001, &[&["d", ""], &["t", "x"]], r#"[["d",""]]"#),
-            (30_002, &[&["d"], &["d", "b"]], r#"[["d"]]"#),
-            (30_003, &[&["d", "a", "c"], &["d", "b"]], r#"[["d","a"]]"#),
-            (
-                39_999,
-                &[&["expiration", "soon"], &["expiration", "1796774400"]],
-                r#"[["expiration","soon"]]"#,
-            ),
-        ];
-        let key = bigbrotr_replay::fixtures::keys()[0];
-        let mut epoch = testkit::epoch(1);
-        let mut want = Vec::new();
-        for (n, (kind, tags, kept)) in (0u64..).zip(cases) {
-            let tags = tags
-                .iter()
-                .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
-                .collect();
-            let at = 1_796_770_000 + n;
-            let e =
-                bigbrotr_replay::fixtures::signed(&key, at, Kind(kind), tags, "text".to_owned());
-            epoch.push(copy_at(&e, relay, Level::Meta), Seen::New);
-            want.push((
-                at,
-                kind,
-                "meta".to_owned(),
-                String::new(),
-                4,
-                kept.to_owned(),
-            ));
+            .unwrap();
+        let mut events = synthetic(4);
+        for (e, kind) in events.iter_mut().zip([1, 6, 7, 1]) {
+            e.kind = Kind(kind);
+            e.id = e.computed_id();
         }
-        testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<(u64, u16, String, String, u32, String)> = db
-            .clickhouse()
-            .query(
-                "SELECT created_at, kind, toString(level), content, content_len, toJSONString(tags) FROM events \
-                 ORDER BY created_at",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        assert_eq!(rows, want);
-        let located: Vec<(u16, String, String)> = db
-            .clickhouse()
-            .query("SELECT kind, toString(name), value FROM lists WHERE name NOT IN ('.', ':') ORDER BY kind")
-            .fetch_all()
-            .await
-            .unwrap();
-        let d = |kind: u16, value: &str| (kind, "d".to_owned(), value.to_owned());
-        assert_eq!(
-            located,
-            [
-                d(30_000, ""),
-                d(30_001, ""),
-                d(30_002, ""),
-                d(30_003, "a"),
-                d(30_023, "v"),
-                d(39_999, "")
-            ]
+        let mut epoch = testkit::epoch(0);
+        for e in &events[..3] {
+            for &r in &relays {
+                epoch.push(known_copy(e, r, 9), Seen::New);
+            }
+        }
+        epoch.push(
+            known_copy(&events[3], relays[0], 9),
+            Seen::Known { sig8: None },
         );
-    }
-
-    // Property: an id at three levels in one epoch keeps one body row, the richest, whatever the order of the copies,
-    // with a row per copy; a body of a stored id keeps the earliest stored `insert_day` given for it, also after a new
-    // body of the same id in the epoch. Source of truth: the rows read by SQL, and data.md#events (one row per id,
-    // the richest level, the first insert day).
-    #[tokio::test]
-    async fn one_row_per_id_at_the_richest_level() {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 3).await;
-        let events = synthetic(3);
-        let mut epoch = testkit::epoch(1);
-        for (i, level) in [Level::Meta, Level::Full, Level::Lean]
-            .into_iter()
-            .enumerate()
-        {
-            epoch.push(copy_at(&events[0], relays[i], level), Seen::New);
-        }
-        epoch.push(copy_at(&events[1], relays[0], Level::Lean), Seen::New);
-        epoch.push_stored(copy_at(&events[1], relays[1], Level::Meta), 20_000);
-        epoch.push_stored(copy_at(&events[1], relays[2], Level::Lean), 19_000);
-        epoch.push_stored(copy_at(&events[2], relays[0], Level::Full), 19_500);
-        epoch.push(copy_at(&events[2], relays[1], Level::Full), Seen::New);
+        let asked = [Kind(1), Kind(6), Kind(7)].into_iter().collect();
+        let whole = reading(relays[0], around(&events), 1_000);
+        epoch.push_reading(
+            ReadingRows::new(
+                &Reading {
+                    kinds: asked,
+                    ..whole
+                },
+                &[],
+            )
+            .unwrap(),
+        );
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<Body> = db
-            .clickhouse()
-            .query(&format!("SELECT {BODY} FROM events ORDER BY id"))
-            .fetch_all()
-            .await
-            .unwrap();
-        let mut want = vec![
-            Body::of(&events[0], "full", SEAL_DAY),
-            Body {
-                content: String::new(),
-                ..Body::of(&events[1], "lean", 19_000)
-            },
-            Body::of(&events[2], "full", 19_500),
-        ];
-        want.sort_by(|a, b| a.id.cmp(&b.id));
-        assert_eq!(rows, want);
-        assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 8);
-        assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 3);
-        db.known_by_the_rule().await;
+        let mut writer = db.writer().await;
+        testkit::commit(&mut writer, &mut epoch).await.unwrap();
+        let ch = db.clickhouse();
+        let sql = "SELECT hex(id), content, content_len FROM events ORDER BY kind";
+        let bodies: Vec<(String, String, u32)> = ch.query(sql).fetch_all().await.unwrap();
+        let of = |e: &Event, text: &str| {
+            let len = u32::try_from(e.content.len()).unwrap();
+            (id_hex(e), text.to_owned(), len)
+        };
+        assert_eq!(
+            bodies,
+            [of(&events[0], &events[0].content), of(&events[1], "")]
+        );
+        let sql = "SELECT toUInt64(count()) FROM copy_changes";
+        assert_eq!(ch_count(&db, sql).await, 2 * 3 + 1);
+        let sql = "SELECT kinds FROM readings";
+        let kinds: Vec<Vec<(u16, u16)>> = ch.query(sql).fetch_all().await.unwrap();
+        assert_eq!(kinds, [[(1, 1), (6, 6)]]);
     }
 
     // Property: relay bytes reach the record as the relay sent them: control characters, NUL, U+2028, the replacement
@@ -981,8 +742,8 @@ mod writer {
             };
             let digest: [u8; 32] = Sha256::digest(e.sig).into();
             let fingerprint = |_: &bigbrotr_core::EventId| digest[..8].try_into().ok();
-            assert!(admit(&r, policy(), limit - 1, fingerprint).is_err());
-            epoch.push(admit(&r, policy(), limit, fingerprint).unwrap(), Seen::New);
+            assert!(admit(&r, rule(), limit - 1, fingerprint).is_err());
+            epoch.push(admit(&r, rule(), limit, fingerprint).unwrap(), Seen::New);
         }
         let mut raw = odd[0].to_json();
         let at = raw.windows(3).position(|w| w == b"end").unwrap();
@@ -996,26 +757,31 @@ mod writer {
             recv_ms: 9,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
-        assert!(admit(&r, policy(), 1 << 22, |_| None).is_err());
+        assert!(admit(&r, rule(), 1 << 22, |_| None).is_err());
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         db.writer().await.commit(&epoch).await.unwrap();
-        let rows: Vec<Body> = db
-            .clickhouse()
-            .query(&format!("SELECT {BODY} FROM events FINAL"))
-            .fetch_all()
-            .await
-            .unwrap();
+        #[derive(clickhouse::Row, serde::Deserialize)]
+        struct Row {
+            id: String,
+            insert_day: u16,
+            content: String,
+            tags: Vec<Vec<String>>,
+            sig: String,
+        }
+        let sql =
+            "SELECT hex(id) AS id, insert_day, content, tags, hex(sig) AS sig FROM events FINAL";
+        let rows: Vec<Row> = db.clickhouse().query(sql).fetch_all().await.unwrap();
         assert_eq!(rows.len(), odd.len());
         for e in &odd {
-            let want = Body::of(e, "full", SEAL_DAY);
-            let b = rows.iter().find(|b| b.id == want.id).unwrap().clone();
-            assert_eq!(b, want);
+            let of_it = |row: &&Row| row.id == hex::encode_upper(e.id.0);
+            let row = rows.iter().find(of_it).unwrap();
             let stored = Event {
-                content: b.content,
-                tags: b.tags,
-                sig: hex::decode(&b.sig).unwrap().try_into().unwrap(),
+                content: row.content.clone(),
+                tags: row.tags.clone(),
+                sig: hex::decode(&row.sig).unwrap().try_into().unwrap(),
                 ..e.clone()
             };
+            assert_eq!((row.insert_day, &stored), (SEAL_DAY, e));
             assert_eq!(stored.computed_id(), e.id);
         }
     }

@@ -15,6 +15,7 @@ use super::{DIRECT, FOLLOWS, REPORT, Request, VANISH, ZAP};
 use crate::ReadError;
 use crate::reader::Reader;
 use crate::relay::standing::seconds;
+use crate::stored::CONTENT;
 
 /// So many hashtags, and so many clients.
 const TAGS: u64 = 10;
@@ -81,7 +82,6 @@ pub(crate) struct Newest {
     pub(crate) tags: Vec<Vec<String>>,
     /// `None`: the record does not have it.
     pub(crate) content: Option<String>,
-    pub(crate) has_tags: bool,
 }
 
 /// The events of one pubkey of some that say one month as their time.
@@ -113,9 +113,9 @@ impl Newest {
     }
 }
 
-/// The columns of `Newest`.
-const NEWEST: &str = "lower(hex(e.pubkey)) AS pubkey, kind, lower(hex(e.id)) AS id, created_at, tags, if(level = 'full', content, NULL) AS content, \
-                      toBool(level != 'meta') AS has_tags";
+/// The columns of `Newest`, whose text is last (`CONTENT`).
+const NEWEST: &str =
+    "lower(hex(e.pubkey)) AS pubkey, kind, lower(hex(e.id)) AS id, created_at, tags";
 
 impl Reader<'_> {
     pub(super) async fn kinds_of(self, key: &Key) -> Result<Vec<OfKind>, ReadError> {
@@ -156,8 +156,8 @@ impl Reader<'_> {
         let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
         // of two of one second the one with the lower id stands (NIP-01); of one event its last row
         let sql = format!(
-            "SELECT {NEWEST} FROM (\
-               SELECT kind, pubkey, created_at, id, tags, content, level, insert_day FROM bigbrotr.events \
+            "SELECT {NEWEST}, {CONTENT} FROM (\
+               SELECT kind, pubkey, created_at, id, tags, content, content_len, insert_day FROM bigbrotr.events \
                WHERE kind IN ({}) AND (pk4, pubkey) IN ({}) \
                ORDER BY ver DESC LIMIT 1 BY kind, pubkey, created_at, id) AS e \
              WHERE {} ORDER BY e.pubkey, kind, created_at DESC, e.id LIMIT 1 BY e.pubkey, kind",
@@ -198,7 +198,7 @@ impl Reader<'_> {
     /// Its requests to vanish, the newest first.
     pub(super) async fn vanish_of(self, key: &Key) -> Result<Vec<Request>, ReadError> {
         let sql = format!(
-            "SELECT {NEWEST} FROM bigbrotr.events AS e WHERE kind = {VANISH} AND {} \
+            "SELECT {NEWEST}, {CONTENT} FROM bigbrotr.events AS e WHERE kind = {VANISH} AND {} \
              ORDER BY created_at DESC, e.id, ver DESC LIMIT 1 BY e.id LIMIT 20",
             key.events
         );
@@ -321,7 +321,7 @@ impl Reader<'_> {
                         WHERE kind = {FOLLOWS} AND target = {key} AND valid_from < valid_to \
                           AND (valid_from >= {from} AND valid_from < {to} OR valid_to >= {from} AND valid_to < {to})), \
                   v AS (SELECT author, valid_from, valid_to FROM bigbrotr.list_span FINAL \
-                        WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND valid_from < valid_to AND tags_known = 1 \
+                        WHERE kind = {FOLLOWS} AND target = toFixedString('', 32) AND valid_from < valid_to \
                           AND author IN (SELECT author FROM s)) \
              SELECT assumeNotNull((SELECT count() FROM s WHERE valid_from >= {from} AND valid_from < {to} \
                                      AND (author, valid_from) IN (SELECT author, valid_to FROM v))), \

@@ -9,7 +9,7 @@ use bigbrotr_store::versions::can_be_newest;
 
 use crate::ReadError;
 use crate::reader::Reader;
-use crate::stored::{Stored, among};
+use crate::stored::{Stored, Version, among};
 
 const PROFILE: u16 = 0;
 
@@ -29,11 +29,11 @@ impl Reader<'_> {
         });
         // of two of one second the one with the lower id stands (NIP-01); of one event its last row
         let sql = format!(
-            "SELECT id, pubkey, created_at, kind, tags, if(level = 'full', content, NULL) AS content, \
-                    if(level = 'meta', '', lower(hex(sig))) AS sig, insert_day FROM (\
-               SELECT id, pubkey, created_at, kind, tags, content, sig, level, insert_day FROM bigbrotr.events \
+            "SELECT {} FROM (\
+               SELECT id, pubkey, created_at, kind, tags, content, content_len, sig, insert_day FROM bigbrotr.events \
                WHERE kind = {kind} AND (pk4, pubkey) IN ({}) ORDER BY ver DESC LIMIT 1 BY pubkey, created_at, id) \
              WHERE {} ORDER BY created_at DESC, id LIMIT 1 BY pubkey",
+            Stored::columns(),
             among(of),
             can_be_newest("created_at", "insert_day")
         );

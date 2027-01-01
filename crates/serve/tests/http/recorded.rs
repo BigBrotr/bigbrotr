@@ -26,11 +26,11 @@ pub(crate) async fn events(db: &TempDb, n: u32) {
     run(
         db,
         &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT if(number = 40, 30023, 1), unhex('{AUTHOR}'), 1795824000 + number, \
                     unhex(concat(leftPad(lower(hex(number)), 16, '0'), leftPad(lower(hex(number)), 48, '0'))), \
                     unhex(repeat('00', 64)), \
-                    [[if(number = 40, 'd', 't'), 'a,b']], 'text', 4, 'full', {D} \
+                    [[if(number = 40, 'd', 't'), 'a,b']], 'text', 4, {D} \
              FROM numbers(1, {n})"
         ),
     )

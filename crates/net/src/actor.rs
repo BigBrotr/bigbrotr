@@ -2,11 +2,11 @@
 //! each session with its true start, end and status, so that no session claims coverage that it did not have.
 //!
 //! v0.1: live, keepalive, recovery, the failure ladder and the 1% rule. v0.2: one `Report` type for everything the
-//! actor tells collect, the byte permit of each copy, `Limits`, the kind policy and the fingerprints of the dedupe
+//! actor tells collect, the byte permit of each copy, `Limits`, the rule of what is kept and the fingerprints of the dedupe
 //! map in `Shared`, and the history queue (`history`) with the paged REQ walk and its spot checks, the NIP-77
 //! session, and the refused class: a refusal pauses the whole host, halves its request rate and never moves the
 //! failure ladder. Every request of both parts goes out through `request`, with its slot of the host ceiling. The
-//! live filter from the kind policy (`core::policy::Kinds`). The brakes of the live reads (the token bucket, the live permit,
+//! live filter from the kinds of the rule (`core::policy::Kinds`). The brakes of the live reads (the token bucket, the live permit,
 //! the message pool before a large message, `Handle::hold_reads`, a full channel
 //! to collect) with the pause limit, the 60 s restart and the no-thrash hour, `Handle::live`, and the 24 h renewal.
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
@@ -30,13 +30,14 @@ use std::time::Duration;
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::Limitation;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, Kinds, LiveLists};
 use bigbrotr_core::reading::{End, LooksAt};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
-use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Received, RelayId, Window, parse};
+use bigbrotr_core::{Access, Event, EventId, Kind, Received, RelayId, Window, parse};
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -470,11 +471,11 @@ pub struct Shared<R> {
     pub limits: Limits,
     /// The room for the lists of the running reconciliations: one per process.
     pub lists: ListRoom,
-    /// The level of each kind: a copy of a kind at `skip` is counted `skipped` before any check. Fixed for the life of
-    /// the process: a change of the file applies at a restart.
-    pub policy: Arc<KindPolicy>,
+    /// What is kept: a copy of an event that is not is counted `skipped` before any check. As it stood at the start of the
+    /// process: what it takes more since then, the writer leaves out.
+    pub rule: Arc<Rule>,
     /// The kinds that live lists while they are known: each live `REQ` takes the newest value, so a kind that joined is
-    /// in the next one. `None`: live asks what the policy says (`core::policy::Kinds::of`).
+    /// in the next one. `None`: live asks for the kinds of the rule (`core::policy::Kinds::of`).
     pub live_lists: Option<watch::Receiver<Arc<LiveLists>>>,
     pub fingerprints: Fingerprints,
     /// The pool that checks every copy (`verify`); collect reads its worked time for the bottleneck rule.
@@ -502,7 +503,7 @@ impl<R> Clone for Shared<R> {
             clock: Arc::clone(&self.clock),
             limits: self.limits,
             lists: self.lists.clone(),
-            policy: Arc::clone(&self.policy),
+            rule: Arc::clone(&self.rule),
             live_lists: self.live_lists.clone(),
             fingerprints: Arc::clone(&self.fingerprints),
             verify: self.verify.clone(),
@@ -683,7 +684,7 @@ pub struct Stored {
 
 /// Starts the actor of `relay` from what collect `stored` of it. The final row of each live session and recovery
 /// reports the gap start that it leaves. `pool`: the byte permits of the process; each message read takes one before it
-/// is parsed. With a policy that keeps no kind only the history part runs, as in `spawn_probe`: live would ask
+/// is parsed. With a rule that keeps no kind only the history part runs, as in `spawn_probe`: live would ask
 /// `"kinds":[]`, which some relays read as every kind, so there is no live subscription and no live socket, and the gap
 /// start stays as it came.
 pub fn spawn<R: Resolve + Send + Sync + 'static>(
@@ -727,13 +728,13 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (stop, stopped) = watch::channel(None);
     let (control, controls) = watch::channel(Control::default());
     let (work, queue) = mpsc::unbounded_channel();
-    let kinds = Arc::new(Kinds::of(&shared.policy));
+    let kinds = Arc::new(Kinds::of(shared.rule.kinds()));
     let history_filter = Arc::new(HistoryFilter::new(
         stored.history_filter.unwrap_or(ReqFilter::All),
-        Arc::new(Kinds::history(&shared.policy)),
+        Arc::new(Kinds::history(shared.rule.kinds())),
         shared.live_lists.clone(),
     ));
-    let skips_stored = shared.policy.leaves_out();
+    let skips_stored = shared.rule.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     first.no_live = stored.no_live;
     first.auth_required = (stored.no_live == Some(NoLive::AuthRequired)).then_some(true);
@@ -808,11 +809,11 @@ struct Ctx<R> {
     probed: Arc<AtomicBool>,
     /// `Handle::stated`.
     stated: Arc<watch::Sender<Limitation>>,
-    /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
+    /// The kinds of the live `REQ` and of its recovery, from the rule, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row. A probe sets it.
     history: Arc<HistoryFilter>,
-    /// The policy leaves out some event of a kind that is not ephemeral (`KindPolicy::leaves_out`): each copy of one goes
+    /// The rule leaves out some event of a kind that is not ephemeral (`Rule::leaves_out`): each copy of one goes
     /// to collect (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
     skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
@@ -854,8 +855,8 @@ struct Running {
     started_ms: i64,
     access: Access,
     looks_at: LooksAt,
-    /// `Shared::policy`, but in a check of the probe, whose copies pass the full verification whatever their kind.
-    policy: Arc<KindPolicy>,
+    /// `Shared::rule`, but in a check of the probe, whose copies pass the full verification whatever their kind.
+    rule: Arc<Rule>,
     bytes: u64,
     /// The answers that came to their end.
     answers: u64,
@@ -915,13 +916,13 @@ impl Running {
     ) -> Result<Result<(Admitted, Permit), Reject>, ()> {
         self.received += 1;
         let limits = &shared.limits;
-        let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
+        let (rule, fingerprints) = (Arc::clone(&self.rule), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
         let (skips, by_id) = (self.skips_stored, self.bad.is_some());
         let (r, verdict, event) = shared
             .verify
             .run(move || {
-                let verdict = admit(&r, &policy, max_event_size, &*fingerprints);
+                let verdict = admit(&r, &rule, max_event_size, &*fingerprints);
                 let event = match verdict {
                     // A relay can list the ephemeral events of the last minutes, so they are asked by id. Every other
                     // ephemeral copy stays here: they come at about 31 M a day.
@@ -1016,7 +1017,7 @@ impl<R> Ctx<R> {
             started_ms: self.shared.clock.unix_ms(),
             access,
             looks_at,
-            policy: Arc::clone(&self.shared.policy),
+            rule: Arc::clone(&self.shared.rule),
             bytes: 0,
             answers: 0,
             received: 0,

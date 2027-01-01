@@ -91,9 +91,8 @@ async fn record(db: &TempDb) -> Vec<&'static str> {
     ] {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-                 SELECT 1, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), [], '', 0, \
-                 'full', 20797",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+                 SELECT 1, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), [], '', 0, 20797",
             )
             .bind(format!("{:02x}", byte ^ 0xff))
             .bind(created_at)

@@ -20,18 +20,18 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::clock;
-use bigbrotr_core::policy::STANDING;
-use bigbrotr_core::time::Partition;
-use bigbrotr_store::Store;
-use bigbrotr_store::ops::doctor;
+use bigbrotr_core::keep::Rule;
+use bigbrotr_core::policy::{EPHEMERAL, STANDING};
+use bigbrotr_core::time::{Date, Partition};
+use bigbrotr_core::{KindRuns, clock};
 use bigbrotr_store::partition::OF_STANDING;
+use bigbrotr_store::{Store, door};
 use clickhouse::Row;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::day::last_closed;
-use super::run::{Job, Session, failed, open, read, removed, statement};
+use super::run::{Job, Session, failed, open, read, statement};
 use super::sql;
 use crate::Error;
 
@@ -46,10 +46,20 @@ pub enum From {
     Receipts,
     /// The days of each pubkey of which one changed (`pubkeys_changed`).
     Pubkeys,
-    /// What the record says now, of the last 30 days, of the last full month or of the newest lists: the whole state each time,
-    /// less what was said before. One with days in its key is made with a month from nothing for each day of it, too: what came
-    /// later than 30 days after is in it from then on.
+    /// What the record says now, of the last 30 days or of the newest lists: the whole state each time, less what was said
+    /// before. One with days in its key is made with a month from nothing for each day of it, too: what came later than 30 days
+    /// after is in it from then on.
     State,
+    /// As `State`, of the last full month. Once the rule of what is kept took some of that month, its numbers stay as they are:
+    /// those of what is left would be taken for those of the month.
+    FullMonth,
+}
+
+impl From {
+    /// It is made whole each time, so it has nothing to mend.
+    pub fn is_made_whole(self) -> bool {
+        matches!(self, From::State | From::FullMonth)
+    }
 }
 
 /// Each result with its sums: every other column is its key. In the order in which a count makes them.
@@ -98,9 +108,9 @@ pub const RESULTS: &[(&str, &[&str], From)] = &[
     ("pubkey_followers", &["pubkeys", "follows"], From::State),
     ("relay_lists", &["pubkeys", "writes"], From::State),
     ("events_on_lists", &["events", "found"], From::State),
-    ("group_month", &["events", "alone"], From::State),
-    ("copies_apart", &["events"], From::State),
-    ("relays_for_most", &["events"], From::State),
+    ("group_month", &["events", "alone"], From::FullMonth),
+    ("copies_apart", &["events"], From::FullMonth),
+    ("relays_for_most", &["events"], From::FullMonth),
 ];
 
 fn of(from: From) -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
@@ -195,6 +205,56 @@ struct Last {
     ended: u64,
 }
 
+/// What the rule of what is kept took of one month since the month was last counted from nothing: of `kinds`, from `since` to
+/// before `until`. Nobody can count that again, so its numbers stand as they are.
+#[derive(Clone, Debug, PartialEq, Eq, Row, Deserialize)]
+struct Taken {
+    month: u32,
+    since: u64,
+    until: u64,
+    kinds: KindRuns,
+    /// All of the month but the kinds that no age takes.
+    is_whole: bool,
+}
+
+impl Taken {
+    /// Whether `rule` would take some of it again, so that it does not come in any more. The ephemeral kinds say nothing of
+    /// that: no rule keeps them that does not name them.
+    fn is_out(&self, rule: &Rule) -> bool {
+        let kept = KindRuns::all().within(rule.kinds().kept());
+        let ephemeral = KindRuns::all().within([EPHEMERAL].into_iter());
+        let ages = !self
+            .kinds
+            .without(&STANDING.into_iter().collect())
+            .is_empty();
+        !self.kinds.without(&kept).without(&ephemeral).is_empty()
+            || ages && self.since < rule.events_from()
+    }
+}
+
+/// `all`, by their times, as the text of an array for the statements: what touches, and is of the same kinds, is one.
+fn as_text(all: &[Taken]) -> String {
+    let mut runs: Vec<(u64, u64, &KindRuns)> = Vec::new();
+    for taken in all {
+        let before = runs.iter_mut();
+        match before
+            .rev()
+            .find(|run| *run.2 == taken.kinds && run.1 == taken.since)
+        {
+            Some(run) => run.1 = taken.until,
+            None => runs.push((taken.since, taken.until, &taken.kinds)),
+        }
+    }
+    let run = |(since, until, kinds): &(u64, u64, &KindRuns)| {
+        let kinds = kinds.runs().iter().map(|[a, b]| format!("({a},{b})"));
+        format!(
+            "({since},{until},[{}])",
+            kinds.collect::<Vec<_>>().join(",")
+        )
+    };
+    format!("[{}]", runs.iter().map(run).collect::<Vec<_>>().join(","))
+}
+
 /// The numbers of a month of days, and its last day.
 #[derive(Clone, Debug, Row, Deserialize)]
 struct Old {
@@ -228,19 +288,24 @@ struct Standing {
     old: Option<Old>,
     /// The months that the record or the results hold and that can be counted again, in order.
     months: Vec<u32>,
-    /// Removed whole, so never counted from nothing. The profiles, lists and requests of such a month stay and go on each
-    /// night; to count them alone from nothing, each result would need one more key column, for this case only.
+    /// The rule took them whole, so they are never counted from nothing. The profiles, lists and requests of such a month
+    /// stay and go on each night; to count them alone from nothing, each result would need one more key column, for this
+    /// case only.
     closed_months: Vec<u32>,
-    /// The rule of what is kept took a part of them: never counted from nothing either, and what comes in goes on.
+    /// It took a part of them: never counted from nothing either, and what comes in goes on.
     cut_months: Vec<u32>,
-    /// What the rule took: with a wider rule it comes in again, and its numbers are there.
-    taken: String,
+    /// It took some of them and is wider now, in order: what was taken can come in again, and the numbers hold it. So they
+    /// are counted from nothing, once.
+    opened: Vec<u32>,
+    /// What the rule took of all these, which a night leaves as it was counted.
+    taken: Vec<Taken>,
 }
 
 /// The count that is due: the next closed day, one at a time, because what was true on a day is not what is true some
 /// days later; before the first one the open day, so that a new installation has numbers from its first minutes. With none,
-/// the old numbers that can be one; then, a week after the last month, the month after that one, but not while a removal
-/// waits for the next night, which would take its copies out of the month a second time.
+/// the old numbers that can be one; then the newest month that a wider rule opened; then, a week after the last month, the
+/// month after that one. No month while a removal waits for the next night, which would take its copies out of it a second
+/// time.
 fn due_count(s: &Standing) -> Option<Count> {
     let removal = s.removal?;
     let Some(last) = &s.last else {
@@ -256,8 +321,13 @@ fn due_count(s: &Standing) -> Option<Count> {
     if let Some(old) = &s.old {
         return Some(Count::Fold(old.day));
     }
-    let since = last.month_day.unwrap_or(last.first_day);
-    if last.day < since + MONTH_EVERY || last.removal != removal {
+    if last.removal != removal {
+        return None;
+    }
+    if let Some(month) = s.opened.last() {
+        return Some(Count::Month(*month));
+    }
+    if last.day < last.month_day.unwrap_or(last.first_day) + MONTH_EVERY {
         return None;
     }
     let after = s.months.iter().find(|m| Some(**m) > last.month);
@@ -357,25 +427,27 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         let wait = OPEN_EVERY.max(OPEN_RESTS * open.ended.saturating_sub(open.until));
         second_of(now) >= open.ended + wait
     });
-    let removed = removed(job).await?;
-    let of = |is_whole| removed.iter().filter(move |r| r.1 == is_whole).map(|r| r.0);
-    let (closed_months, cut_months): (Vec<u32>, Vec<u32>) =
-        (of(true).collect(), of(false).collect());
+    let (rule, _) = door::rule(job.store).await?;
+    let taken: Vec<Taken> = read(job, sql::load(TAKEN)?, &[], TAKEN).await?;
     // Also a month of which a result lost every row. The kinds with a partition of their own stand in their months.
     let sql = "SELECT DISTINCT toUInt32(partition) AS month FROM system.parts \
                WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
-               AND month NOT IN {lost:Array(UInt32)} AND month != {standing:UInt32} ORDER BY month";
+               AND month != {standing:UInt32} ORDER BY month";
     let tables = RESULTS.iter().map(|(table, ..)| *table);
     let tables: Vec<&str> = tables.chain(["copy_changes"]).collect();
-    let params = [
-        ("tables", tables.into()),
-        (
-            "lost",
-            removed.iter().map(|r| r.0).collect::<Vec<_>>().into(),
-        ),
-        ("standing", OF_STANDING.into()),
-    ];
-    let months = read(job, sql, &params, "counts_months").await?;
+    let params = [("tables", tables.into()), ("standing", OF_STANDING.into())];
+    let mut months: Vec<u32> = read(job, sql, &params, "counts_months").await?;
+    let mut months_of = |is: &dyn Fn(&[&Taken]) -> bool| -> Vec<u32> {
+        let of = |month: &mut u32| {
+            let taken: Vec<&Taken> = taken.iter().filter(|t| t.month == *month).collect();
+            !taken.is_empty() && is(&taken)
+        };
+        months.extract_if(.., of).collect()
+    };
+    let is_out = |t: &&Taken| t.is_out(&rule);
+    let closed_months = months_of(&|of| of.iter().any(|t| t.is_whole && is_out(t)));
+    let cut_months = months_of(&|of| of.iter().any(is_out));
+    let opened = months_of(&|_| true);
     let kept = [("days", DAYS_KEPT.into())];
     Ok(Standing {
         last,
@@ -386,11 +458,12 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         closed: last_closed(job.store, session, now)
             .await?
             .and_then(|day| u16::try_from(day).ok()),
-        removal: doctor::last_removal(job.store).await?,
+        removal: door::last_taken(job.store).await?,
         months,
         closed_months,
         cut_months,
-        taken: (read(job, sql::load(TAKEN)?, &[], TAKEN).await?.pop()).unwrap_or_default(),
+        opened,
+        taken,
     })
 }
 
@@ -454,7 +527,15 @@ async fn one(
         ("stand", last.numbers.clone().into()),
         ("until", until.into()),
         ("closed", standing.closed_months.clone().into()),
-        ("taken", standing.taken.as_str().into()),
+        (
+            "taken",
+            as_text(if month.is_some() {
+                &[]
+            } else {
+                &standing.taken
+            })
+            .into(),
+        ),
         ("month", month.into()),
         ("a", (*time.start()).into()),
         ("b", (*time.end()).into()),
@@ -520,12 +601,15 @@ async fn one(
             "t.month = {month:UInt32} AND t.month NOT IN {closed:Array(UInt32)}",
         ),
     ];
-    let mut again: Vec<u32> = match month {
+    let again: Vec<u32> = match month {
         Some(month) => vec![month],
-        None => read(job, sql::load(AGAIN)?, &params, AGAIN).await?,
+        None => {
+            let mut again: Vec<u32> = read(job, sql::load(AGAIN)?, &params, AGAIN).await?;
+            // What the rule took of one would leave its numbers, and one that a wider rule opened is counted whole soon.
+            again.retain(|m| !standing.cut_months.contains(m) && !standing.opened.contains(m));
+            again
+        }
     };
-    // What the rule took of it would leave its numbers.
-    again.retain(|month| !standing.cut_months.contains(month));
     for &m in &again {
         let time = Partition::new(m)
             .ok_or(Error::NoMonth { month: m })?
@@ -549,8 +633,10 @@ async fn one(
             run(table, &[("again", again.clone().into())]).await?;
         }
     }
-    // A pubkey is of many months, so with a month from nothing all pubkeys are counted from nothing.
-    if month.is_some() {
+    // A pubkey is of many months, and one that was removed is out of `pubkey_day` before the count that takes it away. So
+    // with a month from nothing, and after a removal, all pubkeys are counted from nothing.
+    let is_whole = month.is_some() || removal != last.removal;
+    if is_whole {
         for (table, sums) in of(From::Pubkeys) {
             let sql = minus(table, sums, "true");
             run_sql(&sql, "counts_minus", &[]).await?;
@@ -561,7 +647,7 @@ async fn one(
     for part in 0..parts {
         empty(job, session, "pubkeys_changed", number).await?;
         let part = [
-            ("whole", month.is_some().into()),
+            ("whole", is_whole.into()),
             ("part", part.into()),
             ("parts", parts.into()),
         ];
@@ -600,18 +686,21 @@ async fn one(
         ("mirrors", mirrors.into()),
         ("of", of_mirror.into()),
     ];
-    for (table, _) in of(From::State) {
+    let full = full_month(day);
+    let is_left = month == Some(full) || standing.taken.iter().all(|t| t.month != full);
+    for (table, _) in of(From::State).chain(of(From::FullMonth).filter(|_| is_left)) {
         run(table, &state).await?;
     }
     let mut wrong = Wrong::new();
-    if month.is_some() {
-        let lasting = RESULTS.iter().filter(|r| r.2 != From::State);
+    // What an opened month held was right when it was counted.
+    if month.is_some_and(|month| !standing.opened.contains(&month)) {
+        let lasting = RESULTS.iter().filter(|r| !r.2.is_made_whole());
         let left = lasting.map(|(table, sums, _)| left(table, sums));
         let sql = left.collect::<Vec<_>>().join(" UNION ALL ");
         wrong = read(job, &sql, &params, "counts_wrong").await?;
     }
     // What a removal took while the statements read the record can be in one part of them and not in the other.
-    if doctor::last_removal(job.store).await? != standing.removal {
+    if door::last_taken(job.store).await? != standing.removal {
         return Ok(None);
     }
     let rows: u64 = wrong.iter().map(|(_, n)| n).sum();
@@ -628,6 +717,13 @@ async fn one(
         empty(job, session, table, number).await?;
     }
     Ok(Some(wrong))
+}
+
+/// The last month that is over at the end of `day`, as the statements have it.
+fn full_month(day: u16) -> u32 {
+    let next = Date::from_days(i64::from(day) + 1).month_start();
+    let last = u64::try_from(next.days() - 1).unwrap_or(0);
+    Partition::of(last * 24 * HOUR).value()
 }
 
 /// The relay with the most events, then each time the one that adds the most to those before it, and what each adds. Of two

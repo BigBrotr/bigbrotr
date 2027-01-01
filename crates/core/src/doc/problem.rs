@@ -209,9 +209,6 @@ problem_types! {
     ImportRefused = "import-refused", 400,
         "The import refuses its input.",
         "Change what `fix` names.";
-    PruneRefused = "prune-refused", 400,
-        "The prune refuses its input.",
-        "Change what `fix` names.";
     MigrateRefused = "migrate-refused", 400,
         "The migration refuses its input.",
         "Change what `fix` names.";
@@ -233,18 +230,9 @@ problem_types! {
     ExportFailed = "export-failed", 503,
         "An export did not complete.",
         "Run the same command again.";
-    PruneRunning = "prune-running", 409,
-        "Another process runs a prune.",
-        "Wait for its end.";
     RebuildRunning = "rebuild-running", 409,
         "Another process runs a rebuild.",
         "Wait for its end.";
-    PruneNoRoom = "prune-no-room", 507,
-        "The disk has no room for the next partition of a prune.",
-        "Free some space.";
-    CollectNotStopped = "collect-not-stopped", 503,
-        "A prune waited and the writer that `detail` names did not stop.",
-        "Stop that writer, then run the prune again.";
     SqlFailed = "sql-failed", 422,
         "ClickHouse refused the statement or stopped it.",
         "Read `detail`.";
@@ -568,6 +556,10 @@ pub enum Sought {
     Backup,
     /// A name of the tokens file.
     Token,
+    /// The number of an import.
+    Import,
+    /// The number of a removal.
+    Removal,
     /// A release of BigBrotr, or one of its files.
     Release,
     /// A path of the HTTP surface.
@@ -586,6 +578,8 @@ impl Sought {
             Sought::Ranking => "ranking",
             Sought::Backup => "backup",
             Sought::Token => "token",
+            Sought::Import => "import",
+            Sought::Removal => "removal",
             Sought::Release => "release",
             Sought::Route => "route",
         }

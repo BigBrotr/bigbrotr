@@ -44,7 +44,6 @@ use serde_json::{Map, Value, json};
 
 use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
-pub use roles::PRUNE;
 pub(crate) use roles::runs;
 use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
@@ -475,14 +474,6 @@ fn judged(
         };
     }
     let (value, fix) = match maintain {
-        Some(r) if judged_now(r, now_ms) && lives.iter().any(RoleRow::waits) => {
-            return Verdict {
-                state: VerdictState::Warn,
-                reason: None,
-                value: Some("collect waits for a prune: no relay is read until it ends".to_owned()),
-                fix: Vec::new(),
-            };
-        }
         // The operator stopped it, so no rule fires, but `ok` would say that relays are read.
         Some(r) if judged_now(r, now_ms) && lives.iter().any(collect_stopped) => {
             return Verdict {
@@ -939,7 +930,7 @@ pub fn collect_part(g: &Governor) -> Result<Option<Collect>, Unread> {
         .transpose()
 }
 
-/// The state of collect, the age of its last tick, and what holds it: a stage while it is late, or `PRUNE`. And
+/// The state of collect, the age of its last tick, and the stage that holds it while it is late. And
 /// `CollectStatus::clock_offset_s`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectNow {
@@ -954,7 +945,7 @@ pub fn collect_now(c: &Collect, role: Option<&RoleRow>, live: Live, now_ms: i64)
     // A collect that ended at the guard leaves `closed` in its row.
     let own = if c.stopped {
         RoleState::Stopped
-    } else if live == Live::Closed || role.is_some_and(RoleRow::waits) {
+    } else if live == Live::Closed {
         RoleState::Paused
     } else {
         RoleState::Running
@@ -1151,8 +1142,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         sightings: Sightings::none(MissingWord::NotRead),
         // `view` fills it: no rule judges it.
         imported: None,
-        // In ClickHouse too.
-        prune: None,
         traffic: limits.transfer_per_month.map(|cap| traffic(transfer, cap)),
         network: NetworkPace::of(rows.path, limits.new_connections_per_second),
         lag,

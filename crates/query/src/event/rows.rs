@@ -168,7 +168,8 @@ impl Reader<'_> {
         }
         let sql = format!(
             "SELECT lower(hex(id)), lengthUTF8(argMax(content, ver)) FROM bigbrotr.events \
-             WHERE {} AND {} AND id IN ({}) GROUP BY id HAVING argMax(level, ver) = 'full'",
+             WHERE {} AND {} AND id IN ({}) GROUP BY id \
+             HAVING argMax(content_len = 0 OR content != '', ver)",
             of_key(event.kind, &event.pubkey),
             at_times(versions.iter().map(|(at, ..)| (event.kind, *at))),
             ids(versions.iter().map(|(_, id, _)| id.as_str())),
@@ -298,7 +299,7 @@ impl Reader<'_> {
     }
 
     /// The relays that were read, those `with_copy`, and those of `list`. `asked_ms` is of the newest reading until `at_ms`
-    /// that got everything of the second of `event`, and that began when the record had the copies it compares with.
+    /// that got everything of the second of `event`, and of which the record lost nothing.
     pub(super) async fn relays(
         self,
         event: &Signed,

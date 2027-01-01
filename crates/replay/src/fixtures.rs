@@ -176,15 +176,15 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
 mod tests {
     use std::collections::HashSet;
 
+    use bigbrotr_core::keep::Rule;
     use bigbrotr_core::verify::{Reject, admit};
-    use bigbrotr_core::{KindPolicy, Level};
 
     use super::*;
 
     /// The full admission of core: id and Schnorr signature.
     fn admitted(e: &Event) -> Result<(), Reject> {
         let r = received(e.to_json()).unwrap();
-        admit(&r, &KindPolicy::all(Level::Full), 1 << 20, |_| None).map(|_| ())
+        admit(&r, &Rule::all(), 1 << 20, |_| None).map(|_| ())
     }
 
     /// Property: every generated event passes the full admission of core, and the same call gives the same

@@ -83,7 +83,7 @@ struct Ev {
     pubkey: String,
     kind: u16,
     at: u64,
-    level: &'static str,
+    has_text: bool,
     tags: Vec<[String; 2]>,
     content: String,
 }
@@ -109,8 +109,8 @@ fn hashed(text: &str) -> String {
 }
 
 /// The record: `EVENTS` events of 40 authors and 90 days, a tenth of them in one second with another, with replaced
-/// versions, a kind that is kept `lean`, direct messages and data of applications, and three whose author, or whose own tag, asks for their
-/// end: two are stored whole and one was lowered to `lean`.
+/// versions, a kind that is kept without its text, direct messages and data of applications, and three whose author, or whose own tag, asks for their
+/// end: one of them is kept without its text.
 fn record() -> Vec<Ev> {
     const KINDS: [u16; 20] = [
         1, 1, 1, 1, 1, 1, 1, 7, 7, 7, 7, 0, 3, 30_023, 30_023, 9_735, 1_984, LEAN, 4, 30_078,
@@ -150,17 +150,17 @@ fn record() -> Vec<Ev> {
             pubkey: authors[dice.below(40).min(dice.below(40))].clone(),
             kind,
             at,
-            level: if kind == LEAN { "lean" } else { "full" },
+            has_text: kind != LEAN,
             tags,
             content: format!("text {n} é \"/\\"),
         });
     }
-    let lowered = events.iter_mut().filter(|e| e.kind == 1).nth(1).unwrap();
-    lowered.level = "lean";
+    let bare = events.iter_mut().filter(|e| e.kind == 1).nth(1).unwrap();
+    bare.has_text = false;
     events
 }
 
-/// The first two notes, for which their author asks a deletion: the second one is stored `lean`.
+/// The first two notes, for which their author asks a deletion: the second one has no text here.
 fn deleted(record: &[Ev]) -> Vec<&Ev> {
     record.iter().filter(|e| e.kind == 1).take(2).collect()
 }
@@ -180,9 +180,9 @@ async fn world() -> TempDb {
                 format!("['{name}', {value}]")
             });
             let tags: Vec<String> = tags.collect();
-            let content = if e.level == "full" { &e.content } else { "" };
+            let content = if e.has_text { &e.content } else { "" };
             format!(
-                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], {}, {}, '{}', {INS})",
+                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], {}, {}, {INS})",
                 e.kind,
                 e.pubkey,
                 e.at,
@@ -190,15 +190,14 @@ async fn world() -> TempDb {
                 e.id,
                 tags.join(", "),
                 quote(content),
-                e.content.len(),
-                e.level
+                e.content.len()
             )
         });
         let rows: Vec<String> = rows.collect();
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
                 rows.join(", ")
             ),
         )
@@ -218,8 +217,8 @@ async fn world() -> TempDb {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
-                 ({kind}, unhex('{author}'), {T0}, unhex('{id}'), unhex(repeat('{id}', 2)), {tags}, '', 0, 'full', {INS})"
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES \
+                 ({kind}, unhex('{author}'), {T0}, unhex('{id}'), unhex(repeat('{id}', 2)), {tags}, '', 0, {INS})"
             ),
         )
         .await;
@@ -331,7 +330,7 @@ fn replaced(record: &[Ev]) -> BTreeSet<String> {
 /// Why the relay does not serve an event of HTTP; `None`: it does.
 fn reason(event: &Value, replaced: &BTreeSet<String>) -> Option<&'static str> {
     if event["content"].is_null() {
-        Some("level")
+        Some("text")
     } else if replaced.contains(event["id"].as_str().unwrap()) {
         Some("version")
     } else {
@@ -480,16 +479,16 @@ async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
 mod relay_equals_http {
     use super::*;
 
-    const ALL: [&str; 2] = ["level", "version"];
+    const ALL: [&str; 2] = ["text", "version"];
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_addresses_one() {
-        equal("addresses", (0, 2), &["level", "version"]).await;
+        equal("addresses", (0, 2), &["text", "version"]).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_addresses_two() {
-        equal("addresses", (1, 2), &["level", "version"]).await;
+        equal("addresses", (1, 2), &["text", "version"]).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -543,17 +542,17 @@ mod relay_equals_http {
         let db = world().await;
         let addr = served(&db).await;
         let record = record();
-        let [whole, lowered] = deleted(&record)[..] else {
+        let [whole, bare] = deleted(&record)[..] else {
             panic!("two deleted notes")
         };
         let expired = record.iter().find(|e| {
             let is_expired = e.tags.iter().any(|tag| tag[0] == "expiration");
-            is_expired && e.address().is_none() && e.level == "full"
+            is_expired && e.address().is_none() && e.has_text
         });
         let mut client = client(addr).await;
         for (mark, e, is_asked_to_go, is_served) in [
             ("deleted", whole, true, true),
-            ("deleted and lowered", lowered, true, false),
+            ("deleted and without its text", bare, true, false),
             ("expired", expired.unwrap(), false, true),
             ("vanished", vanished(&record), true, true),
         ] {

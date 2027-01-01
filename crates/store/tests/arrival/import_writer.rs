@@ -1,78 +1,39 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
-use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
-use bigbrotr_replay::fixtures::{keys, signed, synthetic};
+use bigbrotr_core::{Access, Event, Method, RelayId};
+use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::dedupe::fallback::Key;
-use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::locator::Locator;
-use bigbrotr_store::lookup;
 use bigbrotr_store::ops::doctor::{Day, closed_days};
-use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
-use bigbrotr_store::ops::{Hooks, LOCATORS, rebuild};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
-use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportWriter, Lane, PresenceChange};
+use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, PresenceChange, Writer};
 use bigbrotr_store::{Error, Store};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio_postgres::Client;
+use serde_json::json;
 
 use crate::chain_common::*;
 use crate::epoch::{open_rows, session};
 
 const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
 
-/// The SQL of the key of the job lock of `run`, as docs/spec/data.md#import names it.
-fn job_key(run: u16) -> String {
-    format!("hashtext('import:{run}')::bigint")
-}
-
-/// The writer of `RUN`, taken from the sequence `import_id`, whose blocks are sealed at `SEAL_MS`.
-async fn import(db: &TempDb, store: &Store) -> ImportWriter {
-    import_from(db, store, &Checkpoint::new()).await
-}
-
-/// `import` of a run that starts at `first`.
-async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWriter {
-    import_of(db, store, RUN, first).await
-}
-
-/// The writer of `run`, with its `imports` row.
-async fn import_of(
-    db: &TempDb,
-    store: &Store,
-    run: NonZeroU16,
-    first: &Checkpoint,
-) -> ImportWriter {
+/// The writer of `run`, whose blocks are sealed at `SEAL_MS`.
+async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
+    // As the sequence gave it.
     let given = format!("SELECT setval('import_id', {run})");
     db.postgres().batch_execute(&given).await.unwrap();
-    let row = format!("INSERT INTO imports (id, meta_kinds) VALUES ({run}, [])");
-    db.clickhouse().query(&row).execute().await.unwrap();
-    let writer = store.import(run, first).await.unwrap();
+    let writer = store.import(run, &Checkpoint::new()).await.unwrap();
     writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
 }
 
-/// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
-async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
-    let number = open_epoch::take(&session(db).await, BodyWriter::Collect(Lane::Live), sealed)
-        .await
-        .unwrap();
-    let mut epoch = testkit::epoch(number);
-    for &(e, level) in copies {
-        epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
-    }
-    testkit::seal(&mut epoch, sealed, sealed);
-    epoch
+async fn writes(run: &mut ImportWriter, block: Block, row: u64) -> Result<BlockAck, Error> {
+    run.block(block, |_| reads(row), |_| ()).await
 }
 
-fn lower_hex(e: &Event) -> String {
-    hex::encode(e.id.0)
+/// The progress of a source of which `row` rows were read.
+fn reads(row: u64) -> Checkpoint {
+    Checkpoint::from_iter([("row".to_owned(), json!(row))])
 }
 
 /// What a source says of `e` on a relay; it has read it with a method of its own.
@@ -88,7 +49,7 @@ fn copy_of(e: &Event, noticed_ms: i64) -> PresenceChange {
     }
 }
 
-/// A block with the full body of each event, seen on `relay` at 1 s.
+/// Each of `events` with a copy on `relay`, noticed at 1 s.
 fn block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
@@ -98,2027 +59,427 @@ fn block(events: &[Event], relay: RelayId) -> Block {
     block
 }
 
-/// Whether another session can take the job lock of `RUN` now.
-async fn lock_is_free(pg: &Client) -> bool {
-    key_is_free(pg, &job_key(RUN.get())).await
-}
-
-/// Whether another session can take the advisory lock `key` now.
-async fn key_is_free(pg: &Client, key: &str) -> bool {
-    pg.query_one(
-        &format!(
-            "SELECT CASE WHEN pg_try_advisory_lock({key}) THEN pg_advisory_unlock({key}) ELSE false END"
-        ),
-        &[],
-    )
-    .await
-    .unwrap()
-    .get(0)
-}
-
-fn progress(keys: Value) -> Checkpoint {
-    match keys {
-        Value::Object(keys) => keys,
-        other => panic!("{other} is no object"),
+/// An epoch of collect sealed at `sealed_ms`; its number.
+async fn collected(writer: &mut Writer, events: &[Event], relay: RelayId, sealed_ms: i64) -> u64 {
+    let mut epoch = testkit::epoch(0);
+    for e in events {
+        epoch.push(known_copy(e, relay, 1), Seen::Unsure);
     }
+    testkit::seal(&mut epoch, sealed_ms, sealed_ms);
+    testkit::commit(writer, &mut epoch).await.unwrap().epoch
 }
 
-/// The keys of the caller in the checkpoint of `run`.
-fn of_caller(run: &ImportWriter) -> Checkpoint {
-    let mut keys = run.checkpoint().clone();
-    keys.retain(|key, _| key != "new" && key != "started_ms");
-    keys
-}
-
-/// `(epoch, id prefix)` of `by_arrival`, in the order of the walk.
+/// `(number, the start of the id)` of each event, in the order of the walk by arrival.
 async fn arrivals(db: &TempDb) -> Vec<(u64, String)> {
-    db.clickhouse()
-        .query("SELECT epoch, lower(hex(id8)) FROM by_arrival ORDER BY epoch, id8")
-        .fetch_all()
-        .await
-        .unwrap()
+    let sql = "SELECT epoch, lower(hex(id8)) FROM by_arrival FINAL ORDER BY epoch, id8";
+    db.clickhouse().query(sql).fetch_all().await.unwrap()
 }
 
-/// The rows that `arrivals` must give for `events` under `epoch`.
-fn arrived(epoch: u64, events: &[Event]) -> Vec<(u64, String)> {
-    let mut rows: Vec<(u64, String)> = events
-        .iter()
-        .map(|e| (epoch, lower_hex(e)[..16].to_owned()))
-        .collect();
+fn arrived(number: u64, events: &[Event]) -> Vec<(u64, String)> {
+    let ids = events.iter().map(|e| hex::encode(&e.id.0[..8]));
+    let mut rows: Vec<_> = ids.map(|id| (number, id)).collect();
     rows.sort();
     rows
 }
 
-/// The numbers of `batch` of `writer`, rising.
-async fn numbers(db: &TempDb, writer: &str) -> Vec<u64> {
-    db.postgres()
-        .query(
-            "SELECT epoch FROM batch WHERE writer = $1 ORDER BY epoch",
-            &[&writer],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
-        .collect()
+/// How many rows of `table` are of one of `events`; without `FINAL` those that wait for a merge too.
+async fn rows_of(db: &TempDb, table: &str, events: &[Event]) -> u64 {
+    let ids = events.iter().map(|e| format!("unhex('{}')", id_hex(e)));
+    let ids = Vec::from_iter(ids).join(", ");
+    ch_count(
+        db,
+        &format!("SELECT count() FROM {table} WHERE id IN ({ids})"),
+    )
+    .await
 }
 
-/// `(state, ended, checkpoint)` of the job row of `RUN`; of the checkpoint the keys of the caller.
-async fn job(db: &TempDb) -> (String, bool, Option<String>) {
-    let row = db
-        .postgres()
-        .query_one(
-            "SELECT state, ended IS NOT NULL, (checkpoint - 'new' - 'started_ms')::text FROM job WHERE name = 'import:7'",
-            &[],
-        )
-        .await
-        .unwrap();
-    (row.get(0), row.get(1), row.get(2))
+/// A tick of the worker for the imports that stopped; what it closed.
+async fn tick(db: &TempDb) -> u64 {
+    let now = UNIX_EPOCH + Duration::from_millis(SEAL_MS.unsigned_abs());
+    let freed = db.store().free_stopped_writers(now).await.unwrap();
+    freed.into_iter().map(|(_, n)| n.unwrap()).sum()
 }
 
-/// An insert with an import id of `run` that runs, as the server goes on with the last insert of a killed import. It
-/// ends when the test drops the sender of its `hold_inserts` on `hosts`.
-async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
-    let id = format!("import:{}:{run}:0:{}", db.name(), token(db).await);
-    let insert = db
-        .clickhouse()
-        .query("INSERT INTO hosts (id) SELECT 1")
-        .with_setting("query_id", id.as_str());
-    let task = tokio::spawn(async move { insert.execute().await.unwrap() });
-    until_running(db, &id, &task).await;
-    task
+/// The ticks of the worker until the import `RUN` has nothing open: a statement of a dead process can run for a while.
+async fn worker_goes_on(db: &TempDb) {
+    while !open_rows(db).await.is_empty() {
+        tick(db).await;
+    }
 }
 
-// Property: two blocks of a run write the bodies and the copies of the input, each copy with the method `import`, the
-// number of the run, its access and its first time, the lowest and the highest time included; a second copy in one block
-// adds nothing. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
-// day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
-// free.
-// A run that another process writes is refused. A run that is done can be written again: its rows are there, so the
-// record stays as it was. The first checkpoint of its caller is in the job row as soon as it is `running`, for a new run
-// and for one that was done; one that stopped keeps its own. Source of truth: the input built here, read back with the
-// SQL of this test.
+// Property: a block writes each event that the record has not, and each copy that the source names, as an import: the
+// lowest and the highest time, with and without a login, one of an event that is here already. An event twice is one. The
+// job row says how far the source was read, and nobody else writes the import meanwhile. The same block again adds nothing,
+// also when the import is done and begins again. Source of truth: the block, read back with the SQL of this test.
 #[tokio::test]
-async fn rows_and_batches() {
+async fn a_block_writes_what_the_source_says() {
     let db = TempDb::without_fsync().await;
     let relay = relays(&db, 2).await;
-    let events = synthetic(6);
-    let from = |n: u8| progress(json!({"source": n}));
-    let of = |n: u8| Some(format!(r#"{{"source": {n}}}"#));
-    drop(import_from(&db, db.store(), &from(1)).await);
-    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
-    let mut run = import_from(&db, db.store(), &from(2)).await;
-    assert_eq!(of_caller(&run), from(1));
-    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
-    let busy = db.store().import(RUN, &from(3)).await;
-    assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
-
+    let events = synthetic(4);
+    let live = collected(
+        &mut db.writer().await,
+        &events[..1],
+        relay[0],
+        SEAL_MS - 1_000,
+    )
+    .await;
     let seen = [
-        (0, 0, Access::Anon, 0),
-        (0, 1, Access::Auth, 1_700_000_000_123),
-        (1, 0, Access::Anon, 1),
-        (2, 0, Access::Auth, 2),
-        (3, 0, Access::Anon, 3),
-        (4, 0, Access::Auth, 4),
-        (5, 1, Access::Anon, 9_999_999_999_999),
+        (0, 1, Access::Anon, 0),
+        (1, 0, Access::Auth, 1_700_000_000_123),
+        (1, 1, Access::Anon, 1),
+        (2, 0, Access::Anon, 9_999_999_999_999),
+        (3, 1, Access::Auth, 3),
     ];
-    let blocks = || -> [Block; 2] {
-        let mut blocks = [Block::default(), Block::default()];
-        for (i, e) in events.iter().enumerate() {
-            blocks[usize::from(i >= 3)].push_body(&known_copy(e, relay[0], 1));
+    let all = || {
+        let mut block = Block::default();
+        for e in events.iter().chain([&events[1]]) {
+            block.push_body(&known_copy(e, relay[0], 1));
         }
-        blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
-        for (i, r, access, ms) in seen {
-            blocks[usize::from(i >= 3)].push_change(copy_of(&events[i], ms), relay[r], access);
+        for (e, r, access, ms) in seen {
+            block.push_change(copy_of(&events[e], ms), relay[r], access);
         }
-        blocks
+        block
     };
-    let [first, second] = blocks();
-    let a = run
-        .block(first, |_| progress(json!({"row": 3})))
-        .await
-        .unwrap();
-    let b = run
-        .block(second, |_| progress(json!({"row": 6})))
-        .await
-        .unwrap();
-    assert_eq!((a.new, a.richer, a.known, a.copies), (3, 0, 0, 4));
-    assert_eq!((b.new, b.richer, b.known, b.copies), (3, 0, 0, 3));
-    let empty = run
-        .block(Block::default(), |_| progress(json!({"row": 7})))
-        .await
-        .unwrap();
-    assert_eq!((empty.new, empty.copies), (0, 0));
-
-    type Row = (String, u64, u16, String, String, u32, String, u16);
-    let mut got: Vec<Row> = db
-        .clickhouse()
-        .query(
-            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), insert_day \
-             FROM events",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    got.sort();
-    let mut want: Vec<Row> = events
-        .iter()
-        .map(|e| {
-            (
-                lower_hex(e),
-                e.created_at,
-                e.kind.0,
-                hex::encode(e.sig),
-                e.content.clone(),
-                u32::try_from(e.content.len()).unwrap(),
-                serde_json::to_string(&e.tags).unwrap(),
-                SEAL_DAY,
-            )
-        })
-        .collect();
-    want.sort();
-    assert_eq!(got, want);
-
-    type CopyOf = (String, u32, u16, String, bool, u16, i64, u16);
-    let copies = async || -> Vec<CopyOf> {
-        let mut rows = db
-            .clickhouse()
-            .query(
-                "SELECT lower(hex(id)), relay_url_id, change_number, toString(method), with_auth, import_id, \
-                   toUnixTimestamp64Milli(noticed_at), insert_day FROM copy_changes FINAL",
-            )
-            .fetch_all()
-            .await
-            .unwrap();
-        rows.sort();
-        rows
+    let mut run = import(&db, db.store(), RUN).await;
+    let busy = db.store().import(RUN, &Checkpoint::new()).await;
+    assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
+    let ack = writes(&mut run, all(), 5).await.unwrap();
+    assert_eq!((ack.new, ack.not_kept, ack.copies), (3, 0, 5));
+    let job = async || -> (String, String) {
+        let sql =
+            "SELECT state, (checkpoint - 'started_ms')::text FROM job WHERE name = 'import:7'";
+        let row = db.postgres().query_one(sql, &[]).await.unwrap();
+        (row.get(0), row.get(1))
     };
-    let mut want: Vec<CopyOf> = seen
-        .iter()
-        .map(|&(i, r, access, ms)| {
-            let id = lower_hex(&events[i]);
-            (
-                id,
-                relay[r].0,
-                0,
-                "import".to_owned(),
-                access == Access::Auth,
-                7,
-                ms,
-                SEAL_DAY,
-            )
-        })
-        .collect();
-    want.sort();
-    assert_eq!(copies().await, want);
-
-    let batch: Vec<(i64, i32, i64, i64)> = db
-        .postgres()
-        .query(
-            "SELECT epoch, insert_day, rows, (extract(epoch FROM w) * 1000)::bigint FROM batch \
-             WHERE writer = 'import:7' ORDER BY epoch",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
-        .collect();
-    let day = i32::from(SEAL_DAY);
-    assert_eq!(
-        batch,
-        [
-            (SEAL_MS, day, 7, SEAL_MS),
-            (SEAL_MS + 1, day, 6, SEAL_MS),
-            (SEAL_MS + 2, day, 0, SEAL_MS)
-        ]
-    );
-    assert_eq!(
-        job(&db).await,
-        (
-            "running".to_owned(),
-            false,
-            Some(r#"{"row": 7, "source": 1}"#.to_owned())
-        )
-    );
+    let at = |state: &str| (state.to_owned(), r#"{"new": 3, "row": 5}"#.to_owned());
+    assert_eq!(job().await, at("running"));
+    assert_eq!(writes(&mut run, all(), 5).await.unwrap().new, 0);
     run.finish().await.unwrap();
-    assert_eq!(
-        job(&db).await,
+    assert_eq!(job().await, at("done"));
+    let mut again = import(&db, db.store(), RUN).await;
+    assert_eq!(writes(&mut again, all(), 5).await.unwrap().new, 0);
+
+    type Body = (String, u64, u16, String, String, u32, String, u16);
+    let sql = "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), \
+                 insert_day FROM events FINAL";
+    let mut bodies: Vec<Body> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    bodies.sort();
+    let body = |e: &Event| {
+        let tags = serde_json::to_string(&e.tags).unwrap();
+        let (sig, len) = (hex::encode(e.sig), u32::try_from(e.content.len()).unwrap());
         (
-            "done".to_owned(),
-            true,
-            Some(r#"{"row": 7, "source": 1}"#.to_owned())
+            hex::encode(e.id.0),
+            e.created_at,
+            e.kind.0,
+            sig,
+            e.content.clone(),
+            len,
+            tags,
+            SEAL_DAY,
         )
-    );
-    assert!(lock_is_free(&session(&db).await).await);
-    let mut again = import_from(&db, db.store(), &from(4)).await;
-    assert_eq!(of_caller(&again), from(4));
-    assert_eq!(job(&db).await, ("running".to_owned(), false, of(4)));
-    for b in blocks() {
-        let ack = again.block(b, |_| progress(json!({}))).await.unwrap();
-        assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));
-    }
-    assert_eq!(copies().await, want);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 6);
-    again.finish().await.unwrap();
+    };
+    let mut want: Vec<Body> = events.iter().map(body).collect();
+    want.sort();
+    assert_eq!(bodies, want);
+
+    type CopyOf = (String, u32, u16, String, bool, i64);
+    let sql = "SELECT lower(hex(id)), relay_url_id, change_number, toString(method), with_auth, \
+                 toUnixTimestamp64Milli(noticed_at) FROM copy_changes FINAL WHERE import_id = 7";
+    let mut copies: Vec<CopyOf> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    copies.sort();
+    let copy = |(e, r, access, ms): (usize, usize, Access, i64)| {
+        let method = "import".to_owned();
+        (
+            hex::encode(events[e].id.0),
+            relay[r].0,
+            0,
+            method,
+            access == Access::Auth,
+            ms,
+        )
+    };
+    let mut want: Vec<CopyOf> = seen.into_iter().map(copy).collect();
+    want.sort();
+    assert_eq!(copies, want);
+
+    let want = [
+        arrived(live, &events[..1]),
+        arrived(ack.epoch, &events[1..]),
+    ];
+    assert_eq!(arrivals(&db).await, want.concat());
+    assert_eq!(open_rows(&db).await, []);
     assert_eq!(broken(&db).await, []);
 }
 
-// Property: a block that a failed call can have taken rows of goes out again in the same run, whole, with the copies of its
-// relays and under its number, before it is acknowledged; its bodies count as new. The first of its two calls stands
-// before its copies, so when that one fails they are written once. Source of truth: the raw copies in ClickHouse,
-// `batch` by SQL, and the calls that this test answers.
+// Property: a block that a stop cut at any table is whole again, whoever finishes it, the import itself or the worker: each
+// event once with its copy and the rows that lead to it. The import reads the block again, and says then that its events are
+// new. What the tray had not taken is not here before that. Source of truth: the blocks of this test.
 #[tokio::test]
-async fn a_failed_sync_sends_the_block_again() {
-    for failed in [1, 2] {
-        let mut db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let mut call = 0;
-        db.sync_with(move || {
-            call += 1;
-            if call == failed {
-                return Err("a test disk that fails".to_owned());
+async fn a_block_that_a_stop_cut_is_whole_whoever_goes_on() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let role = db.store_as("collect").await;
+    let events = synthetic(40);
+    let mut blocks = events.chunks(4);
+    for table in ["tray_events", "by_arrival", "events", "copy_changes", "ids"] {
+        for by_worker in [true, false] {
+            let name = format!("{table}, by the worker: {by_worker}");
+            let of = blocks.next().unwrap();
+            let mut run = import(&db, &role, RUN).await;
+            refuse(&db, table).await;
+            let cut = writes(&mut run, block(of, relay), 1).await;
+            assert!(
+                matches!(cut, Err(Error::ClickHouse { .. })),
+                "{name}: {cut:?}"
+            );
+            let later = writes(&mut run, block(of, relay), 1).await;
+            assert!(
+                matches!(later, Err(Error::Import { .. })),
+                "{name}: {later:?}"
+            );
+            drop(run);
+            allow(&db, table).await;
+            if by_worker {
+                worker_goes_on(&db).await;
             }
-            Ok(())
-        });
-        let bodies = ["events", "by_arrival"];
-        let speak = ["copy_changes", "ids"];
-        for table in bodies.iter().chain(&speak).chain(&["relay_urls"]) {
-            let stop = format!("SYSTEM STOP MERGES {table}");
-            db.clickhouse().query(&stop).execute().await.unwrap();
+            let mut run = import(&db, &role, RUN).await;
+            assert_eq!(open_rows(&db).await, [], "{name}");
+            let is_whole = if table == "tray_events" { 0 } else { 4 };
+            for of_record in ["events FINAL", "copy_changes FINAL"] {
+                assert_eq!(
+                    rows_of(&db, of_record, of).await,
+                    is_whole,
+                    "{name}: {of_record}"
+                );
+            }
+            let ack = writes(&mut run, block(of, relay), 1).await.unwrap();
+            assert_eq!(ack.new, 4, "{name}");
+            run.finish().await.unwrap();
         }
-        let mut run = import(&db, db.store()).await;
-        let ack = run.block(block(&synthetic(5), relay), |_| Checkpoint::new());
-        let ack = ack.await.unwrap();
-        assert_eq!((ack.new, ack.known), (5, 0), "call {failed}");
-        let rows = async |table: &str| ch_count(&db, &format!("SELECT count() FROM {table}")).await;
-        for table in bodies {
-            assert_eq!(rows(table).await, 10, "call {failed}: {table}");
-        }
-        for table in speak {
-            assert_eq!(rows(table).await, 5 * failed, "call {failed}: {table}");
-        }
-        let copies = format!("SELECT count() FROM relay_urls WHERE id = {}", relay.0);
-        assert_eq!(ch_count(&db, &copies).await, 2, "call {failed}");
-        let one = "SELECT uniqExact(epoch) FROM by_arrival";
-        assert_eq!(ch_count(&db, one).await, 1, "call {failed}");
-        let batches = "SELECT count(*) FROM batch";
-        let batches = db.postgres().query_one(batches, &[]).await.unwrap();
-        assert_eq!(batches.get::<_, i64>(0), 1, "call {failed}");
     }
+    assert_eq!(arrivals(&db).await.len(), 40);
+    assert_eq!(broken(&db).await, []);
 }
 
-// Property: an import that ends between a failed call and the next good one leaves a block that nobody acknowledged and
-// that the disk does not have. Before `maintain` frees its number, its bodies and their arrivals are written again and a
-// call covers them: with the parts of before gone, each body is there with its insert day and its number, also the one that made a poorer row richer. `maintain` waits for no call: it
-// frees the number at the tick after the second good one, and after a call that fails it writes them once more, 10 s
-// later at the earliest. Source of truth: the rows before, and the parts that this test takes away.
+// Property: what a call of the disk can have lost is written again before the block is acknowledged, whole and under its
+// number, whichever of the three calls failed; what an earlier one covered is not. Source of truth: the rows before a merge,
+// and the calls that this test answers.
 #[tokio::test]
-async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
+async fn a_block_goes_out_again_when_the_disk_refuses() {
     let mut db = TempDb::without_fsync().await;
     let relay = relays(&db, 1).await[0];
-    let events = synthetic(6);
-    let poorer = collected(&db, &[(&events[0], Level::Lean)], relay, SEAL_MS - 1_000).await;
-    db.writer().await.commit(&poorer).await.unwrap();
-    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
-    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let called = Arc::clone(&calls);
+    let bad = Arc::new(AtomicU32::new(0));
+    let calls = Arc::clone(&bad);
     db.sync_with(move || {
-        called.fetch_add(1, Ordering::SeqCst);
-        answers.recv().unwrap()
+        let left = calls.load(Ordering::SeqCst);
+        calls.store(left.saturating_sub(1), Ordering::SeqCst);
+        match left {
+            1 => Err("a test disk that fails".to_owned()),
+            _ => Ok(()),
+        }
     });
-    let good = || answer.send(Ok(())).unwrap();
-    let bad = || {
-        answer
-            .send(Err("a test disk that fails".to_owned()))
-            .unwrap()
-    };
-    for table in ["events", "by_arrival"] {
+    let tables = ["tray_events", "events", "copy_changes"];
+    for table in tables {
         let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
         db.clickhouse().query(&stop).execute().await.unwrap();
     }
-    let run = import(&db, db.store()).await;
-    let day = "SELECT toUInt64(min(insert_day)) FROM events";
-    let first_day = ch_count(&db, day).await;
-    let mut run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
-    let acknowledged = parts_of(&db).await;
-
-    // The block ends in the wait after its second call failed, or in the call after it.
-    good();
-    bad();
-    let ended = tokio::time::timeout(
-        Duration::from_secs(1),
-        run.block(block(&events, relay), |_| Checkpoint::new()),
-    );
-    assert!(ended.await.is_err());
-    bad();
-    drop(run);
-    let mut lost = parts_of(&db).await;
-    lost.retain(|p| !acknowledged.contains(p));
-    let rows = async || -> (Vec<String>, Vec<String>) {
-        let read = async |sql: &str| db.clickhouse().query(sql).fetch_all().await.unwrap();
-        (
-            read("SELECT concat(hex(id), ' ', toString(level), ' ', toString(insert_day)) FROM events FINAL ORDER BY 1").await,
-            read("SELECT concat(hex(id8), ' ', toString(epoch)) FROM by_arrival FINAL ORDER BY 1").await,
-        )
-    };
-    let before = rows().await;
-    assert_eq!((before.0.len(), before.1.len()), (6, 7));
-
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let tick = async |after_s: u64| {
-        let now = now + Duration::from_secs(after_s);
-        let writers = db.store().free_stopped_writers(now).await.unwrap();
-        writers.into_iter().map(|(_, n)| n.unwrap()).sum::<u64>()
-    };
-    let sync = async || db.store().disk().sync(db.store().disk().since()).await;
-    let copies = "SELECT count() FROM events";
-    assert_eq!(tick(0).await, 0);
-    let once = ch_count(&db, copies).await;
-    assert_eq!((tick(20).await, ch_count(&db, copies).await), (0, once));
-    bad();
-    assert!(sync().await.is_err());
-    assert_eq!((tick(9).await, ch_count(&db, copies).await), (0, once));
-    assert_eq!(tick(10).await, 0);
-    assert!(ch_count(&db, copies).await > once);
-    // One call for the bodies, and one for the rows that speak for them.
-    for (after_s, freed) in [(11, 0), (12, 1)] {
-        good();
-        sync().await.unwrap();
-        assert_eq!(tick(after_s).await, freed);
-    }
-    assert_eq!(open_rows(&db).await, []);
-    for (table, part) in lost {
-        let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    assert_eq!(rows().await, before);
-    assert_eq!(ch_count(&db, day).await, first_day);
-}
-
-async fn parts_of(db: &TempDb) -> Vec<(String, String)> {
-    db.clickhouse()
-        .query(
-            "SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active \
-             AND table IN ('events', 'by_arrival') ORDER BY table, name",
-        )
-        .fetch_all()
-        .await
-        .unwrap()
-}
-
-// Property: the checkpoint of a block is made from what the block wrote, and holds it when the block is acknowledged; the
-// keys of `note` stay beside it. A body that replaces a poorer row is richer.
-// Each one adds 1 to the richer rows of its kind, in the transaction of the block, and a block with none richer adds none.
-// Source of truth: the rows that this test puts in first, and docs/spec/statistics.md#richer-rows.
-#[tokio::test]
-async fn checkpoint_counts_what_was_written() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let of = |n: usize, kind| {
-        let text = format!("text {n}");
-        signed(&keys()[0], 1_790_000_000, Kind(kind), Vec::new(), text)
-    };
-    let held = [of(0, 1), of(1, 1), of(2, 5), of(3, 7), of(4, 1)];
-    let new = [of(5, 1), of(6, 1)];
-    let mut run = import(&db, db.store()).await;
-    run.note(&progress(json!({"source": "x", "read": 0})))
-        .await
-        .unwrap();
-    let poorer: Vec<(&Event, Level)> = held[..4].iter().map(|e| (e, Level::Lean)).collect();
-    let poorer = collected(&db, &poorer, relay, SEAL_MS - 1_000).await;
-    db.writer().await.commit(&poorer).await.unwrap();
-    run.block(block(&held[4..], relay), |_| progress(json!({})))
-        .await
-        .unwrap();
-    let richer = async || -> Vec<(i32, i64)> {
-        let sql = "SELECT kind, rows FROM richer_rows ORDER BY kind";
-        let rows = db.postgres().query(sql, &[]).await.unwrap();
-        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
-    };
-    for (n, want) in [[2, 4, 1], [0, 0, 7]].into_iter().enumerate() {
-        let mut all = block(&held, relay);
-        for e in &new {
-            all.push_body(&known_copy(e, relay, 1));
-            all.push_change(copy_of(e, 1_000), relay, Access::Anon);
+    let mut run = import(&db, db.store(), RUN).await;
+    let events = synthetic(9);
+    for (of, failed) in events.chunks(3).zip(1..) {
+        bad.store(failed, Ordering::SeqCst);
+        let ack = writes(&mut run, block(of, relay), 1).await.unwrap();
+        assert_eq!(ack.new, 3, "call {failed}");
+        for (table, call) in tables.into_iter().zip(1..) {
+            let times = if call <= failed { 2 } else { 1 };
+            assert_eq!(
+                rows_of(&db, table, of).await,
+                3 * times,
+                "call {failed}: {table}"
+            );
         }
-        let ack = run
-            .block(all, |a| {
-                progress(json!({
-                    "block": n,
-                    "read": [a.new, a.richer, a.known],
-                }))
-            })
-            .await
-            .unwrap();
-        assert_eq!([ack.new, ack.richer, ack.known], want);
-        let (_, _, checkpoint) = job(&db).await;
-        let checkpoint: Value = serde_json::from_str(&checkpoint.unwrap()).unwrap();
-        assert_eq!(checkpoint, json!({"source": "x", "block": n, "read": want}));
-        assert_eq!(richer().await, [(1, 2), (5, 1), (7, 1)]);
-        let new = "SELECT (checkpoint ->> 'new')::bigint FROM job WHERE name = 'import:7'";
-        let new: i64 = db.postgres().query_one(new, &[]).await.unwrap().get(0);
-        assert_eq!(
-            new, 3,
-            "the events that the run brought, over all its blocks"
-        );
     }
+    assert_eq!(arrivals(&db).await.len(), 9);
 }
 
-// Property: each insert of a run has an import id of its own, `import:<database>:7:<n>:<token>` with `n` from 0, and none
-// is refused with code 216; the checkpoint has the keys of each block. `import_stopped` is false while a process
-// holds the job lock, false while an insert with an id of the run runs with that lock free, and true after; an insert of
-// another run does not count. A run that goes on waits for such an insert before it gives a writer. Source of truth:
-// `system.query_log` and the ids sent by this test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ids() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(40);
-    let mut run = import(&db, db.store()).await;
-    assert!(!db.store().import_stopped(RUN).await.unwrap());
-    let (one, two) = (progress(json!({"a": 1})), progress(json!({"b": 2})));
-    let a = run.block(block(&events[..20], relay), |_| one).await;
-    let b = run.block(block(&events[20..], relay), |_| two).await;
-    assert_ne!(a.unwrap().epoch, b.unwrap().epoch);
-    assert!(!db.store().import_stopped(RUN).await.unwrap());
-    // The copies of the host and the relay once, then for each block the arrivals, one month of bodies, the copies and
-    // `ids`.
-    let sent: Vec<(String, String)> = db
-        .query_log(
-            &format!(
-                "SELECT query_id, type::String FROM system.query_log WHERE current_database = ? \
-                 AND query_kind = 'Insert' AND type != 'QueryStart' AND startsWith(query_id, 'import:{}:7:') ORDER BY query_id",
-                db.name()
-            ),
-            10,
-        )
-        .await;
-    assert_eq!(sent.len(), 2 + 2 * 4);
-    let token = token(&db).await;
-    let want: BTreeSet<(String, String)> = (0..sent.len())
-        .map(|n| {
-            (
-                format!("import:{}:7:{n}:{token}", db.name()),
-                "QueryFinish".to_owned(),
-            )
-        })
-        .collect();
-    assert!(
-        sent.into_iter().collect::<BTreeSet<_>>() == want,
-        "an insert has another id"
-    );
-
-    drop(run);
-    let pg = session(&db).await;
-    while !lock_is_free(&pg).await {}
-    let release = hold_inserts(&db, "hosts", "1").await;
-    let other = last_insert(&db, 77).await;
-    assert!(db.store().import_stopped(RUN).await.unwrap());
-    let last = last_insert(&db, 7).await;
-    assert!(!db.store().import_stopped(RUN).await.unwrap());
-    // The inserts stay held until the run has read twice which inserts run: a run that reads them again waits for them.
-    let reads = "SELECT query_id FROM system.query_log WHERE current_database = ? AND type = 'QueryStart' \
-                 AND startsWith(query, 'SELECT count() FROM system.processes WHERE startsWith(query_id, ')";
-    let before = db.query_log::<String>(reads, 0).await.len();
-    let mut next = pin!(import(&db, db.store()));
-    let waits =
-        async { while db.query_log::<String>(reads, before + 2).await.len() < before + 2 {} };
-    tokio::select! {
-        _ = &mut next => panic!("the run went on beside its insert"),
-        () = waits => {}
-    }
-    assert!(!lock_is_free(&pg).await);
-    drop(release);
-    let next = next.await;
-    assert_eq!(of_caller(&next), progress(json!({"a": 1, "b": 2})));
-    let id = format!("import:{}:7:0:{token}", db.name());
-    assert_eq!(
-        running(&db, &id).await,
-        0,
-        "the run went on beside its insert"
-    );
-    last.await.unwrap();
-    other.await.unwrap();
-    next.finish().await.unwrap();
-    assert!(db.store().import_stopped(RUN).await.unwrap());
-}
-
-// Property: a block that starts while a session holds `prune_pause` writes nothing and frees the job lock, so the import
-// counts as stopped; after the unlock it takes the lock again and is acknowledged. Source of truth: the lock held here,
-// `batch` and `events` by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pauses_for_a_prune() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(4);
-    let mut run = import(&db, db.store()).await;
-    run.block(block(&events[..2], relay), |_| progress(json!({"a": 1})))
-        .await
-        .unwrap();
-    let (prune, pg) = (session(&db).await, session(&db).await);
-    let key = "hashtext('prune_pause')::bigint";
-    prune
-        .batch_execute(&format!("SELECT pg_advisory_lock({key})"))
-        .await
-        .unwrap();
-    assert!(!lock_is_free(&pg).await);
-    let second = block(&events[2..], relay);
-    let waiting = tokio::spawn(async move {
-        let ack = run.block(second, |_| progress(json!({"a": 2}))).await;
-        ack.map(|_| run)
-    });
-    while !lock_is_free(&pg).await {
-        assert!(!waiting.is_finished(), "the block did not wait");
-    }
-    assert!(db.store().import_stopped(RUN).await.unwrap());
-    assert_eq!(numbers(&db, "import:7").await.len(), 1);
-    assert_eq!(open_rows(&db).await, []);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 2);
-    prune
-        .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
-        .await
-        .unwrap();
-    let _run = waiting.await.unwrap().unwrap();
-    assert!(!lock_is_free(&pg).await);
-    assert_eq!(numbers(&db, "import:7").await.len(), 2);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
-}
-
-// Property: a block whose call is dropped while it waits for a prune, with the job lock free, ends the run: a later
-// block writes nothing, and the lock stays free for the process that goes on, which writes the block. Source of truth:
-// the lock held here, `batch` and `events` by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dropped_in_a_pause_ends_the_run() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(2);
-    let mut run = import(&db, db.store()).await;
-    let (prune, pg) = (session(&db).await, session(&db).await);
-    let key = "hashtext('prune_pause')::bigint";
-    prune
-        .batch_execute(&format!("SELECT pg_advisory_lock({key})"))
-        .await
-        .unwrap();
-    let done = progress(json!({"a": 1}));
-    // The session of the run has its answer to the read of `prune_pause`: after the unlock, the block then waits for
-    // its next read. Twice, so that the block has that answer too.
-    let polls = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' \
-                 AND query LIKE 'SELECT EXISTS%prune_pause%'";
-    let waits = async {
-        while !lock_is_free(&pg).await {}
-        while pg_count(&db, polls).await + pg_count(&db, polls).await < 2 {}
-    };
-    tokio::select! {
-        waited = run.block(block(&events[..1], relay), |_| done.clone()) => panic!("the block did not wait: {waited:?}"),
-        () = waits => {}
-    }
-    prune
-        .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
-        .await
-        .unwrap();
-    let later = run
-        .block(block(&events[1..], relay), |_| done.clone())
-        .await;
-    assert!(
-        matches!(later, Err(Error::Import { run: RUN, .. })),
-        "{later:?}"
-    );
-    assert!(lock_is_free(&pg).await);
-    assert_eq!(numbers(&db, "import:7").await, Vec::<u64>::new());
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-    let mut next = import(&db, db.store()).await;
-    next.block(block(&events[1..], relay), |_| done.clone())
-        .await
-        .unwrap();
-    assert_eq!(numbers(&db, "import:7").await.len(), 1);
-}
-
-// Property: block A of a run is sealed on day D and still writes when block B of another one, sealed on D + 1, is acknowledged: D stays
-// open until A is acknowledged, then it closes with the copies of A in it. Also when the clock of collect was ahead,
-// so that the number of A is a millisecond of D + 1. Source of truth: the insert days of the clock set here, a lock of
-// this test that holds the bodies of A, and the rows of each day by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn open_block_keeps_its_day_open() {
-    let day = Day::from(SEAL_DAY);
-    let next_day = SEAL_MS + 5_100;
-    for ahead in [None, Some(SEAL_MS + 1_000)] {
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let events = synthetic(2);
-        let pg = db.postgres();
-        pg.batch_execute("UPDATE collect_stop SET clean = true")
-            .await
-            .unwrap();
-        if let Some(epoch) = ahead {
-            pg.execute(
-                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ($1, 'live', now(), $2, 0, 1)",
-                &[&epoch, &day],
-            )
-            .await
-            .unwrap();
-        }
-        let mut run = import(&db, db.store()).await;
-        let other = NonZeroU16::new(8).unwrap();
-        let other = import_of(&db, db.store(), other, &Checkpoint::new()).await;
-        let mut other = other.with_clock(Arc::new(Manual::new(next_day)));
-        let held = format!("id = unhex('{}')", lower_hex(&events[0]));
-        let release = hold_inserts(&db, "events", &held).await;
-        let first = block(&events[..1], relay);
-        let a = tokio::spawn(async move { run.block(first, |_| progress(json!({"a": 1}))).await });
-        let open = loop {
-            assert!(!a.is_finished(), "block A was not held");
-            if let [(number, _)] = open_rows(&db).await[..] {
-                break number;
-            }
-        };
-        assert_eq!(open, ahead.map_or(SEAL_MS, |n| n + 1));
-        let b = other
-            .block(block(&events[1..], relay), |_| progress(json!({"b": 1})))
-            .await
-            .unwrap();
-        assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
-
-        let copies = format!("SELECT count() FROM copy_changes WHERE insert_day = {day}");
-        let closed = async || closed_days(db.store(), day + 1).await.unwrap();
-        assert!(!a.is_finished(), "block A was not held");
-        assert_eq!(ch_count(&db, &copies).await, 0);
-        assert_eq!(closed().await, Vec::<Day>::new(), "number {open}");
-        drop(release);
-        a.await.unwrap().unwrap();
-        assert_eq!(ch_count(&db, &copies).await, 1);
-        assert_eq!(closed().await, vec![day]);
-    }
-}
-
-// Property: a block beside two epochs of collect is an epoch like them. `by_arrival` has one row per body row, under the
-// number of the `batch` row of its writer: for a new event and for a full body of an event that is stored `lean`, none
-// for an event that the record holds. The richer body keeps the stored insert day and counts as a repeat. Every body is
-// in the four other locators, and no number is open at the end. The same block again is an epoch with its copies and
-// no arrival. Source of truth: the events given to each epoch here, and `events`, the locators, `batch` and `repeats` by
-// SQL.
+// Property: a power cut in a call takes what that call was for, and no copy is left of an event that went with it: an id
+// with a copy is known for ever, and nobody would ask for its event again. From the second call on the tray has the block,
+// and the worker makes it whole. Source of truth: the tables that this test empties, as the cut does.
 #[tokio::test]
-async fn block_is_an_epoch() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(8);
-    let (first, second) = (&events[..4], &events[4..6]);
-    let (lean, known, new) = (&events[..2], &events[2..4], &events[6..]);
-    let mut collect = db.writer().await;
-    let mut run = import(&db, db.store()).await;
-    let mut epochs = Vec::new();
-    let copies: Vec<(&Event, Level)> = first
-        .iter()
-        .zip([Level::Lean, Level::Lean, Level::Full, Level::Full])
-        .collect();
-    let epoch = collected(&db, &copies, relay, SEAL_MS - 86_400_000).await;
-    epochs.push((collect.commit(&epoch).await.unwrap().epoch, first.to_vec()));
-    let taken = [lean, known, new].concat();
-    let ack = run
-        .block(block(&taken, relay), |_| progress(json!({"a": 1})))
-        .await
-        .unwrap();
-    assert_eq!((ack.new, ack.richer, ack.known), (2, 2, 2));
-    epochs.push((ack.epoch, [lean, new].concat()));
-    let copies: Vec<(&Event, Level)> = second.iter().map(|e| (e, Level::Full)).collect();
-    let epoch = collected(&db, &copies, relay, SEAL_MS + 5_000).await;
-    epochs.push((collect.commit(&epoch).await.unwrap().epoch, second.to_vec()));
-    let want: Vec<(u64, String)> = epochs.iter().flat_map(|(n, e)| arrived(*n, e)).collect();
-    assert!(epochs.is_sorted_by(|a, b| a.0 < b.0));
-    assert_eq!(arrivals(&db).await, want);
-    assert_eq!(numbers(&db, "live").await, [epochs[0].0, epochs[2].0]);
-    assert_eq!(numbers(&db, "import:7").await, [epochs[1].0]);
-    assert_eq!(open_rows(&db).await, []);
-
-    let days: BTreeMap<String, u16> = db
-        .clickhouse()
-        .query("SELECT lower(hex(id)), insert_day FROM events FINAL WHERE level = 'full'")
-        .fetch_all::<(String, u16)>()
-        .await
-        .unwrap()
-        .into_iter()
-        .collect();
-    assert_eq!(days.len(), events.len());
-    for e in first {
-        assert_eq!(days[&lower_hex(e)], SEAL_DAY - 1);
-    }
-    for e in new {
-        assert_eq!(days[&lower_hex(e)], SEAL_DAY);
-    }
-    let repeats = "SELECT sum(rows)::bigint FROM repeats WHERE tbl = 'events'";
-    assert_eq!(pg_count(&db, repeats).await, 2);
-    let tagged = "arrayExists(t -> length(t) > 1 AND match(t[1], '^[a-zA-Z]$'), tags)";
-    let bodies = format!("SELECT count() FROM events WHERE {tagged}");
-    assert!(ch_count(&db, &bodies).await > 0);
-    for (table, id, bodies) in [("ids", "id8", "1"), ("lists", "id4", "1")] {
-        let missing = format!(
-            "SELECT count() FROM events WHERE {bodies} \
-             AND substring(id, 1, {}) NOT IN (SELECT {id} FROM {table})",
-            &id[2..]
-        );
-        assert_eq!(ch_count(&db, &missing).await, 0, "{table}");
-    }
-
-    let again = run
-        .block(block(&taken, relay), |_| progress(json!({"a": 2})))
-        .await
-        .unwrap();
-    assert_eq!((again.new, again.richer, again.known), (0, 0, 6));
-    assert_eq!(arrivals(&db).await, want);
-    assert_eq!(numbers(&db, "import:7").await, [epochs[1].0, again.epoch]);
-    assert_eq!(open_rows(&db).await, []);
-    assert_eq!(broken(&db).await, []);
-}
-
-// Property: collect takes a number above the open one of a block and is acknowledged first: until the block ends, the
-// walk by arrival ends below the number of the block and gives no row of either; once the block is acknowledged the walk
-// gives both, in the order of the numbers. Source of truth: a lock of this test on the job row, which holds the
-// acknowledgement of the block and nothing of collect, and `by_arrival` up to the end by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lower_number_ends_last() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(5);
-    let mut collect = db.writer().await;
-    let mut commit = async |events: &[Event], sealed: i64| {
-        let copies: Vec<(&Event, Level)> = events.iter().map(|e| (e, Level::Full)).collect();
-        let epoch = collected(&db, &copies, relay, sealed).await;
-        collect.commit(&epoch).await.unwrap().epoch
-    };
-    let walk = async || -> Vec<(u64, String)> {
-        let end = open_epoch::end_of_walk(db.postgres())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut rows = arrivals(&db).await;
-        rows.retain(|(epoch, _)| *epoch <= end);
-        rows
-    };
-    let before = commit(&events[..1], SEAL_MS - 1_000).await;
-    let mut run = import(&db, db.store()).await;
-    let holder = session(&db).await;
-    holder
-        .batch_execute("BEGIN; SELECT 1 FROM job FOR UPDATE")
-        .await
-        .unwrap();
-    let block = block(&events[1..3], relay);
-    let block = tokio::spawn(async move { run.block(block, |_| progress(json!({"a": 1}))).await });
-    while !arrivals(&db).await.iter().any(|(n, _)| *n > before) {
-        assert!(!block.is_finished());
-    }
-    let after = commit(&events[3..], SEAL_MS + 1_000).await;
-    let [(open, writer)] = &open_rows(&db).await[..] else {
-        panic!("one number is open");
-    };
-    assert_eq!(writer, "import:7");
-    let open = u64::try_from(*open).unwrap();
-    assert!(before < open && open < after);
-    assert_eq!(walk().await, arrived(before, &events[..1]));
-    holder.batch_execute("COMMIT").await.unwrap();
-    assert_eq!(block.await.unwrap().unwrap().epoch, open);
-    let all = [
-        arrived(before, &events[..1]),
-        arrived(open, &events[1..3]),
-        arrived(after, &events[3..]),
+async fn a_power_cut_leaves_no_copy_without_its_event() {
+    const OF_A_CALL: [&[&str]; 3] = [
+        &["tray_copy_changes", "tray_events"],
+        &["by_arrival", "events", "lists"],
+        &["copy_changes", "ids"],
     ];
-    assert_eq!(walk().await, all.concat());
-}
-
-// Property: a block that ClickHouse refuses after it took its number ends the run: no `batch` row, the number stays open
-// and holds the walk, and a later call sends nothing. The run that goes on has the checkpoint of the last acknowledged
-// block, and the block that it reads again has the number of the cut one.
-// A relay that the registry does not hold ends the run before a number is taken. Source of truth: the right on `events`
-// that the test revokes, `open_epoch` and `batch` by SQL.
-#[tokio::test]
-async fn run_that_goes_on_keeps_the_number() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(4);
-    let role = db.store_as("collect").await;
-    let with_role = async || import(&db, &role).await;
-    let mut run = with_role().await;
-    let first = run
-        .block(block(&events[..1], relay), |_| progress(json!({"file": 1})))
-        .await
-        .unwrap();
-    refuse(&db, "events").await;
-    let failed = run
-        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
-        .await;
-    assert!(matches!(failed, Err(Error::ClickHouse { .. })));
-    allow(&db, "events").await;
-    let later = run
-        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
-        .await;
-    assert!(matches!(later, Err(Error::Import { run: RUN, .. })));
-    assert!(matches!(run.finish().await, Err(Error::Import { .. })));
-    let cut = i64::try_from(first.epoch).unwrap() + 1;
-    assert_eq!(open_rows(&db).await, [(cut, "import:7".to_owned())]);
-    let end = async || open_epoch::end_of_walk(db.postgres()).await.unwrap();
-    assert_eq!(end().await, Some(first.epoch));
-    assert_eq!(arrivals(&db).await.len(), 4);
-
-    let run = with_role().await;
-    assert_eq!(of_caller(&run), progress(json!({"file": 1})));
-    let sealed = Arc::new(Manual::new(SEAL_MS + 60_000));
-    let mut run = run.with_clock(sealed);
-    let second = run
-        .block(block(&events[1..], relay), |_| progress(json!({"file": 2})))
-        .await
-        .unwrap();
-    assert_eq!((second.new, second.epoch), (3, first.epoch + 1));
-    assert_eq!(open_rows(&db).await, []);
-    assert_eq!(end().await, Some(second.epoch));
-
-    let unknown = run
-        .block(block(&events[..1], RelayId(999)), |_| {
-            progress(json!({"file": 3}))
-        })
-        .await;
-    assert!(matches!(unknown, Err(Error::NoRelay { relay: 999 })));
-    assert_eq!(open_rows(&db).await, []);
-    assert!(run.finish().await.is_err());
-    let run = with_role().await;
-    assert_eq!(of_caller(&run), progress(json!({"file": 2})));
-    run.finish().await.unwrap();
-    assert_eq!(broken(&db).await, []);
-}
-
-// Property: whatever a stop left of a block, its bodies alone, all of it, or its copies with no body, which a question
-// would call known, the run that goes on writes it whole again: the record is that of a run with no stop, and each event
-// counts as new. A block that has not the bodies of the cut one takes a number of its own and leaves that one open.
-// Source of truth: a run with no stop in a second database; the bodies that the test deletes.
-#[tokio::test]
-async fn run_that_goes_on_writes_its_cut_block_whole() {
-    let events = synthetic(6);
-    let (cut, other) = events.split_at(4);
-    let record = async |db: &TempDb| -> Vec<Vec<String>> {
-        let tables = ["events", "copy_changes", "by_arrival", "ids", "lists"];
-        let mut record = Vec::new();
-        for table in tables {
-            let sql = format!("SELECT hex(toString(tuple(*))) FROM {table} FINAL ORDER BY 1");
-            record.push(db.clickhouse().query(&sql).fetch_all().await.unwrap());
-        }
-        record
-    };
-    let mut whole = Vec::new();
-    for left in ["no stop", "bodies", "all", "copies"] {
+    for (nth, lost) in (1..).zip(OF_A_CALL) {
         let mut db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
-        // The calls of the disk that end well: of the two of a block, the first is behind the bodies.
-        let good = Arc::new(std::sync::atomic::AtomicU32::new(match left {
-            "no stop" => u32::MAX,
-            "bodies" => 0,
-            _ => 1,
-        }));
-        let calls = Arc::clone(&good);
-        let one_less = |n: u32| n.checked_sub(1);
+        let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = Arc::clone(&calls);
         db.sync_with(move || {
-            let call = calls.try_update(Ordering::SeqCst, Ordering::SeqCst, one_less);
-            call.map(drop)
-                .map_err(|_| "a test disk that fails".to_owned())
+            called.fetch_add(1, Ordering::SeqCst);
+            answers.recv().unwrap_or(Ok(()))
         });
-        let mut run = import(&db, db.store()).await;
-        let write = run.block(block(cut, relay), |_| progress(json!({})));
-        let Ok(ended) = tokio::time::timeout(Duration::from_secs(1), write).await else {
-            drop(run);
-            let number = open_rows(&db).await[0].0;
-            if left == "copies" {
-                let gone = "ALTER TABLE events DELETE WHERE 1 SETTINGS mutations_sync = 2";
-                db.clickhouse().query(gone).execute().await.unwrap();
+        let mut run = import(&db, db.store(), RUN).await;
+        let of = block(&synthetic(6), relay);
+        let task = tokio::spawn(async move { writes(&mut run, of, 1).await.map(drop) });
+        for call in 1..=nth {
+            while calls.load(Ordering::SeqCst) < call {
+                assert!(!task.is_finished(), "call {nth}");
+                tokio::task::yield_now().await;
             }
-            good.store(u32::MAX, Ordering::SeqCst);
-            let run = import(&db, db.store()).await;
-            let mut run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
-            let new = run.block(block(other, relay), |_| progress(json!({})));
-            assert!(new.await.unwrap().epoch > u64::try_from(number).unwrap());
-            assert_eq!(open_rows(&db).await, [(number, "import:7".to_owned())]);
-            let ack = run.block(block(cut, relay), |_| progress(json!({})));
-            let ack = ack.await.unwrap();
-            assert_eq!((ack.epoch, ack.new), (u64::try_from(number).unwrap(), 4));
-            assert_eq!(open_rows(&db).await, []);
-            assert_eq!(record(&db).await, whole, "{left}");
-            continue;
-        };
-        ended.unwrap();
-        let mut run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
-        let other = run.block(block(other, relay), |_| progress(json!({})));
-        other.await.unwrap();
-        whole = record(&db).await;
+            if call < nth {
+                answer.send(Ok(())).unwrap();
+            }
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        for table in lost {
+            let sql = format!("TRUNCATE TABLE {table}");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        drop(answer);
+        worker_goes_on(&db).await;
+        let whole = if nth == 1 { 0 } else { 6 };
+        for table in ["events", "copy_changes"] {
+            let rows = ch_count(&db, &format!("SELECT count() FROM {table} FINAL")).await;
+            assert_eq!(rows, whole, "call {nth}: {table}");
+        }
+        assert_eq!(broken(&db).await, [], "call {nth}");
     }
 }
 
-// Property: what the run knew before the stop does not count. Of the events of its cut block a person removed one by
-// name since, which does not come back, and a removal took one that was known then, which comes in with its body. The block
-// has the number of the cut one all the same. Source of truth: the events of this test, `events` and `copy_changes` by SQL.
+// Property: live waits for no disk, so it counts on no event that an import has not put there yet: a power cut could take
+// the event and leave the copy of live. Such a copy goes in with its event. Source of truth: the walk by arrival, which has
+// a row for each event that a writer wrote.
 #[tokio::test]
-async fn run_that_goes_on_reads_what_was_removed_since() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
+async fn live_counts_on_no_event_of_an_open_block() {
+    let mut db = TempDb::without_fsync().await;
+    let relays = relays(&db, 2).await;
+    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
+    let calls = Arc::new(AtomicU32::new(0));
+    let called = Arc::clone(&calls);
+    db.sync_with(move || {
+        called.fetch_add(1, Ordering::SeqCst);
+        answers.recv().unwrap_or(Ok(()))
+    });
     let events = synthetic(4);
-    let known = collected(&db, &[(&events[0], Level::Full)], relay, SEAL_MS - 1_000).await;
-    db.writer().await.commit(&known).await.unwrap();
-    let mut run = import(&db, &db.store_as("collect").await).await;
-    refuse(&db, "copy_changes").await;
-    let cut = Box::pin(run.block(block(&events, relay), |_| Checkpoint::new())).await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    drop(run);
-    let number = open_rows(&db).await[0].0;
-
-    let [gone, removed] = [&events[0], &events[1]].map(lower_hex);
-    for sql in [
-        format!(
-            "INSERT INTO prune_log (id, at, what, arg, state, updated) \
-             VALUES (1, now64(3), 'id', '[\"{removed}\"]', 'done', now64(3))"
-        ),
-        format!(
-            "ALTER TABLE events DELETE WHERE hex(id) IN (upper('{gone}'), upper('{removed}')) SETTINGS mutations_sync = 2"
-        ),
-        format!(
-            "ALTER TABLE copy_changes DELETE WHERE hex(id) = upper('{gone}') SETTINGS mutations_sync = 2"
-        ),
-    ] {
-        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    let mut run = import(&db, db.store(), RUN).await;
+    for _ in 0..4 {
+        answer.send(Ok(())).unwrap();
     }
-    let mut run = import(&db, db.store()).await;
-    let ack = run.block(block(&events, relay), |_| Checkpoint::new());
-    let ack = ack.await.unwrap();
-    assert_eq!(ack.epoch, u64::try_from(number).unwrap());
-    assert_eq!((ack.new, ack.known, ack.removed), (3, 0, 1));
-    assert_eq!(open_rows(&db).await, []);
-    let mut want = [&events[0], &events[2], &events[3]].map(lower_hex);
-    want.sort();
-    for table in ["events", "copy_changes"] {
-        let ids = format!("SELECT lower(hex(id)) AS i FROM {table} FINAL ORDER BY i");
-        let ids: Vec<String> = db.clickhouse().query(&ids).fetch_all().await.unwrap();
-        assert_eq!(ids, want, "{table}");
+    writes(&mut run, block(&events[..2], relays[0]), 1)
+        .await
+        .unwrap();
+    let open = block(&events[2..], relays[0]);
+    let task = tokio::spawn(async move { writes(&mut run, open, 2).await.map(drop) });
+    while calls.load(Ordering::SeqCst) < 5 {
+        tokio::task::yield_now().await;
     }
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+    let mut live = db.writers().await.live;
+    let number = collected(&mut live, &events, relays[1], SEAL_MS).await;
+    let of_live = arrivals(&db)
+        .await
+        .into_iter()
+        .filter(|(n, _)| *n == number);
+    assert_eq!(Vec::from_iter(of_live), arrived(number, &events[2..]));
+    drop(answer);
+    task.await.unwrap().unwrap();
 }
 
-// Property: `free_stopped_writers` deletes the open rows of a run whose job lock is free and whose inserts have ended,
-// also when the run is done, and returns the run with their number. The row stays while a session holds the job lock of
-// the run, and while an insert with its id runs. With no open row it does nothing. Source of truth: the rows planted
-// here, the lock and the insert of this test, `open_epoch` by SQL.
+// Property: while a block is open, the day on which it was sealed is open, and the walk by arrival ends below its number,
+// whoever writes above it meanwhile; then the walk gives both in the order of their numbers. Also when the clock of collect
+// was ahead, so that the number of the block is of the next day. Source of truth: the clocks that are set here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopped_run_frees_its_numbers() {
-    let db = TempDb::without_fsync().await;
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let free = async |now: SystemTime| -> Vec<(BodyWriter, u64)> {
-        let writers = db.store().free_stopped_writers(now).await.unwrap();
-        writers.into_iter().map(|(w, n)| (w, n.unwrap())).collect()
-    };
-    assert_eq!(free(now).await, []);
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO open_epoch VALUES (11, 'import:7'), (12, 'import:7'), (13, 'import:8'), (14, 'import:9'); \
-             INSERT INTO job (name, state) VALUES ('import:7', 'running'), ('import:8', 'done'), ('import:9', 'running')",
-        )
-        .await
-        .unwrap();
-    let holder = session(&db).await;
-    holder
-        .batch_execute(&format!("SELECT pg_advisory_lock({})", job_key(7)))
-        .await
-        .unwrap();
-    let release = hold_inserts(&db, "hosts", "1").await;
-    let last = last_insert(&db, 9).await;
-    let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
-    assert_eq!(free(now).await, [(of(8), 1)]);
-    let held = [(11, "import:7"), (12, "import:7"), (14, "import:9")];
-    assert_eq!(open_rows(&db).await, held.map(|(n, w)| (n, w.to_owned())));
-    drop(release);
-    last.await.unwrap();
-    let id = format!("import:{}:9:0:{}", db.name(), token(&db).await);
-    while running(&db, &id).await > 0 {}
-    assert_eq!(free(now).await, [(of(9), 1)]);
-    holder
-        .batch_execute(&format!("SELECT pg_advisory_unlock({})", job_key(7)))
-        .await
-        .unwrap();
-    assert_eq!(free(now).await, [(of(7), 2)]);
-    assert_eq!(open_rows(&db).await, []);
-
-    db.postgres()
-        .batch_execute("INSERT INTO open_epoch VALUES (15, 'import:07')")
-        .await
-        .unwrap();
-    assert!(db.store().free_stopped_writers(now).await.is_err());
-    assert_eq!(open_rows(&db).await.len(), 1);
+async fn an_open_block_holds_its_day_and_the_walk() {
+    let day = Day::from(SEAL_DAY);
+    let next_day = SEAL_MS + 5_100;
+    for ahead_ms in [-1_000, 1_000] {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = synthetic(3);
+        let mut collect = db.writer().await;
+        let sealed = SEAL_MS + ahead_ms;
+        let before = collected(&mut collect, &events[..1], relay, sealed).await;
+        let mut run = import(&db, db.store(), RUN).await;
+        let held = format!("id = unhex('{}')", id_hex(&events[1]));
+        let release = hold_inserts(&db, "events", &held).await;
+        let first = block(&events[1..2], relay);
+        let task = tokio::spawn(async move { writes(&mut run, first, 1).await.unwrap().epoch });
+        while ch_count(&db, "SELECT count() FROM by_arrival").await < 2 {
+            assert!(!task.is_finished(), "the block was not held");
+        }
+        let after = collected(&mut collect, &events[2..], relay, next_day).await;
+        db.postgres()
+            .batch_execute("UPDATE collect_stop SET clean = true")
+            .await
+            .unwrap();
+        let end = async || open_epoch::end_of_walk(db.postgres()).await.unwrap();
+        let closed = async || closed_days(db.store(), day + 1).await.unwrap();
+        assert!(!task.is_finished(), "the block was not held");
+        let open = u64::try_from(open_rows(&db).await[0].0).unwrap();
+        assert!(before < open && open < after);
+        assert_eq!(end().await, Some(open - 1));
+        assert_eq!(closed().await, Vec::<Day>::new());
+        drop(release);
+        assert_eq!(task.await.unwrap(), open);
+        assert_eq!((end().await, closed().await), (Some(after), vec![day]));
+        let all = [(before, 0), (open, 1), (after, 2)];
+        let all = all.map(|(n, e)| arrived(n, &events[e..=e]));
+        assert_eq!(arrivals(&db).await, all.concat());
+    }
 }
 
-// Property: a release that fails for one stopped writer comes back as the error of that writer; the writer before it and
-// the one after it are freed and named, and the row of the failed one stays. Source of truth: a trigger of this test
-// that refuses the delete for run 4, and `open_epoch` by SQL.
-#[tokio::test]
-async fn failed_release_hides_no_other() {
+// Property: the worker closes what a stopped import left open, and nothing while a process has the lock of the import or an
+// insert of it still runs; an import that goes on waits for that insert too. One that fails hides no other. Source of truth:
+// the rows, the lock and the insert of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_import_is_closed_once_it_is_over() {
     let db = TempDb::without_fsync().await;
     db.postgres()
         .batch_execute(
-            "INSERT INTO open_epoch VALUES (11, 'import:3'), (12, 'import:4'), (13, 'import:5'), (14, 'import:5'); \
+            "INSERT INTO open_epoch VALUES (11, 'import:7'), (12, 'import:7'), (13, 'import:8'), (14, 'import:9'), \
+               (15, 'import:10'); \
+             INSERT INTO job (name, state) VALUES ('import:7', 'running'), ('import:8', 'done'), ('import:9', 'running'), \
+               ('import:10', 'running'); \
              CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
                $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
-             CREATE TRIGGER refuse BEFORE DELETE ON open_epoch FOR EACH ROW WHEN (OLD.writer = 'import:4') \
+             CREATE TRIGGER refuse BEFORE DELETE ON open_epoch FOR EACH ROW WHEN (OLD.writer = 'import:10') \
                EXECUTE FUNCTION refuse()",
         )
         .await
         .unwrap();
-    let writers = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+    let holder = session(&db).await;
+    let lock = |does: &str| format!("SELECT pg_advisory_{does}(hashtext('import:7')::bigint)");
+    holder.batch_execute(&lock("lock")).await.unwrap();
+    let release = hold_inserts(&db, "hosts", "1").await;
+    let id = format!("import:{}:9:0:{}", db.name(), token(&db).await);
+    let insert = db.clickhouse().query("INSERT INTO hosts (id) SELECT 1");
+    let insert = insert.with_setting("query_id", id.as_str());
+    let last = tokio::spawn(async move { insert.execute().await.unwrap() });
+    until_running(&db, &id, &last).await;
+
     let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
-    let [
-        (first, Ok(1)),
-        (failed, Err(Error::Postgres { .. })),
-        (last, Ok(2)),
-    ] = &writers[..]
-    else {
-        panic!("{writers:?}");
-    };
-    assert_eq!([*first, *failed, *last], [of(3), of(4), of(5)]);
-    assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
-}
-
-// Property: what the release of a cut block reads of the tags follows what the block held, not what others stored on its
-// day: with 20 events of more than 1 MB between the keys of its bodies, the statement that writes its `lists` rows reads less
-// than one of them. Source of truth: docs/spec/data.md#import, the events written here, `system.query_log`.
-#[tokio::test]
-async fn cut_block_reads_the_tags_of_its_own_bodies() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let role = db.store_as("collect").await;
-    let events = small_events();
-    let mut run = import(&db, &role).await;
-    refuse(&db, "lists").await;
-    let cut = run
-        .block(block(&events, relay), |_| Checkpoint::new())
-        .await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    large_neighbours(&db, &events[0]).await;
-    drop(run);
-    assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(
-        ch_count(&db, "SELECT count() FROM lists FINAL WHERE name = 't'").await,
-        4
-    );
-    let read = read_for_lists(&db).await;
-    assert!(read < 1_000_000, "{read} bytes");
-}
-
-// Property (fault injection, #2604): a block whose locator inserts, all or one, are refused ends after its bodies: a new one, and the
-// full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number by
-// `maintain` writes the rows of both in each locator first, so each locator has the rows
-// of a run whose block was not refused, and a lookup finds the new event.
-// Source of truth: that run in a second database.
-#[tokio::test]
-async fn cut_block_gets_its_locators() {
-    let tagged = |n: u64, value: &str| {
-        let tags = vec![vec!["t".to_owned(), value.to_owned()]];
-        signed(
-            &keys()[0],
-            1_790_000_000 + n,
-            Kind(1),
-            tags,
-            format!("text {n}"),
-        )
-    };
-    let events = [tagged(0, "stored"), tagged(1, "new")];
-    // The record with the first event at `meta` since the day before, and the role that imports.
-    let start = async || {
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let sealed = SEAL_MS - 86_400_000;
-        let epoch = collected(&db, &[(&events[0], Level::Meta)], relay, sealed).await;
-        db.writer().await.commit(&epoch).await.unwrap();
-        let role = db.store_as("collect").await;
-        (db, role, relay)
-    };
-    let (db, role, relay) = start().await;
-    let mut run = import(&db, &role).await;
-    let ack = run
-        .block(block(&events, relay), |_| Checkpoint::new())
-        .await;
-    let ack = ack.unwrap();
-    assert_eq!((ack.new, ack.richer), (1, 1));
-    run.finish().await.unwrap();
-    let whole = locators(&db).await;
-
-    let cuts = std::iter::once(&LOCATORS[..]);
-    for refused in cuts.chain(LOCATORS.each_ref().map(std::slice::from_ref)) {
-        let (db, role, relay) = start().await;
-        let mut run = import(&db, &role).await;
-        for locator in refused {
-            refuse(&db, locator.as_str()).await;
-        }
-        let cut = run
-            .block(block(&events, relay), |_| Checkpoint::new())
-            .await;
-        assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM events FINAL WHERE level = 'full'").await,
-            2
-        );
-        drop(run);
-        // Nothing is released while the session of the run or an insert of the block is still there. The block ends
-        // at its first refusal, so another insert can reach the server later: maintain asks again at each tick.
-        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-        let freed = loop {
-            let freed = db.store().free_stopped_writers(now).await.unwrap();
-            if !freed.is_empty() {
-                break freed;
-            }
-        };
-        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-        assert_eq!(open_rows(&db).await, []);
-        assert_eq!(locators(&db).await, whole);
-        let found = lookup::find(db.store(), &events[1].id).await;
-        assert!(found.is_ok(), "{:?}", found.err());
-        assert_eq!(broken(&db).await, []);
-    }
-}
-
-// Property: `maintain` releases a cut block by the keys of its bodies, in slices: no statement opens more of `events` than
-// one month has, a tick that leaves slices releases nothing, and then each body has its rows in each locator and no other
-// row is there. Boundaries: more bodies than a tick writes, of one author in one second, and some in months of their own.
-// Source of truth: `events`, the granules in `system.query_log` and `system.parts`, the locators by SQL.
-#[tokio::test]
-async fn a_cut_block_is_released_in_slices_of_its_keys() {
-    const SECOND: u64 = 1_790_000_000;
-    let db = TempDb::without_fsync().await;
-    // The granules of a month then count each copy of a body that a release writes again.
-    let stop = "SYSTEM STOP MERGES events";
-    db.clickhouse().query(stop).execute().await.unwrap();
-    a_year_of_others(&db).await;
-    let before = "SELECT count() FROM events WHERE insert_day = 1";
-    assert_eq!(ch_count(&db, before).await, 240_000);
-    let at = |n: u64| SECOND - 2_678_400 * n.saturating_sub(50_049);
-    let own = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-         SELECT 1, unhex(repeat('ab', 32)), {SECOND} - 2678400 * greatest(toInt64(number) - 50049, 0), \
-           SHA256(toString(number)), toFixedString('', 64), [['t', concat('cut ', toString(number % 7))]], '', 0, 'full', 2 \
-         FROM numbers(50056)"
-    );
-    db.clickhouse().query(&own).execute().await.unwrap();
-    // These bodies came by SQL: a row of `lists` from here on is of the release.
-    let of_sql = "TRUNCATE TABLE lists";
-    db.clickhouse().query(of_sql).execute().await.unwrap();
-    let mut keys: Vec<Key> = (0..50_056)
-        .map(|n: u64| Key {
-            kind: Kind(1),
-            pubkey: PubKey([0xab; 32]),
-            created_at: at(n),
-            id: EventId(Sha256::digest(n.to_string()).into()),
-        })
-        .collect();
-    // By month, as an import writes them.
-    keys.sort_unstable_by_key(|key| key.created_at);
-    cut_block(&db, &keys).await;
-
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let from = clock_us(&db).await;
-    let rows = "SELECT count() FROM ids FINAL";
-    let mut seen = Vec::new();
-    let freed = loop {
-        let freed = db.store().free_stopped_writers(now).await.unwrap();
-        seen.push(ch_count(&db, rows).await);
-        if !freed.is_empty() {
-            break freed;
-        }
-        assert_eq!(open_rows(&db).await.len(), 1);
-    };
-    assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-    assert!(seen.iter().any(|n| (1..50_056).contains(n)), "{seen:?}");
-    let (most, month, all) = marks_of_events(&db, from).await;
-    assert!(most <= month && month < all / 2, "{most} {month} {all}");
-
-    // The bodies of the others have no row.
-    for (locator, among, key, of) in [
-        (
-            "ids",
-            "1",
-            "id8, created_at, kind, pk4",
-            "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
-        ),
-        (
-            "lists",
-            "name = 't'",
-            "name, value, created_at, kind, pk4, id4",
-            "'t', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
-        ),
-    ] {
-        let all = format!("SELECT uniqExact({key}) FROM {locator} WHERE {among}");
-        let lacks = format!(
-            "SELECT count() FROM events FINAL WHERE insert_day != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
-        );
-        assert_eq!(
-            (ch_count(&db, &all).await, ch_count(&db, &lacks).await),
-            (50_056, 0),
-            "{locator}"
-        );
-    }
-}
-
-// Property: whatever the parts of `events` are, the release of a cut block writes the locator rows of each body that the
-// block stored and of no other, and frees the number. The parts end anywhere, also with one row or with one author, some
-// authors begin alike, many bodies share a second, the block names some that nobody stored, and `by_arrival` holds no row
-// of it. Source of truth: the list of this test.
-#[tokio::test]
-async fn a_cut_block_is_whole_whatever_the_parts() {
-    // splitmix64
-    let mut state = 3_037_u64;
-    let mut next = move |below: usize| {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        usize::try_from((z ^ (z >> 31)) % u64::try_from(below).unwrap()).unwrap()
-    };
-    let author = |n: usize| {
-        format!(
-            "{}{:056x}",
-            ["00000000", "abcdef01", "ffffffff"][n % 3],
-            n / 3
-        )
-    };
-    let db = TempDb::without_fsync().await;
-    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
-    run("SYSTEM STOP MERGES events".to_owned()).await;
-    let key = |kind: u16, pubkey: &str, created_at: usize, id: &str| Key {
-        kind: Kind(kind),
-        pubkey: PubKey(hex::decode(pubkey).unwrap().try_into().unwrap()),
-        created_at: u64::try_from(created_at).unwrap(),
-        id: EventId(hex::decode(id).unwrap().try_into().unwrap()),
-    };
-    let (mut named, mut wanted) = (Vec::new(), BTreeSet::new());
-    for part in 0..90 {
-        let rows = [1, 1, 1, 2, 3, 40, 255, 256, 257][next(9)];
-        // A part of the bodies of one author, or of any; of one month, as a part of the table is.
-        let (only, month) = ((next(3) == 0).then(|| next(15)), next(3));
-        let mut bodies = Vec::new();
-        for n in 0..rows {
-            let of = only.unwrap_or_else(|| next(15));
-            let at = 1_785_000_000 + 2_678_400 * month + next(4);
-            let id = hex::encode(Sha256::digest(format!("{part} {n}")));
-            let (kind, pubkey) = ([1, 7][next(2)], author(of));
-            bodies.push(format!(
-                "({kind}, unhex('{pubkey}'), {at}, unhex('{id}'), toFixedString('', 64), [['t', 'x']], '', 0, 'full', 1)"
-            ));
-            // The last author has events of others alone.
-            if of < 14 && next(4) > 0 {
-                named.push(key(kind, &pubkey, at, &id));
-                wanted.insert(id[..16].to_uppercase());
-            }
-        }
-        run(format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
-            bodies.join(", ")
-        ))
-        .await;
-    }
-    for n in 0..50 {
-        let id = hex::encode(Sha256::digest(format!("never stored {n}")));
-        named.push(key(1, &author(next(14)), 1_785_000_000 + next(4), &id));
-    }
-    let stored = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active";
-    assert_eq!(ch_count(&db, stored).await, 90);
-    // These bodies came by SQL: a row of `lists` from here on is of the release.
-    run("TRUNCATE TABLE lists".to_owned()).await;
-
-    cut_block(&db, &named).await;
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let freed = db.store().free_stopped_writers(now).await.unwrap();
-    assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-    for (locator, id, long) in [
-        ("by_arrival", "id8", 16),
-        ("ids", "id8", 16),
-        ("lists", "id4", 8),
-    ] {
-        let found: Vec<String> = db
-            .clickhouse()
-            .query(&format!("SELECT DISTINCT hex({id}) FROM {locator}"))
-            .fetch_all()
-            .await
-            .unwrap();
-        let found: BTreeSet<String> = found.into_iter().collect();
-        let wanted: BTreeSet<String> = wanted.iter().map(|id| id[..long].to_owned()).collect();
+    let closes = async || {
+        let freed = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+        let (failed, freed): (Vec<_>, Vec<_>) = freed.into_iter().partition(|(w, _)| *w == of(10));
         assert!(
-            found == wanted,
-            "{locator}: {} of {}",
-            found.len(),
-            wanted.len()
+            matches!(failed[..], [(_, Err(Error::Postgres { .. }))]),
+            "{failed:?}"
         );
-    }
-}
-
-/// The open number of a block of the import that names the bodies of `keys`, whose process ended.
-async fn cut_block(db: &TempDb, keys: &[Key]) -> u64 {
-    let mut pg = session(db).await;
-    let number = open_epoch::take(&pg, BodyWriter::Import(RUN), SEAL_MS);
-    let number = number.await.unwrap();
-    open_epoch::hold(&mut pg, number, keys).await.unwrap();
-    number
-}
-
-/// What the first release that finds the import stopped gives: the session of a run that was dropped ends a moment later.
-async fn released(db: &TempDb) -> Result<u64, Error> {
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    loop {
-        if let Some((_, freed)) = db.store().free_stopped_writers(now).await.unwrap().pop() {
-            return freed;
-        }
-        tokio::task::yield_now().await;
-    }
-}
-
-// Property (fault injection): the number of a cut block stays open while a locator lacks a row of one of its stored
-// bodies, also when ClickHouse took the insert: each release says which locator, and the first one that finds the rows
-// frees it. Source of truth: a table that keeps no row, `open_epoch` and the locator by SQL.
-#[tokio::test]
-async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let role = db.store_as("collect").await;
-    let mut run = import(&db, &role).await;
-    refuse(&db, "ids").await;
-    let cut = run
-        .block(block(&synthetic(4), relay), |_| Checkpoint::new())
-        .await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    drop(run);
-
-    swallow(&db, "ids").await;
-    for _ in 0..2 {
-        let freed = released(&db).await;
-        assert!(
-            matches!(
-                freed,
-                Err(Error::LocatorRows {
-                    table: "ids",
-                    lacks: 4
-                })
-            ),
-            "{freed:?}"
-        );
-        assert_eq!(open_rows(&db).await.len(), 1);
-    }
-    keep(&db, "ids").await;
-    assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(open_rows(&db).await, []);
-    assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 4);
-}
-
-// Property: a block that was cut before its bodies names them and none is stored: `maintain` frees its number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
-// revokes, `open_epoch` and the tables by SQL.
-#[tokio::test]
-async fn a_block_with_no_stored_body_is_released() {
-    let db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let events = synthetic(4);
-    let role = db.store_as("collect").await;
-    let mut run = import(&db, &role).await;
-    let first = run
-        .block(block(&events[..1], relay), |_| Checkpoint::new())
-        .await
-        .unwrap();
-    refuse(&db, "events").await;
-    let cut = run
-        .block(block(&events[1..], relay), |_| Checkpoint::new())
-        .await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    drop(run);
-    assert_eq!(open_rows(&db).await.len(), 1);
-
-    assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(open_rows(&db).await, []);
-    let named = "SELECT count() FROM by_arrival FINAL";
-    assert_eq!(ch_count(&db, named).await, 4);
-    for table in ["events", "ids"] {
-        let rows = format!("SELECT count() FROM {table}");
-        assert_eq!(ch_count(&db, &rows).await, 1, "{table}");
-    }
-    let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
-    assert_eq!(end, Some(first.epoch));
-}
-
-// Property: a slice whose tags do not fit the memory of a job is cut, for the bodies that are written again and for the
-// rows of `lists`, and gets the same rows. Source of truth: the rows of the release with no such limit, and the codes in
-// `system.query_log`.
-#[tokio::test]
-async fn a_slice_of_tags_that_does_not_fit_is_cut() {
-    let db = TempDb::without_fsync().await;
-    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
-    run("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-         SELECT 1, unhex(repeat('ab', 32)), 1785000000 + number, SHA256(toString(number)), toFixedString('', 64), \
-                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(100)), '', 0, 'full', 1 \
-         FROM numbers(8000)")
-    .await;
-    let keys: Vec<Key> = (0..8_000_u64)
-        .map(|n| Key {
-            kind: Kind(1),
-            pubkey: PubKey([0xab; 32]),
-            created_at: 1_785_000_000 + n,
-            id: EventId(Sha256::digest(n.to_string()).into()),
-        })
-        .collect();
-    let release = async |store: &Store| -> (u64, u64) {
-        run("TRUNCATE TABLE lists").await;
-        cut_block(&db, &keys).await;
-        let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-        let freed = store.free_stopped_writers(now).await.unwrap();
-        assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-        let rows = "SELECT count(), sum(cityHash64(*)) FROM lists FINAL";
-        db.clickhouse().query(rows).fetch_one().await.unwrap()
+        Vec::from_iter(freed.into_iter().map(|(writer, n)| (writer, n.unwrap())))
     };
-    let whole = release(db.store()).await;
-    assert_eq!(whole.0, 816_000);
-    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
-    let small = db.store_limited(small).await;
-    assert_eq!(release(&small).await, whole);
-    for table in ["events", "lists"] {
-        let refused = format!(
-            "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
-             AND exception_code IN (241, 734) AND startsWith(query, 'INSERT INTO {table} ')"
-        );
-        let codes = db.query_log::<i32>(&refused, 1).await;
-        assert!(!codes.is_empty(), "{table}");
-    }
-}
-
-// Property: a cut block whose keys are not whole is not released: each tick says so, and the number stays open, so a lookup
-// of a body with no locator row never answers "not found". A block that writes no body has no key, and its number goes.
-// Source of truth: the rows of `open_body` that this test takes away, `open_epoch` by SQL.
-#[tokio::test]
-async fn a_block_whose_keys_are_not_whole_keeps_its_number_open() {
-    let key = |n: u64| Key {
-        kind: Kind(1),
-        pubkey: PubKey([0xab; 32]),
-        created_at: 1_785_000_000 + n,
-        id: EventId(Sha256::digest(n.to_string()).into()),
-    };
-    let keys: Vec<Key> = (0..20_001).map(key).collect();
-    for lost in [
-        "DELETE FROM open_body WHERE part = 0",
-        "DELETE FROM open_body WHERE part = 1",
-        "DELETE FROM open_body WHERE part = 2",
-        "DELETE FROM open_body",
-        "UPDATE open_body SET keys = substring(keys from 75) WHERE part = 1",
-    ] {
-        let db = TempDb::without_fsync().await;
-        cut_block(&db, &keys).await;
-        db.postgres().batch_execute(lost).await.unwrap();
-        for _ in 0..2 {
-            let freed = released(&db).await;
-            assert!(
-                matches!(freed, Err(Error::Import { run: RUN, .. })),
-                "{lost}: {freed:?}"
-            );
-            assert_eq!(open_rows(&db).await.len(), 1);
-        }
-    }
-    let db = TempDb::without_fsync().await;
-    cut_block(&db, &[]).await;
-    assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(open_rows(&db).await, []);
-}
-
-// Property: the release of a cut block finds its bodies also when `by_arrival` has lost the rows of its number, and each
-// body has its row in every locator afterwards: a rebuild made while the number was open gives the bodies other
-// numbers, the window takes the week of the number, and a power cut in the first call of the block can keep the bodies
-// and not their `by_arrival` rows. By `maintain`. Source of truth: the events of this test,
-// the locators by SQL.
-#[tokio::test]
-async fn a_cut_block_is_whole_after_its_arrivals_are_lost() {
-    for lost in ["rebuild", "window", "power cut"] {
-        let db = TempDb::without_fsync().await;
-        let tagged = |n: u64| {
-            let tags = vec![vec!["t".to_owned(), n.to_string()]];
-            signed(&keys()[0], 1_790_000_000 + n, Kind(1), tags, n.to_string())
-        };
-        let events: Vec<Event> = (0..4).map(tagged).collect();
-        cut_after_its_bodies(&db, &events).await;
-        let number = open_rows(&db).await[0].0;
-        match lost {
-            "rebuild" => {
-                let room = DiskFreeMin::Bytes(1);
-                rebuild::run(db.store(), Locator::ByArrival, room, &mut |_| {})
-                    .await
-                    .unwrap();
-            }
-            "window" => {
-                let later = SEAL_MS + 60 * 86_400_000;
-                let newest = format!(
-                    "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) VALUES ({later}, 'abcdefgh', 1, 1, 'abcd')"
-                );
-                db.clickhouse().query(&newest).execute().await.unwrap();
-                let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(later).unwrap());
-                let weeks = rebuild::trim_arrivals(db.store(), 35, now).await.unwrap();
-                assert_eq!(weeks, 1);
-            }
-            // the bodies are merged since, so that no insert of them makes the lists again
-            _ => {
-                for sql in [
-                    "INSERT INTO events SELECT * FROM events",
-                    "OPTIMIZE TABLE events FINAL",
-                    "TRUNCATE TABLE by_arrival",
-                    "TRUNCATE TABLE lists",
-                ] {
-                    db.clickhouse().query(sql).execute().await.unwrap();
-                }
-            }
-        }
-        let of_number = format!("SELECT count() FROM by_arrival FINAL WHERE epoch = {number}");
-        assert_eq!(ch_count(&db, &of_number).await, 0, "{lost}");
-
-        assert_eq!(released(&db).await.unwrap(), 1);
-        assert_eq!(open_rows(&db).await, []);
-        assert_eq!(ch_count(&db, &of_number).await, 4, "{lost}");
-        for locator in LOCATORS {
-            let rows = format!("SELECT count() FROM {} FINAL", locator.as_str());
-            let rows = ch_count(&db, &rows).await;
-            // `lists`: the pubkey, the kind and the tag of each
-            let want = if locator == Locator::Lists { 12 } else { 4 };
-            assert_eq!(rows, want, "{lost}, {}", locator.as_str());
-        }
-    }
-}
-
-// Property: a disk that refuses each call, and a killed import that nobody runs again: the ticks of `maintain` leave a
-// bounded number of copies of its open block, however many they are, and no row of `ids`, which would say that the bodies
-// and their lists are on the disk. Source of truth: `events` and `ids` by SQL.
-#[tokio::test]
-async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
-    let mut db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    db.sync_with(|| Err("a test disk that fails".to_owned()));
-    for table in ["events", "by_arrival"] {
-        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
-        db.clickhouse().query(&stop).execute().await.unwrap();
-    }
-    let mut run = import(&db, db.store()).await;
-    let ended = tokio::time::timeout(
-        Duration::from_secs(1),
-        run.block(block(&synthetic(6), relay), |_| Checkpoint::new()),
-    );
-    assert!(ended.await.is_err());
-    drop(run);
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    let mut copies = Vec::new();
-    for _ in 0..8 {
-        db.store().free_stopped_writers(now).await.unwrap();
-        let call = db.store().disk().sync(db.store().disk().since()).await;
-        assert!(call.is_err());
-        copies.push(ch_count(&db, "SELECT count() FROM events").await);
-    }
-    assert_eq!(copies[3], copies[7], "{copies:?}");
-    assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 0);
-}
-
-/// The record with a block of `events` that was cut after its bodies: no process writes its run, and its number is open.
-async fn cut_after_its_bodies(db: &TempDb, events: &[Event]) {
-    let relay = relays(db, 1).await[0];
-    let mut run = import(db, &db.store_as("collect").await).await;
-    refuse(db, "copy_changes").await;
-    // Boxed: it is part of the future of a test.
-    let cut = Box::pin(run.block(block(events, relay), |_| Checkpoint::new())).await;
-    assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-    drop(run);
-    while !db.store().import_stopped(RUN).await.unwrap() {}
-    let bodies = ch_count(db, "SELECT count() FROM events").await;
-    assert_eq!(bodies, u64::try_from(events.len()).unwrap());
-    assert_eq!(open_rows(db).await.len(), 1);
-}
-
-/// The release of the stopped imports, as a tick of maintain makes it.
-fn tick_of(db: &Arc<TempDb>) -> tokio::task::JoinHandle<u64> {
-    let db = Arc::clone(db);
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    tokio::spawn(async move {
-        let freed = db.store().free_stopped_writers(now).await.unwrap();
-        freed.into_iter().map(|(_, n)| n.unwrap()).sum()
-    })
-}
-
-/// A release whose insert into `events` waits on the hold of the test. A late insert of the cut block can still reach the
-/// server and end a tick with nothing: the next one goes on.
-async fn held_release(db: &Arc<TempDb>) -> tokio::task::JoinHandle<u64> {
-    loop {
-        let mut tick = tick_of(db);
-        tokio::select! {
-            _ = waiting(db) => return tick,
-            freed = &mut tick => assert_eq!(freed.unwrap(), 0),
-        }
-    }
-}
-
-/// A release in the middle of a prune, for `Hooks::awaiting`: its insert into `events` has read the rows of the cut block
-/// at the return, and lands them once the prune waits for it. The insert of a copy that comes later waits for nothing.
-struct Beside {
-    release: tokio::task::JoinHandle<()>,
-    was_awaited: Arc<AtomicBool>,
-}
-
-impl Beside {
-    /// After the prune: it waited for the release, which is over at the return.
-    async fn was_awaited(self) {
-        assert!(
-            self.was_awaited.load(Ordering::SeqCst),
-            "the prune waited for no copy"
-        );
-        self.release.await.unwrap();
-    }
-}
-
-async fn release_beside(db: &Arc<TempDb>) -> Beside {
-    let hold = hold_landing(db, "events", "kind").await;
-    let release = held_release(db).await;
-    drop_hold(db).await;
-    let was_awaited = Arc::new(AtomicBool::new(false));
-    let (db, awaited) = (Arc::clone(db), Arc::clone(&was_awaited));
-    let release = tokio::spawn(async move {
-        // The last statement of the session of its door: the lock is not free, as the release holds it.
-        let waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                     AND application_name = 'bigbrotr:lock:copies' AND query LIKE 'SELECT pg_try_advisory_lock(%'";
-        while pg_count(&db, waits).await == 0 {}
-        awaited.store(true, Ordering::SeqCst);
-        drop(hold);
-        release.await.unwrap();
-    });
-    Beside {
-        release,
-        was_awaited,
-    }
-}
-
-/// No later insert waits on the hold of the test; one that waits keeps the constraint that it began with.
-async fn drop_hold(db: &TempDb) {
-    let free = "ALTER TABLE events DROP CONSTRAINT held";
-    db.clickhouse().query(free).execute().await.unwrap();
-}
-
-/// The error of a prune that gave up its wait for a copy, at a bound of 0 s.
-const COPY_RUNS: &str = "a statement that writes stored rows again, of collect, an import, maintain or a prune that was \
-                         stopped, did not end in 0 s; the prune removed nothing more";
-
-/// The prune of every event of `synthetic`: a dropped partition, or a `DELETE` by kind.
-fn prune_all(by_kind: bool) -> Action {
-    if !by_kind {
-        return Action::Before {
-            month: Month::parse("2024-01").unwrap(),
-            since: History::LiveOnly,
-        };
-    }
-    let list = KindList::parse("1,6,7,1111").unwrap();
-    Action::Kinds {
-        stores: vec![Level::Skip; list.kinds().len()],
-        list,
-        to: None,
-        before: None,
-    }
-}
-
-// Property (race): no removed event comes back with the copy that a release makes of a cut block, for a dropped partition
-// and for a `DELETE`. Its insert reads its rows at its start and writes them at its end. When it runs before the prune,
-// the prune says so at its bound and has removed nothing; when it begins between two steps, the prune waits for it. Source
-// of truth: `events` by SQL, and the insert that this test holds.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_removed_event_comes_back_with_a_cut_block() {
-    let rows = "SELECT count() FROM events";
-    let cut = async || {
-        let db = Arc::new(TempDb::without_fsync().await);
-        cut_after_its_bodies(&db, &synthetic(4)).await;
-        db
-    };
-    for by_kind in [false, true] {
-        let db = cut().await;
-        let hold = hold_landing(&db, "events", "kind").await;
-        let release = held_release(&db).await;
-        let bounded = Hooks::bounded(Duration::ZERO);
-        let beside = prune::apply_with(db.store(), prune_all(by_kind), bounded).await;
-        let beside = beside.map(|doc| doc.rows).unwrap_err();
-        assert_eq!(beside.to_string(), COPY_RUNS, "by kind {by_kind}");
-        assert!(ch_count(&db, rows).await >= 4, "by kind {by_kind}");
-        drop(hold);
-        release.await.unwrap();
-        let after = prune::apply_with(db.store(), prune_all(by_kind), Hooks::default()).await;
-        assert!(after.unwrap().rows >= 4, "by kind {by_kind}");
-        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
-
-        let db = cut().await;
-        let mut release = None;
-        let begins = async { release = Some(release_beside(&db).await) };
-        let hooks = Hooks::awaiting(2, begins);
-        let doc = prune::apply_with(db.store(), prune_all(by_kind), hooks).await;
-        assert!(doc.unwrap().rows >= 4, "by kind {by_kind}");
-        release.unwrap().was_awaited().await;
-        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
-        while !open_rows(&db).await.is_empty() {
-            tick_of(&db).await.unwrap();
-        }
-        assert_eq!(ch_count(&db, rows).await, 0, "by kind {by_kind}");
-    }
-}
-
-// Property (race): the copy of a release whose process died goes on in ClickHouse, and its lock is free. A prune finds it
-// by its id and waits, also when a `prune --import` of another run has set the job of its run to `failed`, and when the
-// run went on, ended and freed its numbers beside it. Source of truth: the insert that this test holds, and `events` by
-// SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prune_waits_for_the_insert_of_a_dead_release() {
-    for state in ["running", "failed", "done"] {
-        let db = Arc::new(TempDb::without_fsync().await);
-        cut_after_its_bodies(&db, &synthetic(4)).await;
-        let set = format!("UPDATE job SET state = '{state}' WHERE name = 'import:7'");
-        let hold = hold_landing(&db, "events", "kind").await;
-        let release = held_release(&db).await;
-        release.abort();
-        assert!(release.await.unwrap_err().is_cancelled());
-        let pg = session(&db).await;
-        while !key_is_free(&pg, COPIES).await {}
-        db.postgres().batch_execute(&set).await.unwrap();
-        if state == "done" {
-            let freed = "DELETE FROM open_epoch";
-            db.postgres().batch_execute(freed).await.unwrap();
-        }
-        let hooks = Hooks::bounded(Duration::ZERO);
-        let beside = prune::apply_with(db.store(), prune_all(false), hooks).await;
-        let beside = beside.map(|doc| doc.rows).unwrap_err();
-        assert_eq!(beside.to_string(), COPY_RUNS, "{state}");
-        drop(hold);
-        let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default()).await;
-        assert!(doc.unwrap().rows >= 4, "{state}");
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-    }
-}
-
-/// The lock of whoever writes stored rows again, and of a statement that removes rows.
-const COPIES: &str = "hashtext('copies')::bigint";
-
-// Property: while a statement removes rows, nothing writes a cut block again. The ticks of maintain wait for nothing and
-// free no number; the one after it does. Source of truth: the lock held here, the rows of `events` by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cut_block_waits_for_a_removal() {
-    let db = Arc::new(TempDb::without_fsync().await);
-    let stop = format!("SYSTEM STOP MERGES {}.events", db.name());
-    db.clickhouse().query(&stop).execute().await.unwrap();
-    cut_after_its_bodies(&db, &synthetic(4)).await;
-    let removal = session(&db).await;
-    let lock = async |f: &str| {
-        let sql = format!("SELECT {f}({COPIES})");
-        removal.batch_execute(&sql).await.unwrap();
-    };
-    let rows = "SELECT count() FROM events";
-    lock("pg_advisory_lock").await;
-    for _ in 0..3 {
-        assert_eq!(tick_of(&db).await.unwrap(), 0);
-    }
-    assert_eq!(ch_count(&db, rows).await, 4);
-    assert_eq!(open_rows(&db).await.len(), 1);
-    lock("pg_advisory_unlock").await;
-    assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(ch_count(&db, rows).await, 8);
-    assert_eq!(open_rows(&db).await, []);
-}
-
-/// `prune --kinds 1,6,7,1111 --to lean`.
-fn to_lean() -> Action {
-    let list = KindList::parse("1,6,7,1111").unwrap();
-    Action::Kinds {
-        stores: vec![Level::Lean; list.kinds().len()],
-        list,
-        to: Some(Poorer::Lean),
-        before: None,
-    }
-}
-
-// Property (race): a `prune --to` takes no pause, and a release that copies a cut block between its two steps has read the
-// richer rows. The delete waits for that copy, so no event is richer than the target. Source of truth: `events` by SQL, and
-// the insert that this test holds.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_richer_row_comes_back_with_a_cut_block() {
-    let db = Arc::new(TempDb::without_fsync().await);
-    cut_after_its_bodies(&db, &synthetic(4)).await;
-    let mut release = None;
-    let begins = async { release = Some(release_beside(&db).await) };
-    let doc = prune::apply_with(db.store(), to_lean(), Hooks::awaiting(2, begins)).await;
-    assert!(doc.unwrap().finished.is_empty());
-    release.unwrap().was_awaited().await;
-    let richer = "SELECT count() FROM events WHERE level = 'full'";
-    assert_eq!(ch_count(&db, richer).await, 0);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 4);
-}
-
-// Property (race): a merge between the two steps of a `prune --to` keeps the richer row and not its poorer copy. The run
-// writes the copy again, so no event is richer than the target after it. Source of truth: `events` by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_merge_between_the_steps_keeps_no_richer_row() {
-    let db = Arc::new(TempDb::without_fsync().await);
-    cut_after_its_bodies(&db, &synthetic(4)).await;
-    let merge = async {
-        let sql = "OPTIMIZE TABLE events FINAL";
-        db.clickhouse().query(sql).execute().await.unwrap();
-    };
-    let hooks = Hooks::awaiting(2, merge);
-    prune::apply_with(db.store(), to_lean(), hooks)
-        .await
-        .unwrap();
-    let richer = "SELECT count() FROM events WHERE level = 'full'";
-    assert_eq!(ch_count(&db, richer).await, 0);
-}
-
-/// The copy of a `prune --to` whose process died: it has read its rows and lands them once the returned sender goes. The
-/// locks of that process are free.
-async fn copy_of_a_dead_prune(db: &Arc<TempDb>) -> tokio::sync::oneshot::Sender<()> {
-    let hold = hold_landing(db, "events", "kind").await;
-    let mut dead = tokio::spawn({
-        let db = Arc::clone(db);
-        async move { prune::apply_with(db.store(), to_lean(), Hooks::default()).await }
-    });
-    tokio::select! {
-        _ = waiting(db) => {}
-        ended = &mut dead => panic!("no copy waits: {:?}", ended.unwrap().map(|doc| doc.rows)),
-    }
-    dead.abort();
-    assert!(dead.await.unwrap_err().is_cancelled());
-    let pg = session(db).await;
-    for key in ["hashtext('prune')::bigint", COPIES] {
-        while !key_is_free(&pg, key).await {}
-    }
-    drop_hold(db).await;
-    hold
-}
-
-// Property (race): the copy of a `prune --to` whose process died goes on in ClickHouse, and the lock `prune` is free. The
-// next prune waits for it, so no event that it removes comes back. Source of truth: the copy that this test holds, and
-// `events` by SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prune_waits_for_the_copy_of_a_dead_one() {
-    let db = Arc::new(TempDb::without_fsync().await);
-    cut_after_its_bodies(&db, &synthetic(4)).await;
-    let hold = copy_of_a_dead_prune(&db).await;
-    let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
-    let beside = beside.await.map(|doc| doc.rows).unwrap_err();
-    assert_eq!(beside.to_string(), COPY_RUNS);
-    drop(hold);
-    let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default());
-    assert!(doc.await.unwrap().rows >= 4);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-}
-
-// Property (race): a start of collect waits for a removal, never for the copy that the removal waits for: live stands still
-// meanwhile. The copy of a `prune --to` whose process died holds the next prune back, and a start ends beside the two.
-// Source of truth: the copy that this test holds, and the prune, which has not ended.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_waits_for_no_copy() {
-    let db = Arc::new(TempDb::without_fsync().await);
-    cut_after_its_bodies(&db, &synthetic(4)).await;
-    let hold = copy_of_a_dead_prune(&db).await;
-    let pg = session(&db).await;
-    let mut prune = tokio::spawn({
-        let db = Arc::clone(&db);
-        async move { prune::apply_with(db.store(), prune_all(false), Hooks::default()).await }
-    });
-    while key_is_free(&pg, COPIES).await {}
-    db.writer().await.complete_journal().await.unwrap();
-    assert!(!prune.is_finished(), "{:?}", (&mut prune).await);
-    drop(hold);
-    assert!(prune.await.unwrap().unwrap().rows >= 4);
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-}
-
-// Property: a power cut in the middle of the call of a block takes its bodies and not its copies, as the kernel writes
-// the files in its own order. Until the import goes on, and after `maintain` has freed its number, no id of the block is
-// known, so a copy of a relay is stored. Source of truth: the known read, the one that collect itself asks.
-#[tokio::test]
-async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
-    let mut db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
-    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let called = Arc::clone(&calls);
-    db.sync_with(move || {
-        called.fetch_add(1, Ordering::SeqCst);
-        answers.recv().unwrap()
-    });
-    let events = synthetic(6);
-    let mut run = import(&db, db.store()).await;
-    let of = block(&events, relay);
-    let task = tokio::spawn(async move {
-        let _ = run.block(of, |_| Checkpoint::new()).await;
-    });
-    while calls.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    for table in ["events", "by_arrival", "ids", "lists"] {
-        let sql = format!("TRUNCATE TABLE {table}");
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    for _ in 0..8 {
-        answer.send(Ok(())).unwrap();
-    }
-    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-    while !open_rows(&db).await.is_empty() {
-        db.store().free_stopped_writers(now).await.unwrap();
-        db.store()
-            .disk()
-            .sync(db.store().disk().since())
-            .await
-            .unwrap();
-    }
-    let keys: Vec<_> = events
-        .iter()
-        .map(bigbrotr_store::dedupe::fallback::Key::of)
-        .collect();
-    let known = bigbrotr_store::dedupe::known::stored(db.store(), &keys).await;
-    let bodies = ch_count(&db, "SELECT count() FROM events").await;
-    assert_eq!((known.unwrap().len(), bodies), (0, 0));
-}
-
-// Property: live makes no call, so it takes no body for stored that an import has not put onto the disk: a power cut
-// could take the body and leave the copy of live, and the id would stay known. Such a copy of live goes in with its
-// body, and one whose block is acknowledged without. Source of truth: `by_arrival` by SQL, which has one row for each
-// body that a writer wrote.
-#[tokio::test]
-async fn live_counts_on_no_body_of_an_open_block() {
-    let mut db = TempDb::without_fsync().await;
-    let relays = relays(&db, 2).await;
-    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
-    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let called = Arc::clone(&calls);
-    db.sync_with(move || {
-        called.fetch_add(1, Ordering::SeqCst);
-        answers.recv().unwrap()
-    });
-    let events = synthetic(4);
-    let mut run = import(&db, db.store()).await;
-    let (first, second) = (block(&events[..2], relays[0]), &events[2..]);
-    let second = block(second, relays[0]);
-    answer.send(Ok(())).unwrap();
-    answer.send(Ok(())).unwrap();
-    run.block(first, |_| Checkpoint::new()).await.unwrap();
-    let task = tokio::spawn(async move {
-        run.block(second, |_| Checkpoint::new()).await.unwrap();
-        run
-    });
-    while calls.load(Ordering::SeqCst) < 3 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
-
-    let mut live = db.writers().await.live;
-    let mut epoch = testkit::epoch(0);
-    for e in &events {
-        epoch.push(known_copy_at(e, relays[1], 1, Level::Full), Seen::Unsure);
-    }
-    testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
-    testkit::commit(&mut live, &mut epoch).await.unwrap();
-    let number = pg_count(&db, "SELECT max(epoch) FROM batch WHERE writer = 'live'").await;
-    let of_live = arrivals(&db).await;
-    let of_live = of_live
-        .into_iter()
-        .filter(|(epoch, _)| i64::try_from(*epoch) == Ok(number));
-    let want = arrived(u64::try_from(number).unwrap(), &events[2..]);
-    assert_eq!(of_live.collect::<Vec<_>>(), want);
-    for _ in 0..8 {
-        answer.send(Ok(())).unwrap();
-    }
-    task.await.unwrap().finish().await.unwrap();
+    assert_eq!(closes().await, [(of(8), 1)]);
+    let nine = NonZeroU16::new(9).unwrap();
+    let on = tokio::time::timeout(Duration::from_millis(500), import(&db, db.store(), nine));
+    assert!(on.await.is_err(), "an import went on beside its own insert");
+    drop(release);
+    last.await.unwrap();
+    while running(&db, &id).await > 0 {}
+    while closes().await != [(of(9), 1)] {}
+    holder.batch_execute(&lock("unlock")).await.unwrap();
+    assert_eq!(closes().await, [(of(7), 2)]);
+    assert_eq!(open_rows(&db).await, [(15, "import:10".to_owned())]);
 }

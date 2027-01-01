@@ -50,9 +50,6 @@ Leave the second line out to let only people with a token read. The line `who re
 messages, as far as the installation stores them: without their text by default, but with who wrote to whom, and when. A stranger
 never gets the status, the configuration or SQL. Read it before you go on.
 
-`./bigbrotr prune --marked --to lean` takes the content of the deleted events out of the record. That is for good. An event that
-its author deletes later stays whole until you run it again.
-
 Then start it:
 
 <!-- test: run:install -->
@@ -72,6 +69,12 @@ curl -s https://bigbrotr.example.org/v1/status  # 401
 **A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`: those that the installation stores whole.
 
 **For yourself** nothing changes: `./bigbrotr login-link` and the tunnel work as before.
+
+## Somebody asks you to take something out { #take-out }
+
+`./bigbrotr remove npub1…` says how many events of that pubkey are here, and asks. After your yes they go, and no event of it is
+stored again. `note1…` in its place takes one event out. `./bigbrotr removed` lists all that you took out and how far it is, and
+`./bigbrotr removed --allow 3` lets what number 3 took out come in again. [The backup](backup.md) has it for some time.
 
 ## Limits for strangers
 

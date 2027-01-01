@@ -23,7 +23,7 @@ async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
 }
 
 // Property: every view over the record is exact at any part count: three writes of the made record that no merge joined, and
-// the merged parts, give the rows of one write. An event has the row of its best level, at its first insert day; a relay has
+// the merged parts, give the rows of one write. An event has one row, at its first insert day; a relay has
 // the last state of its log, NULL with none; a check of a relay is the newest one of its addresses, and each names its
 // canonical relay. Source of truth: the made record; what `bb.copy_changes` and `bb.readings` say has its own test.
 #[tokio::test]
@@ -44,22 +44,21 @@ async fn views_exact_after_replay() {
     fixture::merge(&db).await;
     assert_eq!(scan_views(&db).await, once, "merged");
 
-    let levels = "SELECT concat(id, ' ', toString(level), ' ', toString(content IS NULL), ' ', toString(sig IS NULL), ' ', \
-                    toString(toUInt16(insert_day))) FROM bb.events WHERE pubkey IN ('{P1}', '{P2}') ORDER BY id"
+    let texts = "SELECT concat(id, ' ', toString(content IS NULL), ' ', toString(toUInt16(insert_day))) FROM bb.events WHERE pubkey IN ('{P1}', '{P2}') ORDER BY id"
         .replace("{P1}", P1)
         .replace("{P2}", P2);
     let mut want = [
-        format!("{E1} full 0 0 {INS}"),
-        format!("{E2} full 0 0 {INS}"), // a lean and a full row
-        format!("{E3} meta 1 1 {INS}"),
-        format!("{E4} full 0 0 {INS}"),
-        format!("{E5} full 0 0 {INS_OLD}"),
-        format!("{E6} full 0 0 {INS}"),
-        format!("{E7} full 0 0 {INS}"),
-        format!("{E8} full 0 0 {INS}"), // two full rows
+        format!("{E1} 0 {INS}"),
+        format!("{E2} 0 {INS}"),
+        format!("{E3} 1 {INS}"), // stored without its text
+        format!("{E4} 0 {INS}"),
+        format!("{E5} 0 {INS_OLD}"),
+        format!("{E6} 0 {INS}"),
+        format!("{E7} 0 {INS}"),
+        format!("{E8} 0 {INS}"),
     ];
     want.sort();
-    assert_eq!(fixture::rows(&db, &levels).await, want);
+    assert_eq!(fixture::rows(&db, &texts).await, want);
 
     let relays = "SELECT concat(toString(relay_url_id), ' ', url, ' ', relay, ' ', ifNull(toString(state), '-'), ' ', \
                     ifNull(state_reason, '-'), ' ', ifNull(toString(health), '-'), ' ', ifNull(toString(round_outcome), '-'), ' ', \
@@ -249,8 +248,8 @@ async fn feed_events(
 ) {
     db.clickhouse()
         .query_raw(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-             SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, 'full', {insert_day} FROM numbers({rows})",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+             SELECT {kind}, {author}, {created_at}, {}, '', [], 'x', 1, {insert_day} FROM numbers({rows})",
             feed_id("number", insert_day),
         ))
         .execute()
@@ -268,7 +267,7 @@ async fn feed_events(
 }
 
 /// Write the rows of lists of the batch `insert_day` `times` times, each time as an insert of its own: a replayed epoch,
-/// a level raise and a rebuilt day each write a row again.
+/// a rebuilt day writes a row again.
 async fn feed_lists(db: &TempDb, insert_day: u16, times: u8) {
     for _ in 0..times {
         db.clickhouse()
@@ -618,8 +617,8 @@ async fn tagged_reads_its_authors_only() {
         )
         .await;
         ch.query_raw(&format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-             SELECT kind, pubkey, created_at, id, sig, [['t', '{value}']], content, content_len, level, insert_day - 1 \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+             SELECT kind, pubkey, created_at, id, sig, [['t', '{value}']], content, content_len, insert_day - 1 \
              FROM events WHERE insert_day = {insert_day}"
         ))
         .execute()
@@ -705,9 +704,8 @@ async fn feed_exact_at_any_copy_count() {
 }
 
 // Property: bb.coverage joins stretches that overlap or touch, over the addresses of a relay, and leaves a hole of one
-// second; readings that asked other kinds, and those with auth, stand apart; a removed month is out, before 2020
-// and from 2040 too, for the readings that began before its removal ended, also when it cuts one stretch in three, but
-// not for the kinds 0, 3, 5, 62 and 10002, which no month takes; a prune by kind, author or id takes nothing out.
+// second; readings that asked other kinds, and those with auth, stand apart; what the record lost is out for the readings
+// that ended before, also when it cuts one stretch in three, and for its kinds alone.
 // Source of truth: the readings written here.
 #[tokio::test]
 async fn coverage_joins_what_was_read() {
@@ -780,22 +778,17 @@ async fn coverage_joins_what_was_read() {
     let began = 4_102_444_800 + 8 * 60 + 1;
     assert_eq!(of("wss://b.example", false).await, [line(0, began, 1)]);
 
-    for (id, what, arg) in [
-        (1, "kind", r#"{"kinds":[1],"before":210001}"#),
-        (2, "author", r#""00""#),
-        (3, "id", r#"["00"]"#),
-        (4, "months", "[0,202310]"),
-        (5, "months", "[1]"),
+    let others = [(1, 2), (4, 4), (6, 61), (63, 10_001), (10_003, 65_535)];
+    // 2101-01-01, after every reading, and 2099-01-01, before them
+    for (from, to, until) in [
+        (0, y2020, 4_133_980_800),
+        (october.0, october.1, 4_133_980_800),
+        (y2040, u64::MAX, 4_133_980_800),
+        (october.1, y2040, 4_070_908_800_u64),
     ] {
-        // the last one still runs, so no reading began after it
-        let (state, end) = if id == 5 {
-            ("running", "2020")
-        } else {
-            ("done", "2101")
-        };
         run(&format!(
-            "INSERT INTO prune_log VALUES ({id}, '2020-01-01 00:00:00.000', '{what}', '{arg}', ['copy_changes'], '{state}', 3, 1, \
-             '{end}-01-01 00:00:00.000')"
+            "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) \
+             VALUES ({from}, {to}, {others:?}, 0, {until}, 'rule', now64(3))"
         ))
         .await;
     }

@@ -18,7 +18,6 @@ use bigbrotr_store::save::{self, Mended, Month};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 
 use super::compact::ROOM;
-use super::doctor::break_a_part;
 use super::governor::with_go_ahead;
 use super::rebuild::{actual, commit, expected, noon, ok, states};
 
@@ -48,6 +47,45 @@ async fn set_back(db: &TempDb, key: &str, s: i64) {
     let sql = "UPDATE job SET checkpoint = jsonb_set(checkpoint, ARRAY[$1], \
                  to_jsonb((checkpoint->>$1)::bigint - $2)) WHERE name = 'repair'";
     db.postgres().execute(sql, &[&key, &s]).await.unwrap();
+}
+
+/// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
+/// does: the engine sets the part aside in `detached/` with the reason `broken-on-start`. The part is a file of the
+/// engine's own disk, so the test cuts it inside the ClickHouse container of compose.yaml, which its host name
+/// names. Returns the reason that `system.detached_parts` gives.
+async fn break_a_part(db: &TempDb, table: &str) -> String {
+    let ch = db.clickhouse();
+    let (host, path): (String, String) = ch
+        .query(
+            "SELECT hostName(), path FROM system.parts \
+             WHERE database = currentDatabase() AND table = ? AND active ORDER BY name LIMIT 1",
+        )
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap();
+    let cut = std::process::Command::new("docker")
+        .args(["exec", &host, "sh", "-c"])
+        .arg(format!(
+            "f=$(ls {path}*.bin | head -n 1) && truncate -s 3 \"$f\""
+        ))
+        .status()
+        .unwrap();
+    assert!(cut.success(), "docker exec {host}");
+    // SYNC: the DETACH returns only when no query holds the table. A read of `system.detached_parts`, as the doctor
+    // or the repair of a parallel test makes, holds every MergeTree table of the server until it ends, whatever its
+    // WHERE; an ATTACH in that time fails with code 57, "detached but still used by some query" (#1858).
+    for sql in [
+        format!("DETACH TABLE {table} SYNC"),
+        format!("ATTACH TABLE {table}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
+    }
+    ch.query("SELECT assumeNotNull(reason) FROM system.detached_parts WHERE database = currentDatabase() AND table = ?")
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap()
 }
 
 // Property: a stop of ClickHouse alone, an ordered one or a kill, loses no row that it had answered for, although it

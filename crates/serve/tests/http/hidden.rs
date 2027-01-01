@@ -125,7 +125,7 @@ async fn no_answer_tells_a_secret_path_that_a_tag_names() {
         let tags = literal(tags);
         run(
             &db,
-            &event(AUTHOR, n, *kind, AT + u64::from(n), &tags, "", "full"),
+            &event(AUTHOR, n, *kind, AT + u64::from(n), &tags, None),
         )
         .await;
     }

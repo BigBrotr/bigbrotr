@@ -7,7 +7,7 @@
 //! hour for heavy jobs) and its cancel are maintain's.
 
 use std::cmp::Ordering;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_core::clock;
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ const SHARE_DIVISOR: u64 = 20;
 /// An `OPTIMIZE … FINAL` took up to 1.34 × the partition free (measured), so the room check reserves 1.4 ×.
 const ROOM_NUM: u128 = 7;
 const ROOM_DEN: u128 = 5;
-/// The record tables that compaction rewrites: those that a prune deletes rows from.
+/// The record tables that compaction rewrites.
 const TABLES: [Table; 2] = [Table::Events, Table::CopyChanges];
 /// The start of the `query_id` of each `OPTIMIZE`: `compact_<database>_<table>`. A run starts no `OPTIMIZE` while
 /// one of these ids of its database runs (one that a killed maintain left: the engine goes on with it), and
@@ -64,8 +64,6 @@ pub struct Target {
     pub partition: Partition,
     /// Rows known to repeat a stored key, as read.
     pub repeats: i64,
-    /// `pruned_at` as read; `Some` is harm above any repeat share.
-    pub pruned_at: Option<SystemTime>,
 }
 
 impl Partition {
@@ -116,12 +114,9 @@ impl Target {
         )
     }
 
-    /// Pruned first, then the larger harm; the table and the partition only make the order total.
+    /// The larger harm first; the table and the partition only make the order total.
     fn first(a: &Target, b: &Target) -> Ordering {
-        b.pruned_at
-            .is_some()
-            .cmp(&a.pruned_at.is_some())
-            .then_with(|| compare(b.harm(), a.harm()))
+        compare(b.harm(), a.harm())
             .then_with(|| a.partition.table.as_str().cmp(b.partition.table.as_str()))
             .then_with(|| a.partition.part.cmp(&b.partition.part))
     }
@@ -151,7 +146,7 @@ pub struct Plan {
 }
 
 /// The pure part: each partition that meets a harm rule (more than 30 active parts, known repeats above 5% of its
-/// rows, a prune since its last compaction), in the order of harm; a target whose rewrite would leave `free` at or
+/// rows), in the order of harm; a target whose rewrite would leave `free` at or
 /// under `history_guard` goes to `no_room`. A `repeats` row with no partition is no target: nothing is left to rewrite.
 pub fn plan(partitions: &[Partition], repeats: &[Repeats], free: u64, history_guard: u64) -> Plan {
     let mut harmed: Vec<Target> = partitions
@@ -163,13 +158,12 @@ pub fn plan(partitions: &[Partition], repeats: &[Repeats], free: u64, history_gu
             Target {
                 partition: p.clone(),
                 repeats: r.map_or(0, |r| r.rows),
-                pruned_at: r.and_then(|r| r.pruned_at),
             }
         })
         .filter(|t| {
             let p = &t.partition;
             let share = u128::try_from(t.repeats).unwrap_or(0) * u128::from(SHARE_DIVISOR);
-            t.pruned_at.is_some() || p.left_parts() > PARTS_MAX || share > u128::from(p.rows)
+            p.left_parts() > PARTS_MAX || share > u128::from(p.rows)
         })
         .collect();
     harmed.sort_by(Target::first);
@@ -411,7 +405,6 @@ pub async fn run_with(
             target.partition.table,
             target.partition.part,
             target.repeats,
-            target.pruned_at,
         )
         .await?;
         round.done.push(target.name());
@@ -499,8 +492,7 @@ fn table_of(name: &str) -> Option<Table> {
     TABLES.into_iter().find(|t| t.as_str() == name)
 }
 
-/// One `OPTIMIZE … FINAL` of the partition, which also rewrites a one-part partition: a prune's deleted rows go only
-/// then. The engine replaces the parts at the end in one step, so a rewrite that fails or is killed leaves the old
+/// One `OPTIMIZE … FINAL` of the partition, which also rewrites a one-part partition. The engine replaces the parts at the end in one step, so a rewrite that fails or is killed leaves the old
 /// parts. `false`: it merged nothing, because a merge or a mutation of the partition ran past the table's
 /// `lock_acquire_timeout_for_background_operations`, which is normal for a merge of minutes. Only
 /// `optimize_throw_if_noop = 1` tells that from a rewrite: without it the engine answers OK to both, and the reset

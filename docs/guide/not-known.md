@@ -49,7 +49,8 @@ connection, have a [delay](methods.md#delay), and it is as right as the two cloc
   `"without text"` cannot be found by the search. `./bigbrotr settings --kinds 4,30023` shows how these kinds are stored.
 - What `[keep]` does not keep is not here, and each answer that it can touch says so: "Events written before 1 Oct 2026 are not
   kept". The statistics keep the counts of what was seen. With a wider `[keep]` the relays are asked again, and give what they
-  still have; until then the time counts as not read. `./bigbrotr prune` removes events for good.
+  still have; until then the time counts as not read.
+- What you took out with `./bigbrotr remove`, a pubkey, an event or an import, is out of the counts too.
 - **Imported events** came from another program. That a relay had one is the word of who made the file: the checks of a copy say "by
   an import".
 

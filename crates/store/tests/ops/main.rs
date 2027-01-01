@@ -1,27 +1,23 @@
-//! The operations commands on the engines of compose.yaml (lane store-ops): compaction, `doctor`, `prune`, `rebuild` and
+//! The operations commands on the engines of compose.yaml (lane store-ops): compaction, `doctor`, `rebuild` and
 //! the repair after an unclean stop. The faults are planted with SQL written here. The checks read the documents of the
 //! commands, and for the repair and the rebuilds also SQL written here from the rules of docs/spec/data.md.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod bulk;
 mod compact;
-mod doctor;
 mod governor;
 mod large;
-mod prune;
 mod rebuild;
 mod repair;
-mod writer;
 
-use std::sync::OnceLock;
+use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{
-    Access, Event, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
-};
+use bigbrotr_core::{Access, Event, KindRuns, Method, Received, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::OpsReport;
@@ -49,24 +45,14 @@ pub const SHARE_32GB: u64 = clickhouse_part(32);
 /// The columns of a copy that this installation saw appear without auth, for one planted with SQL: the others are 0.
 pub const COPY: &str = "(created_at, id, relay_url_id, method, first, kind)";
 
-fn policy() -> &'static KindPolicy {
-    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
-    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
-}
-
 /// The copy of `e` that `relay` served, through the one door to the writer.
 pub fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
-    received(e, relay, recv_ms, policy()).0
+    received(e, relay, recv_ms).0
 }
 
-/// The copy of `e` that `relay` served, admitted at the levels of `policy`, and the live permit of its received bytes,
-/// from a pool of that size: collect sends the two to the chain together (docs/spec/flow.md#permits, items 1 and 2).
-pub fn received(
-    e: &Event,
-    relay: RelayId,
-    recv_ms: i64,
-    policy: &KindPolicy,
-) -> (Admitted, Permit) {
+/// `copy`, and the live permit of its received bytes, from a pool of that size: collect sends the two to the chain
+/// together.
+pub fn received(e: &Event, relay: RelayId, recv_ms: i64) -> (Admitted, Permit) {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -77,7 +63,10 @@ pub fn received(
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    (admit(&r, policy, 1 << 20, |_| None).unwrap(), r.permit)
+    (
+        admit(&r, &Rule::all(), 1 << 20, |_| None).unwrap(),
+        r.permit,
+    )
 }
 
 /// `n` relays in the registry of `db`.
@@ -302,4 +291,15 @@ fn is_type(value: &Value, t: &str) -> bool {
         "object" => value.is_object(),
         _ => false,
     }
+}
+
+/// The end of each wait of a test. Without it a wait for something that does not come hangs the run and never turns it red; the
+/// worst stall of the dev disk seen is 120 s, and this is far above it.
+const TEST_WAIT_MAX: Duration = Duration::from_secs(1_800);
+
+/// The output of `wait`, or a panic that says `what` did not happen when `TEST_WAIT_MAX` ends first.
+pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(TEST_WAIT_MAX, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in {TEST_WAIT_MAX:?}"))
 }

@@ -8,7 +8,7 @@ mod shared;
 
 pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::open_epoch::BodyWriter;
 use rows::{
     batch, collect_fence, collect_stop, epoch_journal, live_journal, open_epoch, relay_fact,
-    relay_status, repeats, richer, seen, text_enum,
+    relay_status, repeats, seen, text_enum,
 };
 
 /// The longest wait for the last backend of the writer of collect to release the collect lock as it ends. That backend
@@ -79,17 +79,6 @@ impl Store {
             Again::Always,
             |pg| async move { collect_stop::read(pg).await },
         )
-        .await
-    }
-
-    /// Replaces the token of the collect fence: a writer of collect that has no lock session now ends with
-    /// `CollectFenced` at its next take (docs/spec/collect.md#collect-fence). A prune that removes events calls it
-    /// after it takes `prune_pause` and before it reads the collect lock. A second run writes another token, which
-    /// fences the same writers.
-    pub async fn fence_collect(&self) -> Result<(), Error> {
-        self.postgres_run(Again::Always, |pg| async move {
-            collect_fence::replace(pg).await.map(drop)
-        })
         .await
     }
 
@@ -661,7 +650,7 @@ impl Slot {
 /// A PostgreSQL connection of its own, opened again on the first request after it ended or after `reset`. With the
 /// collect lock, each new connection takes the lock and checks the collect fence before it serves a request: no
 /// request runs on a connection without the lock, an epoch transaction commits only while its session holds the lock
-/// (docs/spec/collect.md#role), and no request runs after a prune or another collect replaced the token while this
+/// (docs/spec/collect.md#role), and no request runs after another collect replaced the token while this
 /// writer had no session (docs/spec/collect.md#collect-fence).
 pub(crate) struct Connection {
     config: tokio_postgres::Config,
@@ -745,11 +734,6 @@ impl Connection {
             timeouts: Arc::default(),
             lock,
         }
-    }
-
-    /// For a session beside this one.
-    pub(crate) fn config(&self) -> &tokio_postgres::Config {
-        &self.config
     }
 
     /// A connection without the collect lock, on the session that `reach::postgres` opened.
@@ -1010,7 +994,7 @@ pub(crate) struct Sent {
 
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, the counts of `seen`, the
-/// richer rows of stored ids by kind, `raised`, the facts of the relays, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
+/// facts of the relays, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
 /// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
 /// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
 /// its ack): only the journal row, which a send after the ack wrote again, is deleted. Any other `batch` row of this
@@ -1030,7 +1014,6 @@ pub(crate) async fn commit_epoch(
     on_disk: &[u64],
     repeated: &[(repeats::Table, i32, u64)],
     added: &seen::Added,
-    raised: &BTreeMap<u16, u64>,
     sent: &mut Option<Sent>,
 ) -> Result<(), Error> {
     let at = "epoch transaction";
@@ -1079,13 +1062,11 @@ pub(crate) async fn commit_epoch(
     }
     live_journal::delete(pg, on_disk).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;
-    // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction,
-    // docs/spec/statistics.md#richer-rows). Last, as the other lane writes these rows too: it waits for one of them
+    // In the transaction of W: the rows count once, with the epoch that wrote them. Last, as the other lane writes these rows too: it waits for one of them
     // no longer than this COMMIT takes.
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
-    richer::add(pg, raised).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(())
 }

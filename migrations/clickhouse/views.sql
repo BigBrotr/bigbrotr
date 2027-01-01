@@ -45,20 +45,19 @@ CREATE OR REPLACE VIEW bb.events (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1.',
-  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
-  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
-  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.',
-  received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
-  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
+  tags        Array(Array(String))                         COMMENT 'The tags.',
+  content     Nullable(String)                             COMMENT 'The content; NULL when its text was not kept.',
+  sig         String                                       COMMENT 'Signature, lower-case hex.',
+  received_bytes UInt32                                     COMMENT 'Bytes of content as received, also when its text was not kept.',
+  insert_day  Date                                         COMMENT 'The UTC day on which the event entered.',
   deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
 ) AS
 WITH (SELECT max(done_insert_day) > 0 FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS asked
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
-       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
+       e.tags AS tags, if(e.content = '' AND e.content_len > 0, NULL, e.content) AS content,
+       lower(hex(e.sig)) AS sig, e.content_len AS received_bytes,
        toDate(e.insert_day) AS insert_day,
        -- The marks (docs/spec/data.md#current-state). Each is a subquery of its own, never a join of the view: a query
        -- that does not name a mark reads nothing for it. The join kind puts deletion, not the events, in memory.
@@ -78,7 +77,7 @@ FROM (SELECT *, if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEE
                        if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '')), '') AS coordinate
       FROM bigbrotr.events FINAL) AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1, correlated_subqueries_default_join_kind = 'left'
-COMMENT 'One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';
+COMMENT 'One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL when its text was not kept. Exact: rows merged with FINAL, per month.';
 
 -- Not a view of bb: each URL by its number, with the main URL of the relay that it belongs to.
 CREATE OR REPLACE VIEW relay_names AS
@@ -346,7 +345,7 @@ SELECT lower(hex(t.pubkey)) AS pubkey, t.kind AS kind, toUInt64(t.n) AS events,
        toUInt64(t.first_ca) AS first_created_at, toUInt64(t.last_ca) AS last_created_at, toDate(t.first_insert_day) AS first_insert_day,
        (SELECT toDate(nullIf(max(done_insert_day), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_kind') AS as_of
 FROM bigbrotr.author_kind AS t FINAL
-COMMENT 'The events of each key per kind. One key is faster in bb.events_of, which reads its events by the key. A key whose every event is of a kind that one-time keys sign (445, 1059) is a one-time key, no author. A removed month leaves it at the next rebuild.';
+COMMENT 'The events of each key per kind. One key is faster in bb.events_of, which reads its events by the key. A key whose every event is of a kind that one-time keys sign (445, 1059) is a one-time key, no author. What the rule keeps no more leaves it at its next rebuild.';
 
 -- The current state (docs/spec/data.md#current-state): the winners, the requests, and what the current lists say.
 
@@ -363,7 +362,7 @@ SELECT c.kind AS kind, lower(hex(c.pubkey)) AS pubkey, c.d AS d, c.w.1 AS create
        toUInt64(c.versions) AS versions,
        (SELECT toDate(nullIf(max(done_insert_day), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current') AS as_of
 FROM bigbrotr.current AS c FINAL
-COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.';
+COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. What the rule keeps no more leaves it at its next rebuild. The newest profile, contact list and relay list of each author stay.';
 
 -- The rows of the current versions of one replaceable kind, for the three views below. Not a view of bb.
 CREATE OR REPLACE VIEW current_rows AS
@@ -373,7 +372,7 @@ SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.i
                         OR ifNull((SELECT max(d.del_ca) FROM bigbrotr.deletion AS d
                                    WHERE d.tk = 'a' AND d.target = e.coordinate AND d.author = e.pubkey)
                                   >= e.created_at, false), NULL)) AS deletion_requested,
-       if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
+       if(e.content = '' AND e.content_len > 0, NULL, e.content) AS content, e.tags AS tags
 FROM (SELECT *, concat(toString(kind), ':', lower(hex(pubkey)), ':') AS coordinate
       FROM bigbrotr.events FINAL
       WHERE kind = {kind:UInt16} AND (pubkey, created_at, id) IN (
@@ -386,7 +385,7 @@ CREATE OR REPLACE VIEW bb.current_profiles (
   created_at UInt64                 COMMENT 'The time the author wrote, Unix seconds, as signed.',
   id         String                 COMMENT 'Event id, lower-case hex.',
   deletion_requested Nullable(Bool) COMMENT 'The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place.',
-  content    Nullable(String)       COMMENT 'The profile as JSON text; NULL unless stored at level full.',
+  content    Nullable(String)       COMMENT 'The profile as JSON text; NULL when its text was not kept.',
   tags       Array(Array(String))   COMMENT 'The tags.'
 ) AS
 SELECT * FROM bigbrotr.current_rows(kind = 0)
@@ -397,7 +396,7 @@ CREATE OR REPLACE VIEW bb.current_follows (
   created_at UInt64                 COMMENT 'The time the author wrote, Unix seconds, as signed.',
   id         String                 COMMENT 'Event id, lower-case hex.',
   deletion_requested Nullable(Bool) COMMENT 'The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place.',
-  content    Nullable(String)       COMMENT 'The content; NULL unless stored at level full.',
+  content    Nullable(String)       COMMENT 'The content; NULL when its text was not kept.',
   tags       Array(Array(String))   COMMENT 'The tags: one p tag per followed key, as written.'
 ) AS
 SELECT * FROM bigbrotr.current_rows(kind = 3)
@@ -408,7 +407,7 @@ CREATE OR REPLACE VIEW bb.current_relay_lists (
   created_at UInt64                 COMMENT 'The time the author wrote, Unix seconds, as signed.',
   id         String                 COMMENT 'Event id, lower-case hex.',
   deletion_requested Nullable(Bool) COMMENT 'The author asked to delete it (NIP-09), as in bb.events. An older version never takes its place.',
-  content    Nullable(String)       COMMENT 'The content; NULL unless stored at level full.',
+  content    Nullable(String)       COMMENT 'The content; NULL when its text was not kept.',
   tags       Array(Array(String))   COMMENT 'The tags: one r tag per relay, as written.'
 ) AS
 SELECT * FROM bigbrotr.current_rows(kind = 10002)
@@ -427,7 +426,7 @@ SELECT CAST(toInt8(t.tk) AS Enum8('event' = 1, 'coordinate' = 2, 'vanish' = 3)) 
        if(t.tk = 'v', if(t.scope = '', 'ALL_RELAYS', t.scope), NULL) AS scope, toUInt64(t.del_ca) AS created_at,
        (SELECT toDate(nullIf(max(done_insert_day), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion') AS as_of
 FROM bigbrotr.deletion AS t FINAL
-COMMENT 'What each author asked to delete, and who asked to vanish. A target is as the request names it: it need not be stored, nor be an event of the author. A removed month leaves it at the next rebuild.';
+COMMENT 'What each author asked to delete, and who asked to vanish. A target is as the request names it: it need not be stored, nor be an event of the author. What the rule keeps no more leaves it at its next rebuild.';
 
 CREATE OR REPLACE VIEW bb.follows (
   followed String         COMMENT 'The followed key, lower-case hex.',
@@ -467,15 +466,14 @@ CREATE OR REPLACE VIEW bb.write_relay_spans (
   valid_to       Nullable(UInt64) COMMENT 'created_at of the next list of the author, excluded; NULL: none is stored.',
   list_id    String           COMMENT 'Event id of the kind 10002, lower-case hex.',
   insert_day Date             COMMENT 'The UTC day that list entered.',
-  tags_known Bool             COMMENT 'false: the list is stored at level meta, so its relays are not known.',
   as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
 ) AS
 SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.relay = '', w.url, r.relay), '') AS relay,
        w.valid_from AS valid_from, nullIf(w.valid_to, 18446744073709551615) AS valid_to, lower(hex(w.list)) AS list_id,
-       toDate(w.insert_day) AS insert_day, toBool(w.tags_known) AS tags_known,
+       toDate(w.insert_day) AS insert_day,
        (SELECT toDate(nullIf(max(done_insert_day), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM (SELECT DISTINCT pubkey, url, valid_from, valid_to, list, insert_day, tags_known   -- a list can name a relay with write and with no marker
+FROM (SELECT DISTINCT pubkey, url, valid_from, valid_to, list, insert_day   -- a list can name a relay with write and with no marker
       FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relay_urls AS a
@@ -492,12 +490,11 @@ CREATE OR REPLACE VIEW bb.follow_spans (
   valid_to       Nullable(UInt64) COMMENT 'created_at of the first list after it that does not name the key; NULL: the newest list names it.',
   list_id    String           COMMENT 'Id of the first list of the span, a kind 3 event, lower-case hex.',
   insert_day Date             COMMENT 'The UTC day that list entered.',
-  tags_known Bool             COMMENT 'false: the list is stored at meta, so its follows are not known.',
   as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
 ) AS
 SELECT nullIf(lower(hex(t.target)), repeat('0', 64)) AS followed, lower(hex(t.author)) AS follower,
        t.valid_from AS valid_from, nullIf(t.valid_to, 18446744073709551615) AS valid_to, lower(hex(t.list)) AS list_id,
-       toDate(t.insert_day) AS insert_day, toBool(t.tags_known) AS tags_known,
+       toDate(t.insert_day) AS insert_day,
        (SELECT toDate(nullIf(max(done_insert_day), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'list_span') AS as_of
 FROM bigbrotr.list_span AS t FINAL
 WHERE t.kind = 3
@@ -532,7 +529,7 @@ SELECT lower(hex(t.pubkey)) AS pubkey, sum(t.posts + t.replies) AS notes, sum(t.
 FROM bigbrotr.author_counts AS t FINAL
 WHERE t.insert_day <= done
 GROUP BY t.pubkey
-COMMENT 'What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. A kind stored at meta counts only in first_created_at. A removed month leaves it at the next rebuild.';
+COMMENT 'What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. What the rule keeps no more leaves it at its next rebuild.';
 
 CREATE OR REPLACE VIEW bb.rank_runs (
   run         UInt32           COMMENT 'Number of the run; a larger one is newer.',
@@ -635,12 +632,11 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
-  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
-  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
-  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
+  tags        Array(Array(String))                         COMMENT 'The tags.',
+  content     Nullable(String)                             COMMENT 'The content; NULL when its text was not kept.',
+  sig         String                                       COMMENT 'Signature, lower-case hex.',
+  received_bytes UInt32                                     COMMENT 'Bytes of content as received, also when its text was not kept.',
+  insert_day  Date                                         COMMENT 'The UTC day on which the event entered.',
   deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request in the record now; NULL when none is found before the first closed day of deletion in bb.derived_state.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
@@ -677,8 +673,8 @@ WITH
             ON d.tk = p.key.1 AND d.target = p.key.2 AND d.author = substring(p.pubkey, 1, 32)
     WHERE d.tk = 'e' OR d.del_ca >= p.created_at AND d.scope = '')
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
-       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
+       e.tags AS tags, if(e.content = '' AND e.content_len > 0, NULL, e.content) AS content,
+       lower(hex(e.sig)) AS sig, e.content_len AS received_bytes,
        toDate(e.insert_day) AS insert_day,
        toBool(if(e.id IN (SELECT id FROM requests WHERE tk != 'v'), true, if(asked, false, NULL))) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
@@ -688,35 +684,21 @@ FROM page AS e
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'The event {id}, as bb.events: through ids, then the events key. No row: not stored, or its insert day is not indexed yet.';
 
--- Not a view of bb: what the record had and lost, [created_from, created_to) with its kinds as runs. A reading that was under
--- way between `ended_from` and `ended_to` says nothing of it any more: read_pieces and event_copies leave it out, and history
--- reads there again, but for the months that an operator removed (`by_hand`). A loss that another one holds whole is left
--- out, so a floor that rises each month is one row, however long it rises.
+-- Not a view of bb: what the record had and lost (`not_read`), [created_from, created_to) with its kinds as runs. A reading that
+-- was under way between `ended_from` and `ended_to` says nothing of it any more: read_pieces and event_copies leave it out, and
+-- history reads there again. A loss that another one holds whole is left out, so a floor that rises each month is one row,
+-- however long it rises.
 CREATE OR REPLACE VIEW lost AS
-WITH
-  (SELECT groupUniqArray((created_from, created_to, kinds, ended_from, ended_to, by_hand)) FROM (
-     SELECT created_from, created_to, kinds, ended_from, ended_to, false AS by_hand FROM bigbrotr.not_read FINAL
-     UNION ALL
-     -- a month: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1; never the kinds 0, 3, 5, 62 and 10002
-     SELECT multiIf(m = 0, toUInt64(0), m = 1, toUInt64(2208988800), toUInt64(toUInt16(first)) * 86400) AS created_from,
-            multiIf(m = 0, toUInt64(1577836800), m = 1, toUInt64(18446744073709551615),
-                    toUInt64(toUInt16(addMonths(first, 1))) * 86400) AS created_to,
-            CAST([(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)], 'Array(Tuple(UInt16, UInt16))') AS kinds,
-            toDateTime64(0, 3, 'UTC') AS ended_from,
-            max(if(state = 'running', toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), updated)) AS ended_to, true AS by_hand
-     FROM (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first, state, updated
-           FROM bigbrotr.prune_log FINAL WHERE what IN ('months', 'keep'))
-     GROUP BY m, first)) AS every
-SELECT x.1 AS created_from, x.2 AS created_to, x.3 AS kinds, x.4 AS ended_from, x.5 AS ended_to, x.6 AS by_hand
+WITH (SELECT groupUniqArray((created_from, created_to, kinds, ended_from, ended_to)) FROM bigbrotr.not_read FINAL) AS every
+SELECT x.1 AS created_from, x.2 AS created_to, x.3 AS kinds, x.4 AS ended_from, x.5 AS ended_to
 FROM (SELECT arrayJoin(every) AS x)
-WHERE NOT arrayExists(y -> y != x AND y.1 <= x.1 AND y.2 >= x.2 AND y.3 = x.3 AND y.4 <= x.4 AND y.5 >= x.5 AND y.6 = x.6, every);
+WHERE NOT arrayExists(y -> y != x AND y.1 <= x.1 AND y.2 >= x.2 AND y.3 = x.3 AND y.4 <= x.4 AND y.5 >= x.5, every);
 
 -- Not a view of bb: what each reading got through, [created_from, created_to), for the kinds that it asked. What a reading
 -- proves is one rule, here and in event_copies: the last row of a reading got furthest; it says of the kinds that it
 -- asked what the relay had when it began, so nothing of the seconds after that; and nothing of what was `lost` since, which
--- cuts it in pieces. A removal by kind, author or id takes some events of a stretch and not the stretch: only event_copies
--- reads it. One by `level` takes no event. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of
--- them than it was given.
+-- cuts it in pieces. The seconds of `incomplete_created_at` are in no piece's proof: it holds more events of them than it was
+-- given.
 CREATE OR REPLACE VIEW read_pieces AS
 WITH
   (SELECT groupArray((created_from, created_to, kinds, ended_from, ended_to)) FROM bigbrotr.lost) AS losses,
@@ -754,7 +736,7 @@ WITH
 SELECT min(a) AS created_from, max(b) AS created_to, CAST(asked, 'Array(Tuple(first UInt16, last UInt16))') AS kinds, uniqExact(relay_url_id, started_at) AS readings
 FROM (SELECT *, countIf(a > reach) OVER (PARTITION BY asked ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS stretch FROM ordered)
 GROUP BY asked, stretch
-COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). What the record lost since, by [keep], by an operator or with a disk, counts again from the next reading on.';
+COMMENT 'The stretches of created_at that readings of the relay {relay} got through, with auth or without, by the kinds that they asked. An event of such a time and kind that bb.copy_changes does not name was not found when it was read, but for one whose id the relay listed and that it did not give (ids_not_given of bb.readings). What the record lost since, by [keep] or with a disk, counts again from the next reading on.';
 
 CREATE OR REPLACE VIEW bb.copy_changes_of (
   id         String           COMMENT 'Event id, lower-case hex.',
@@ -790,12 +772,11 @@ CREATE OR REPLACE VIEW bb.events_of (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
-  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
-  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
-  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
+  tags        Array(Array(String))                         COMMENT 'The tags.',
+  content     Nullable(String)                             COMMENT 'The content; NULL when its text was not kept.',
+  sig         String                                       COMMENT 'Signature, lower-case hex.',
+  received_bytes UInt32                                     COMMENT 'Bytes of content as received, also when its text was not kept.',
+  insert_day  Date                                         COMMENT 'The UTC day on which the event entered.',
   deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
@@ -824,8 +805,8 @@ WITH
             ON toString(d.tk) = p.key.1 AND d.target = p.key.2 AND d.author = p.pubkey
     WHERE d.tk = 'e' OR d.del_ca >= p.created_at AND d.scope = '')
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
-       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
+       e.tags AS tags, if(e.content = '' AND e.content_len > 0, NULL, e.content) AS content,
+       lower(hex(e.sig)) AS sig, e.content_len AS received_bytes,
        toDate(e.insert_day) AS insert_day,
        toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk != 'v'), NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
@@ -841,19 +822,18 @@ CREATE OR REPLACE VIEW bb.feed (
   pubkey      String                                       COMMENT 'Public key of the author, lower-case hex.',
   kind        UInt16                                       COMMENT 'Event kind.',
   created_at  UInt64                                       COMMENT 'The time the author wrote, Unix seconds, as signed.',
-  tags        Array(Array(String))                         COMMENT 'The tags; at level meta only the first d of an addressable kind and the first expiration.',
-  content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
-  sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  received_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
-  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.',
+  tags        Array(Array(String))                         COMMENT 'The tags.',
+  content     Nullable(String)                             COMMENT 'The content; NULL when its text was not kept.',
+  sig         String                                       COMMENT 'Signature, lower-case hex.',
+  received_bytes UInt32                                     COMMENT 'Bytes of content as received, also when its text was not kept.',
+  insert_day  Date                                         COMMENT 'The UTC day on which the event entered.',
   deletion_requested Nullable(Bool)                        COMMENT 'The author asked to delete it (NIP-09), by a request that entered up to as_of of deletion in bb.derived_state; NULL before the first such day.',
   expired     Bool                                         COMMENT 'Its expiration tag (NIP-40) is in the past now.',
   vanish_requested Nullable(Bool)                          COMMENT 'The author asked every relay to vanish (NIP-62, ALL_RELAYS) at or after created_at; NULL as in deletion_requested.'
 ) AS
 WITH
-  -- The newest 100 rows of the list of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
-  -- raise and a rebuilt day each write it again), and it counts once: the read goes in key order from the end of each
+  -- The newest 100 rows of the list of the kind. Unmerged parts hold a row any number of times (a replayed epoch and a
+  -- rebuilt day write it again), and it counts once: the read goes in key order from the end of each
   -- part, the copies of a row meet in the merge of the parts, and the read stops at row 100. So it reads the copies of
   -- those 100 rows and about 2 granules of each part, never the kind. The first two settings do that: with no LIMIT at
   -- the read (DISTINCT stops it), the engine buffers each part before the merge (2.1 M rows read of 3 M) and reads
@@ -886,8 +866,8 @@ WITH
             ON toString(d.tk) = p.key.1 AND d.target = p.key.2 AND d.author = p.pubkey
     WHERE d.tk = 'e' OR d.del_ca >= p.created_at AND d.scope = '')
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
-       e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS received_bytes,
+       e.tags AS tags, if(e.content = '' AND e.content_len > 0, NULL, e.content) AS content,
+       lower(hex(e.sig)) AS sig, e.content_len AS received_bytes,
        toDate(e.insert_day) AS insert_day,
        toBool(if(asked, e.id IN (SELECT id FROM requests WHERE tk != 'v'), NULL)) AS deletion_requested,
        toBool(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2] AS expiration, '^0*[1-9][0-9]{0,18}$')
@@ -911,16 +891,16 @@ WHERE (e.kind, e.created_at, e.pk4, toFixedString(substring(e.id, 1, 4), 4)) IN
   -- a prefix only narrows: the tags of the event decide
   AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events with the single-letter tag {name} = {value}, through the list of the tag. A tag of more than 100 authors is slow: it reads the kinds and months of its events. An event at level meta keeps only d, and only of an addressable kind.';
+COMMENT 'The events with the single-letter tag {name} = {value}, through the list of the tag. A tag of more than 100 authors is slow: it reads the kinds and months of its events.';
 
 -- Not views of bb: the lists of a kind at a cut (docs/spec/statistics.md#rank), in one place for every reader: the graph
 -- of the follows ({kind} = 3) and the public mutes (10000). {cut} is an insert day: only the versions that had entered by
 -- its end, and are not dated after it, compete.
 
--- The list of each author at the cut. known = 0: the version is stored at meta, or no version of the author competes
+-- The list of each author at the cut. has = 0: no version of the author competes
 CREATE OR REPLACE VIEW lists_at AS
-SELECT author, win.1 AS list, win.2 AS valid_from, win.3 AS valid_to, win.4 AS known
-FROM (SELECT author, argMaxIf((list, valid_from, valid_to, tags_known), (valid_from, bitNot(list)),
+SELECT author, win.1 AS list, win.2 AS valid_from, win.3 AS valid_to, win.4 AS has
+FROM (SELECT author, argMaxIf((list, valid_from, valid_to, 1), (valid_from, bitNot(list)),
                               valid_from < (toUInt64({cut:UInt16}) + 1) * 86400 AND insert_day <= {cut:UInt16}) AS win
       FROM bigbrotr.list_span FINAL
       WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
@@ -933,7 +913,7 @@ SELECT f.target AS target, f.author AS author
 FROM (SELECT target, author, valid_from, valid_to, list FROM bigbrotr.list_span FINAL
       WHERE kind = {kind:UInt16} AND target != toFixedString('', 32)) AS f
 LEFT JOIN (
-  SELECT author, list, valid_from, valid_to, known, 1 AS hit
+  SELECT author, list, valid_from, valid_to, has, 1 AS hit
   FROM bigbrotr.lists_at(kind = {kind:UInt16}, cut = {cut:UInt16})
   WHERE author IN (SELECT author FROM bigbrotr.list_span
                    WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
@@ -941,7 +921,7 @@ LEFT JOIN (
 ) AS w ON w.author = f.author
 -- the span that the list is in; a version that lost at its created_at has rows of its own
 WHERE if(w.hit = 0, f.valid_to = 18446744073709551615,
-         w.known = 1 AND if(w.valid_to > w.valid_from, f.valid_from <= w.valid_from AND w.valid_from < f.valid_to, f.list = w.list));
+         w.has = 1 AND if(w.valid_to > w.valid_from, f.valid_from <= w.valid_from AND w.valid_from < f.valid_to, f.list = w.list));
 
 -- Not a view of bb: the state of the copies of one event at {at}, on one relay or, with relay = '', on every relay that
 -- collect read up to then and every other one that an import names. What the record saw last holds, over the URLs of the
@@ -949,54 +929,31 @@ WHERE if(w.hit = 0, f.valid_to = 18446744073709551615,
 -- on a URL that had it, and not found on another one. The word of an import counts where this installation noticed no
 -- change. With no such thing it was not checked, and `reason` says what came of the readings.
 -- The engine plans a scalar again wherever a nested part uses it, and an argument of a view is a literal, so the event is
--- found once (event_facts) and its facts come as one argument: whether the record knows it, whether its body was removed,
--- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the d tag as its hash and its first 128
+-- found once (event_facts) and its facts come as one argument: whether the record has it, created_at,
+-- the kind, the author (hex), the d tag as its hash and its first 128
 -- bytes (hex: the tag can be as long as an event, and a statement cannot; one signer can have millions of tags of one
 -- kind, and the first bytes find the row by the key), the expiration and the insert day (0: not known).
 CREATE OR REPLACE VIEW event_copies AS
 WITH
   {at:DateTime64(3)} AS t,
   unhex({id:String}) AS eid,
-  {event:Tuple(UInt8, UInt8, UInt64, UInt16, String, String, UInt64, UInt16)} AS event,
-  event.1 AS known, event.2 AS is_removed, event.3 AS ca, event.4 AS k, event.5 AS author, event.7 AS expires,
-  toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
-  -- the actions that removed the event or its copies: how many, the last start day of one that still runs (0: none
-  -- runs), the newest, where one that found nothing, so names no table, comes after every other, and the end of the last
-  -- one. An id row names the event, so it holds also when no table knows the id any more. A kind row with no month and an
-  -- author row end at their start: a body that is here and newer came after them.
-  (SELECT (count(), toUInt16(toDate(maxIf(at, state = 'running'), 'UTC')),
-           argMax((id, toString(what), toUnixTimestamp64Milli(at)), (notEmpty(tables), id)),
-           if(countIf(state = 'running') > 0, toDateTime64('2299-12-31 00:00:00', 3, 'UTC'), max(updated)))
-   FROM bigbrotr.prune_log FINAL
-   WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
-            known = 1 AND multiIf(
-              what IN ('months', 'keep'),
-                k NOT IN (0, 3, 5, 62, 10002)   -- these have a partition of their own, which no month takes
-                  AND has(JSONExtract(arg, 'Array(UInt32)'), multiIf(ca < 1577836800, 0, ca >= 2208988800, 1, month)),
-              what = 'kind',
-                has(JSONExtract(arg, 'kinds', 'Array(UInt16)'), k)
-                  AND if(JSONHas(arg, 'before'), month < JSONExtractUInt(arg, 'before'),
-                         is_removed = 1 OR ca <= toUnixTimestamp(at)),
-              what = 'author', startsWith(arg, concat('"', author)) AND (is_removed = 1 OR ca <= toUnixTimestamp(at)),
-              0))) AS removal,
-  removal.1 AS removed,
-  -- a reading that was under way in one of these says nothing of it any more
-  (SELECT groupArray((ended_from, ended_to)) FROM bigbrotr.lost
-   WHERE created_from <= ca AND ca < created_to AND arrayExists(run -> k BETWEEN run.1 AND run.2, kinds)) AS losses,
+  {event:Tuple(UInt8, UInt64, UInt16, String, String, UInt64, UInt16)} AS event,
+  event.1 AS known, event.2 AS ca, event.3 AS k, event.4 AS author, event.6 AS expires,
+  -- what the record lost of its time and kind: a reading that was under way in one of these says nothing of it any more
+  (SELECT groupArray((ended_from, ended_to, toString(why), at)) FROM bigbrotr.not_read FINAL
+   WHERE created_from <= ca AND ca < created_to AND arrayExists(r -> r.1 <= k AND k <= r.2, kinds)) AS unread,
   -- every URL of the relay {relay}
   (SELECT groupArray(id) FROM bigbrotr.relay_urls
    WHERE {relay:String} != '' AND dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) IN (
      SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id) FROM bigbrotr.relay_urls WHERE url = {relay:String})) AS urls,
-  -- the changes up to the instant, each at the first time that it was noticed. An action that is done has deleted all that
-  -- it removes, so a row that is still here was written after it; beside one that runs only those written after its day
-  -- count.
+  -- the changes up to the instant, each at the first time that it was noticed
   changes AS (SELECT dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(relay_url_id), relay_url_id) AS relay_id,
                      relay_url_id, change_number, import_id, method, with_auth,
                      min(p.first) AS f, CAST(f.noticed_at AS DateTime64(3)) AS noticed
               FROM bigbrotr.copy_changes AS p
               WHERE created_at = ca AND id = eid AND known = 1
               GROUP BY relay_url_id, change_number, import_id, method, with_auth
-              HAVING noticed <= t AND f.insert_day > removal.2),
+              HAVING noticed <= t),
   -- each change once, with the way that says most: one with the event, then one that needs no auth; whether it is the
   -- last one of its URL by this installation or by one import; and whether its word counts
   steps AS (SELECT relay_id, relay_url_id, import_id, change_number, change_number % 2 = 0 AS is_found, min(noticed) AS first,
@@ -1014,56 +971,57 @@ WITH
                   arraySort(groupArrayIf((first, is_found, change_number, best.1), import_id = 0)) AS every,
                   arrayFilter((m, i) -> i = 1 OR m.2 != every[i - 1].2, every, arrayEnumerate(every)) AS moves
            FROM steps GROUP BY relay_id),
-  -- What else the record has of it, by the keys of its facts. Of an event whose body was removed it says nothing.
-  is_removed = 0 AND (k IN (0, 3) OR k BETWEEN 10000 AND 19999 OR k BETWEEN 30000 AND 39999) AS repl,
+  -- What else the record has of it, by the keys of its facts
+  (k IN (0, 3) OR k BETWEEN 10000 AND 19999 OR k BETWEEN 30000 AND 39999) AS repl,
   tuple(ca, bitNot(toFixedString(substring(eid, 1, 32), 32))) AS version,
   -- the d tag, whole when it is shorter than 128 bytes: a read by it uses the key, one by the hash does not
-  unhex(substring(event.6, 33)) AS d_start,
-  concat(toString(k), ':', event.5, ':') AS of_author,
+  unhex(substring(event.5, 33)) AS d_start,
+  concat(toString(k), ':', event.4, ':') AS of_author,
   (SELECT max(w) FROM bigbrotr.current
-   WHERE repl AND kind = k AND pubkey = unhex(event.5)
+   WHERE repl AND kind = k AND pubkey = unhex(event.4)
      AND startsWith(d, d_start) AND (d = d_start OR length(d_start) = 128)
-     AND hex(sipHash128(d)) = substring(event.6, 1, 32)) AS winner,
+     AND hex(sipHash128(d)) = substring(event.5, 1, 32)) AS winner,
   -- how many requests to delete it, and to vanish at or after it: from every relay, and from those of a scope
   (SELECT (countIf(tk = 'e' OR tk = 'a' AND del_ca >= ca), countIf(tk = 'v' AND scope = '' AND del_ca >= ca),
            countIf(tk = 'v' AND scope NOT IN ('', 'none') AND del_ca >= ca))
    FROM bigbrotr.deletion
-   WHERE is_removed = 0 AND author = unhex(event.5)
+   WHERE author = unhex(event.4)
      AND (tk = 'e' AND k != 5 AND target = eid
           OR tk = 'a' AND repl AND startsWith(target, concat(of_author, d_start))
              AND (target = concat(of_author, d_start) OR length(d_start) = 128)
-             AND hex(sipHash128(substring(target, length(of_author) + 1))) = substring(event.6, 1, 32)
-          OR tk = 'v' AND target = unhex(event.5))) AS requests,
+             AND hex(sipHash128(substring(target, length(of_author) + 1))) = substring(event.5, 1, 32)
+          OR tk = 'v' AND target = unhex(event.4))) AS requests,
   repl AND (winner > version
             OR winner != version
-               AND (ca > (toUInt64(event.8) + 2) * 86400
+               AND (ca > (toUInt64(event.7) + 2) * 86400
                     OR (SELECT count() FROM bigbrotr.copy_changes FINAL
                         WHERE repl AND created_at = ca AND id = eid AND change_number % 2 = 0
                           AND ca > toUInt64(toUnixTimestamp(noticed_at)) + 86400 AND relay_url_id NOT IN (SELECT id FROM bigbrotr.relay_urls WHERE network = 'import')) > 0)) AS replaced,
   -- a relay gives the newest version alone, so its silence says nothing of a version that the record knows to be
   -- replaced: also by one that came after the last day of `current`
   replaced OR (SELECT count() FROM bigbrotr.events
-               WHERE repl AND kind = k AND pk4 = unhex(substring(event.5, 1, 8)) AND pubkey = unhex(event.5) AND created_at >= ca
+               WHERE repl AND kind = k AND pk4 = unhex(substring(event.4, 1, 8)) AND pubkey = unhex(event.4) AND created_at >= ca
                  AND insert_day > (SELECT max(if(state = 'ok', done_insert_day, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current')
                  AND tuple(created_at, bitNot(id)) > version AND created_at <= (toUInt64(insert_day) + 2) * 86400
-                 AND (k < 30000 OR hex(sipHash128(arrayFirst(t -> t[1] = 'd', tags)[2])) = substring(event.6, 1, 32))) > 0
+                 AND (k < 30000 OR hex(sipHash128(arrayFirst(t -> t[1] = 'd', tags)[2])) = substring(event.5, 1, 32))) > 0
     AS stale,
-  k = 62 AND is_removed = 0 OR requests.1 > 0 AS deleted,
+  k = 62 OR requests.1 > 0 AS deleted,
   -- the relays that the author asked to forget all of it (0: every relay)
   if(requests.2 > 0, [toUInt32(0)],
      (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.relay_of_url_now', 'relay_id', toUInt64(id), id)) FROM bigbrotr.relay_urls
       WHERE requests.3 > 0 AND url IN (
         SELECT url FROM (SELECT arrayJoin(splitByChar(' ', scope)) AS url FROM bigbrotr.deletion
-                         WHERE tk = 'v' AND target = unhex(event.5) AND author = unhex(event.5) AND del_ca >= ca)
+                         WHERE tk = 'v' AND target = unhex(event.4) AND author = unhex(event.4) AND del_ca >= ca)
         WHERE url IN (SELECT url FROM bigbrotr.relay_urls)))) AS forgetting,
   -- since when it can be somewhere: one that is dated ahead was there before its date
-  least(ca, if(event.8 = 0, ca, (toUInt64(event.8) + 1) * 86400), 4294967295) AS made,
+  least(ca, if(event.7 = 0, ca, (toUInt64(event.7) + 1) * 86400), 4294967295) AS made,
   -- the readings that ended up to the instant and asked for its time and kind once it could be there
-  looked AS (SELECT a.relay_id AS relay_id, started_at, read_back_to <= ca AS is_read, outcome = 'refused' AS is_refused,
-                    has(g.held, relay_url_id) AS holds, is_read AND NOT has(incomplete_created_at, ca) AND started_at > removal.4
-                      AND NOT arrayExists(x -> x.1 <= ended_at AND x.2 >= started_at, losses)
+  looked AS (SELECT a.relay_id AS relay_id, started_at, outcome = 'refused' AS is_refused,
+                    read_back_to <= ca AND arrayExists(x -> x.1 <= ended_at AND x.2 >= started_at, unread) AS is_lost,
+                    read_back_to <= ca AND NOT is_lost AS is_read,
+                    has(g.held, relay_url_id) AS holds, is_read AND NOT has(incomplete_created_at, ca)
                       -- an id that the relay listed and whose event it did not give has no row when the record did not hold it yet
-                      AND (ids_not_given = 0 OR event.8 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
+                      AND (ids_not_given = 0 OR event.7 BETWEEN 1 AND toUInt16(toDate(started_at, 'UTC')) - 1)
                       -- a copy that only auth gets, or of which the relay only lists the id: a reading without auth, or
                       -- without a list, is silent on it
                       AND (with_auth OR NOT g.has.1.2) AND (listed IS NOT NULL OR g.has.1.1 != 'neg') AS proves,
@@ -1077,8 +1035,10 @@ WITH
              LEFT JOIN copy AS g ON g.relay_id = a.relay_id),
   facts AS (SELECT relay_id, maxIf(started_at, proves AND holds) AS found, argMaxIf((started_at, row), started_at, proves AND NOT holds) AS missed,
                    countIf(is_read) AS reads, argMaxIf(row, started_at, is_read) AS last_read,
-                   countIf(is_refused AND NOT is_read) AS refusals, argMaxIf(row, started_at, is_refused AND NOT is_read) AS refused
+                   countIf(is_lost) AS losses,
+                   countIf(is_refused AND NOT is_read AND NOT is_lost) AS refusals, argMaxIf(row, started_at, is_refused AND NOT is_read AND NOT is_lost) AS refused
             FROM looked GROUP BY relay_id),
+  arraySort(x -> -toUnixTimestamp64Milli(x.4), unread)[1] AS newest_loss,
   'Tuple(change Tuple(method String, with_auth Bool, import_id Nullable(UInt16), noticed_ms Int64))' AS change_json,
   'Tuple(reading Tuple(with_auth Bool, started_ms Int64, ended_ms Int64, created_from UInt64, created_to UInt64, read_back_to UInt64, listed Nullable(UInt32), outcome String, reason String))'
     AS reading_json,
@@ -1092,13 +1052,13 @@ WITH
           is_missed, 'not_found', 'not_checked') AS state,
   if(state = 'no_longer_found', g.lost.1, g.has.1) AS shown
 SELECT lower({id:String}) AS id, u.url AS relay, state, toBool(state = 'found' AND g.has.1.1 = 'neg') AS id_only,
-       multiIf(state != 'not_checked', NULL, removed > 0, 'removed', f.reads > 0, 'not_provable',
+       multiIf(state != 'not_checked', NULL, f.reads > 0, 'not_provable', f.losses > 0, 'lost',
                f.refusals > 0, 'refused', 'not_asked') AS reason,
        multiIf(state = 'no_longer_found', shown.5, state = 'not_found', f.missed.1, NULL) AS not_found_at,
        if(state = 'no_longer_found', cause_of(shown.5), NULL) AS cause,
        multiIf(state = 'not_found', toJSONString(CAST(tuple(f.missed.2), reading_json)),
                state != 'not_checked', toJSONString(CAST(tuple((shown.1, shown.2, shown.3, shown.4)), change_json)),
-               reason = 'removed', toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
+               reason = 'lost', toJSONString(CAST(tuple(tuple(newest_loss.3, toUnixTimestamp64Milli(newest_loss.4))), 'Tuple(not_read Tuple(why String, at_ms Int64))')),
                reason = 'not_provable', toJSONString(CAST(tuple(f.last_read), reading_json)),
                reason = 'refused', toJSONString(CAST(tuple(f.refused), reading_json)),
                '{}') AS proof,
@@ -1116,7 +1076,7 @@ FROM (SELECT id AS relay_id, argMax(url, discovered_at) AS url FROM bigbrotr.rel
       GROUP BY id) AS u
 LEFT JOIN copy AS g ON g.relay_id = u.relay_id
 LEFT JOIN facts AS f ON f.relay_id = u.relay_id
-WHERE known = 1 OR removed > 0
+WHERE known = 1
 SETTINGS join_use_nulls = 0;
 
 -- Not a view of bb: the facts of each stored event, as event_copies takes them. The rows of one id count as one: the
@@ -1124,13 +1084,12 @@ SETTINGS join_use_nulls = 0;
 CREATE OR REPLACE VIEW stored_facts AS
 WITH argMax(if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS d_tag
 SELECT kind, pubkey, created_at, id,
-       tuple(toUInt8(1), toUInt8(0), created_at, kind, lower(hex(pubkey)),
+       tuple(toUInt8(1), created_at, kind, lower(hex(pubkey)),
              concat(hex(sipHash128(d_tag)), hex(substring(d_tag, 1, 128))),
              argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]), ver), min(insert_day)) AS facts
 FROM bigbrotr.events GROUP BY kind, pubkey, created_at, id;
 
--- Not a view of bb: the facts of the event {id}, one row: with is_removed = 1 those of its locator row, when the body was
--- removed. A locator row of a stored event with another id is not that row.
+-- Not a view of bb: the facts of the event {id}, one row: known = 0 when the record does not have it.
 CREATE OR REPLACE VIEW event_facts AS
 WITH
   unhex({id:String}) AS eid,
@@ -1139,16 +1098,14 @@ WITH
   (SELECT groupArray((kind, created_at, pk4)) FROM (
      SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.ids
      WHERE length(eid) = 32 AND id8 = toFixedString(substring(eid, 1, 8), 8) ORDER BY created_at LIMIT 8)) AS l,
-  (SELECT groupArray(((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)), id, facts)) FROM bigbrotr.stored_facts
+  (SELECT groupArray((id, facts)) FROM bigbrotr.stored_facts
    WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
           OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
      AND has(l, (kind, created_at, toFixedString(substring(pubkey, 1, 4), 4)))
      -- every id with its first 8 bytes, as a range that the key can use: one author can have any number of events in a second
      AND id BETWEEN toFixedString(unhex(substring({id:String}, 1, 16)), 32) AND toFixedString(unhex(concat(substring({id:String}, 1, 16), repeat('ff', 24))), 32)) AS stored,
-  arrayFilter(x -> x.2 = eid, stored) AS body,
-  arrayFilter(x -> NOT has(stored.1, x), l) AS lost
-SELECT if(notEmpty(body), body[1].3,
-          (notEmpty(lost), 1, lost[1].2, lost[1].1, lower(hex(lost[1].3)), '', 0, 0)) AS facts;
+  arrayFilter(x -> x.1 = eid, stored) AS body
+SELECT if(notEmpty(body), body[1].2, (0, 0, 0, '', '', 0, 0)) AS facts;
 
 CREATE OR REPLACE VIEW bb.copy_at (
   id           String                  COMMENT 'Event id, lower-case hex.',
@@ -1156,7 +1113,7 @@ CREATE OR REPLACE VIEW bb.copy_at (
   state        String                  COMMENT 'found, no_longer_found, not_found or not_checked at the instant at.',
   id_only      Bool                    COMMENT 'true: found, and the relay lists the id (NIP-77) and did not give the event.',
   not_found_at Nullable(DateTime64(3)) COMMENT 'For no_longer_found and not_found: when a reading did not find it; else NULL.',
-  proof        String                  COMMENT 'What says so, as JSON: the change, the reading that did not find it, that says nothing of it or that was refused, or the prune; {} when there is none.'
+  proof        String                  COMMENT 'What says so, as JSON: the change, the reading that did not find it, that says nothing of it or that was refused, or how the record lost what was read; {} when there is none.'
 ) AS
 SELECT * EXCEPT (reason, cause, moves) FROM bigbrotr.event_copies(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
@@ -1189,7 +1146,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.event_by_id', 'lookup', 'id String',
    'Which event has this id?',
    'ms: one key range of the events',
-   'SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'')'),
+   'SELECT pubkey, kind, created_at, content FROM bb.event_by_id(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'')'),
   ('bb.copy_changes_of', 'lookup', 'id String',
    'On which relays was this event found, how, and where was it not found any more?',
    'ms: the changes of one event',

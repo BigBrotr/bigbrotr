@@ -5,5 +5,4 @@ INSERT INTO author_kind_slice
 SELECT pubkey, kind, count(), min(created_at), max(created_at), min(fi)
 FROM day_new
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-  AND readded = 0
 GROUP BY pubkey, kind

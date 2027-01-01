@@ -2,7 +2,7 @@
 //! kinds that the requests of collect ask for by a policy. The encrypted group is a set of lines of the
 //! kind registry (`kinds`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kinds::LINES;
 pub use crate::kinds::{ENCRYPTED, READABLE};
-use crate::{Digest, Event, EventId, Kind, Level, PubKey, Sha256};
+use crate::{Digest, Kind, Level, Sha256};
 
 /// The ephemeral kinds of NIP-01.
 pub const EPHEMERAL: RangeInclusive<u16> = 20000..=29999;
@@ -74,36 +74,6 @@ impl Kind {
     }
 }
 
-impl Level {
-    /// The tags that an event of `kind` keeps at this level (docs/spec/data.md#levels): all of them, at `meta` the
-    /// first `d` of an addressable kind and the first `expiration`, each cut to its name and value.
-    pub fn tags(self, kind: Kind, tags: &[Vec<String>]) -> Vec<Vec<String>> {
-        let Some(names) = self.kept_tags(kind) else {
-            return tags.to_vec();
-        };
-        names
-            .iter()
-            .filter_map(|name| tags.iter().find(|t| t.first().is_some_and(|n| n == name)))
-            .map(|t| t.iter().take(2).cloned().collect())
-            .collect()
-    }
-
-    /// Whether an event of `kind` keeps its tags of the one letter `name` at this level.
-    pub fn keeps(self, kind: Kind, name: char) -> bool {
-        (self.kept_tags(kind)).is_none_or(|names| names.iter().any(|n| n.chars().eq([name])))
-    }
-
-    /// The names of the tags that stay; `None`: every tag.
-    fn kept_tags(self, kind: Kind) -> Option<&'static [&'static str]> {
-        match (self, kind.class()) {
-            (Level::Full | Level::Lean, _) => None,
-            (Level::Meta, Some(KindClass::Addressable)) => Some(&["d", "expiration"]),
-            (Level::Meta, _) => Some(&["expiration"]),
-            (Level::Skip, _) => Some(&[]),
-        }
-    }
-}
-
 /// The left side of a rule. A range is closed: both ends are in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,39 +101,13 @@ pub enum PolicyError {
     Repeated(Selector),
 }
 
-/// The events that a person removed by name, which no copy brings back (docs/spec/data.md#stays-removed).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Removed {
-    /// The last second of `created_at` that `prune --author` took, by author.
-    pub authors: HashMap<PubKey, u64>,
-    pub ids: HashSet<EventId>,
-}
-
-impl Removed {
-    pub fn is_empty(&self) -> bool {
-        self.authors.is_empty() && self.ids.is_empty()
-    }
-
-    /// `event` is one of them.
-    pub fn names(&self, event: &Event) -> bool {
-        self.has(&event.id, &event.pubkey, event.created_at)
-    }
-
-    pub fn has(&self, id: &EventId, author: &PubKey, created_at: u64) -> bool {
-        self.ids.contains(id)
-            || (self.authors.get(author)).is_some_and(|until| created_at <= *until)
-    }
-}
-
-/// The level of each kind, resolved once for all 65,536 kinds, so `level` is one lookup; and the events that a person
-/// removed, which are not stored at any level.
+/// The level of each kind, resolved once for all 65,536 kinds, so `level` is one lookup.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KindPolicy {
     levels: Box<[Level; 1 << 16]>,
     /// `levels` as `runs` gives them.
     runs: Vec<(RangeInclusive<u16>, Level)>,
     content_max: Option<u32>,
-    removed: Arc<Removed>,
 }
 
 /// The kinds of each class, as runs.
@@ -198,8 +142,18 @@ impl KindPolicy {
             levels,
             runs,
             content_max: None,
-            removed: Arc::default(),
         }
+    }
+
+    /// The poorer level of the two for each kind, and the lower limit.
+    pub fn and(&self, other: &KindPolicy) -> Self {
+        let mut levels = self.levels.clone();
+        for (mine, theirs) in levels.iter_mut().zip(other.levels.iter()) {
+            // `Level` goes from the richest to the poorest.
+            *mine = (*mine).max(*theirs);
+        }
+        let most = [self.content_max, other.content_max];
+        Self::of(levels).with_content_max(most.into_iter().flatten().min())
     }
 
     /// The policy as sorted runs of kinds with one level, which hold every kind; the ephemeral kinds are in runs of
@@ -220,22 +174,6 @@ impl KindPolicy {
             content_max: most,
             ..self
         }
-    }
-
-    /// This policy where the events of `removed` are not stored.
-    pub fn with_removed(self, removed: Removed) -> Self {
-        Self {
-            removed: Arc::new(removed),
-            ..self
-        }
-    }
-
-    /// Some copy of a kind that is not ephemeral is not stored: of a kind at `skip`, or of an event that a person removed.
-    pub fn leaves_out(&self) -> bool {
-        let skips = |(run, level): (RangeInclusive<u16>, Level)| {
-            level == Level::Skip && !EPHEMERAL.contains(run.start())
-        };
-        !self.removed.is_empty() || self.runs().any(skips)
     }
 
     /// The most specific rule wins: a kind, then a narrower range, then a wider range, then the encrypted group, then
@@ -309,14 +247,6 @@ impl KindPolicy {
         let mut kinds = BELOW_SINCE.to_vec();
         kinds.retain(|k| self.level(*k) != Level::Skip);
         kinds
-    }
-
-    /// The level that `event` is stored at with `content_len` bytes of content: `skip` for one that a person removed.
-    pub fn level_for(&self, event: &Event, content_len: usize) -> Level {
-        if self.removed.names(event) {
-            return Level::Skip;
-        }
-        self.level_of(event.kind, content_len)
     }
 
     /// The level of an event of `kind` with `content_len` bytes of content: that of its kind, but `lean` for one at
@@ -573,6 +503,26 @@ impl KindRuns {
 
     pub fn contains(&self, kind: Kind) -> bool {
         self.0.iter().any(|[a, b]| (*a..=*b).contains(&kind.0))
+    }
+
+    /// Those of its kinds that are in one of `runs`, which follow one another from the lowest to the highest.
+    pub fn within(&self, runs: impl Iterator<Item = RangeInclusive<u16>>) -> KindRuns {
+        let mut both: Vec<[u16; 2]> = Vec::new();
+        for run in runs {
+            for [a, b] in &self.0 {
+                let (a, b) = (*a.max(run.start()), *b.min(run.end()));
+                match both.last_mut() {
+                    _ if a > b => {}
+                    Some(last) if last[1].checked_add(1) == Some(a) => last[1] = b,
+                    _ => both.push([a, b]),
+                }
+            }
+        }
+        KindRuns(both)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// Whether every kind of `other` is in it.

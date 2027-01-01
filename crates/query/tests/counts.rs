@@ -85,9 +85,9 @@ async fn record() -> TempDb {
         ),
         // the third cited event is not here
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
-             (1, unhex('{A1}'), {T0}, unhex(repeat('01', 32)), unhex(repeat('00', 64)), [], 'one', 3, 'full', {INS}), \
-             (7, unhex('{A1}'), {T0}, unhex(repeat('02', 32)), unhex(repeat('00', 64)), [], '+', 1, 'full', {INS})"
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES \
+             (1, unhex('{A1}'), {T0}, unhex(repeat('01', 32)), unhex(repeat('00', 64)), [], 'one', 3, {INS}), \
+             (7, unhex('{A1}'), {T0}, unhex(repeat('02', 32)), unhex(repeat('00', 64)), [], '+', 1, {INS})"
         ),
         // Sunday at 23 and Monday at 0; an hour of five weeks ago
         format!(

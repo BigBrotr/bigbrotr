@@ -20,6 +20,7 @@ mod follow;
 mod groups;
 mod installation;
 mod kind;
+mod lacks;
 mod latest;
 mod lists;
 pub mod live;
@@ -27,7 +28,6 @@ mod looked_for;
 pub mod meta;
 pub mod missing;
 mod overview;
-mod prunes;
 mod pubkey;
 mod pubkeys;
 mod rank;
@@ -46,7 +46,6 @@ mod stored;
 mod tag;
 mod tags;
 mod this_installation;
-mod untagged;
 mod windows;
 mod words;
 
@@ -55,6 +54,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{NamesRelays, ProblemField, Sought, Source};
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::{Later, Locator, Look};
@@ -73,15 +73,14 @@ pub use error::{NoSearch, ReadError, TooBroad, invalid};
 pub use event::EventAsked;
 pub use follow::Came;
 pub use installation::{Installation, Shown};
+pub use lacks::Lacks;
 pub use lists::{Found, Page, Place};
-pub use prunes::open_prune;
 pub use pubkey::PubkeyAsked;
 pub use rank::{Walked, walk};
 pub use relay::{Address, CHECK_LIVE_MS, RelayAsked};
 pub use served::ServedCount;
 pub use sightings::sightings;
 pub use stored::{Conditions, Kept, Stored};
-pub use untagged::Lacks;
 
 use shared::Shared;
 
@@ -243,6 +242,11 @@ impl Query {
         doc
     }
 
+    /// Whether the installation keeps events of `kind`.
+    pub(crate) fn keeps(&self, kind: u16) -> bool {
+        self.kinds.level(Kind(kind)) != Level::Skip
+    }
+
     /// Up to when the record is whole, 0 before the first epoch of collect.
     async fn as_of(&self) -> Result<i64, ReadError> {
         Ok(self.store.as_of_ms().await?.unwrap_or(0))
@@ -291,7 +295,7 @@ impl Query {
 }
 
 /// The answer of a lookup of `what` as an error of the core.
-fn from_lookup(e: LookupError, what: Sought) -> ReadError {
+pub fn from_lookup(e: LookupError, what: Sought) -> ReadError {
     match e {
         LookupError::NotFound => ReadError::NotFound { what },
         LookupError::NoRelay => ReadError::NotFound {

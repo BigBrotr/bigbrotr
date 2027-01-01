@@ -9,7 +9,6 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{ChangeKey, ChangeRow, Completed, Epoch, Found, Writer, Written};
-use crate::dedupe::fallback::Stored;
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
 use crate::pg::rows::{live_journal, open_epoch, repeats};
@@ -59,13 +58,13 @@ impl Unsynced {
 #[derive(Serialize)]
 struct Whole<'a> {
     epoch: &'a Epoch,
-    found: Vec<&'a Stored>,
+    found: Vec<&'a [u8; 32]>,
 }
 
 #[derive(Deserialize)]
 struct Read {
     epoch: Epoch,
-    found: Vec<Stored>,
+    found: Vec<[u8; 32]>,
 }
 
 impl Read {
@@ -75,7 +74,7 @@ impl Read {
         epoch.number = number;
         let bodies = epoch.bodies.iter().enumerate();
         epoch.body_at = bodies.map(|(i, b)| (b.row.id, i)).collect();
-        (epoch, self.found.into_iter().map(|s| (s.id, s)).collect())
+        (epoch, self.found.into_iter().collect())
     }
 }
 
@@ -85,7 +84,7 @@ impl Epoch {
         if self.rows(found) == 0 {
             return Ok(None);
         }
-        let found = found.values().collect();
+        let found = found.iter().collect();
         live_journal::pack(&Whole { epoch: self, found })
             .map(Some)
             .map_err(|e| Error::DiskSync {
@@ -234,7 +233,10 @@ impl Writer {
         // Only the holder of the collect lock frees an epoch.
         let read = live_journal::read::<Read>(connection.client().await?, kept.epoch).await?;
         let read = read.ok_or(Error::CollectLocked)?;
-        let (epoch, found) = read.under(number);
+        let (mut epoch, found) = read.under(number);
+        // Its first journey can have been under an older rule.
+        drop(connection);
+        self.obey(&mut epoch).await?;
         let w = Written {
             kept: Some(kept),
             found,

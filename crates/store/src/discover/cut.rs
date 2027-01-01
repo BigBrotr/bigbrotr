@@ -223,7 +223,7 @@ impl Store {
                         "SELECT kind, toUInt64(0) AS events, arraySort(groupArray((pubkey, created_at, id))) AS places \
                          FROM events PREWHERE insert_day BETWEEN {from} AND {to} AND {} AND rand() % {share} = 0 WHERE {}{} \
                          GROUP BY kind ORDER BY kind",
-                        of.levels(),
+                        of.holds(),
                         of.kinds(),
                         cut.in_events()
                     ))

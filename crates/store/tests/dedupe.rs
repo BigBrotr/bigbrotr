@@ -5,8 +5,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
@@ -30,11 +30,6 @@ const NOW_MS: i64 = 1_796_860_000_000;
 const SEAL_MS: i64 = 1_796_860_799_900;
 const W_MS: i64 = SEAL_MS - 300_000;
 
-fn policy() -> &'static KindPolicy {
-    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
-    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
-}
-
 /// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
 fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
     let raw = e.to_json();
@@ -47,7 +42,7 @@ fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Adm
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, policy(), 1 << 20, |id| map.fingerprint(id))
+    admit(&r, &Rule::all(), 1 << 20, |id| map.fingerprint(id))
 }
 
 /// The admission stage of collect for one copy of history, on the store side of docs/spec/collect.md#dedupe-map: a known
@@ -271,7 +266,7 @@ fn key_of(stored: &[Key], p: &Pick) -> Key {
 // once with its first `insert_day`, also for keys with two unmerged rows and of any `created_at`, and a key that shares only
 // some columns with a stored one is not found; each batch is one query, a batch over BATCH keys one query per BATCH. Every read runs as
 // `collect`, the user of the role, so it passes with the grants of that user and no more. Source of truth:
-// `events FINAL` (the version rule keeps the row with the earliest `insert_day` at one level), the query log, and the
+// `events FINAL` (the version rule keeps the row with the earliest `insert_day`), the query log, and the
 // grants of migration 0001.
 #[test]
 fn key_read_equals_the_record() {
@@ -288,11 +283,11 @@ fn key_read_equals_the_record() {
         // to 2041, one of 25 at each edge of the months with no name: 2019-12-31 23:59:59 and the second after it,
         // 2039-12-31 23:59:59 and the second after it.
         for sql in [
-            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
-             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
+            "INSERT INTO events (kind, pubkey, created_at, id, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
+             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), \
              20500 + number % 3 FROM numbers(1000)",
-            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
-             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), 'full', \
+            "INSERT INTO events (kind, pubkey, created_at, id, insert_day) SELECT toUInt16(intDiv(number, 50) % 5 * 7001), \
+             SHA256(toString(number % 37)), {AT}, SHA256(toString(number)), \
              if(number < 50, 20510, 20400) FROM numbers(100)",
         ] {
             let sql = sql.replace("{AT}", AT);
@@ -391,9 +386,9 @@ async fn an_old_event_costs_the_others_nothing() {
     for part in 0..3 {
         // `number` counts within a month: the keys of each part cover the whole order of the table.
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, insert_day) \
              SELECT 1, SHA256(toString(number)), month + number, SHA256(concat(toString(month), toString(number))), \
-             'full', 20000 FROM (SELECT number * 3 + {part} AS number FROM numbers(2560)) \
+             20000 FROM (SELECT number * 3 + {part} AS number FROM numbers(2560)) \
              ARRAY JOIN [{NOW}, {}] AS month",
             OLD.map(|at| at.to_string()).join(", ")
         );
@@ -481,12 +476,12 @@ async fn key_read_refused_is_an_error() {
     assert_eq!(err.exit_code(), 1);
 }
 
-/// Writes the body of `e` at `level` with `insert_day` and no copy.
-async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
+/// Writes the body of `e` with `insert_day` and no copy.
+async fn store_body_only(db: &TempDb, e: &Event, insert_day: u16) {
     db.clickhouse()
         .query(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, ?, ?",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+             SELECT ?, unhex(?), ?, unhex(?), unhex(?), ?, ?, ?, ?",
         )
         .bind(e.kind.0)
         .bind(hex::encode(e.pubkey.0))
@@ -496,109 +491,62 @@ async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
         .bind(&e.tags)
         .bind(&e.content)
         .bind(u32::try_from(e.content.len()).unwrap())
-        .bind(level)
         .bind(insert_day)
         .execute()
         .await
         .unwrap();
 }
 
-/// An import that was cut before its copies: a body that is stored can have no copy.
-async fn an_import_is_open(db: &TempDb) {
-    let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
-    db.postgres().batch_execute(job).await.unwrap();
-}
-
-// dedupe::stored_id_is_never_new. Property: a copy of an event whose body is stored writes no second body, also when the
-// record holds no copy of it: with an import that was cut before its copies. With no import an id with no copy is new with
-// no read of `events`, and an event with a copy is known by it. Source of truth: the body rows with merges stopped, the
-// copies and the query log of ClickHouse.
+// Property: an event is known by a copy of it, never by its body alone: that one can be on its way out. One whose body has
+// no copy, as an import leaves it that was cut, comes in as new, and the record has it once, as its first row was. History
+// and the chain of live answer the same, and a new event costs no read of `events`. Source of truth: the days written
+// here, and the query log of ClickHouse.
 #[tokio::test]
-async fn stored_id_is_never_new() {
-    let events = synthetic(2);
-    let (old, new) = (&events[0], &events[1]);
-    let db = TempDb::new().await;
-    stop_merges(&db).await;
-    let relays = relays(&db, 1).await;
-    store_body_only(&db, old, "full", 20_000).await;
-    an_import_is_open(&db).await;
-    let collect = db.store_as("collect").await;
-    let mut w = db.writer().await;
-    let mut map = Recent::default();
-    let mut epoch = testkit::epoch(1);
-    for (e, known) in [(old, true), (new, false)] {
-        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
-        let seen = stage(&mut map, &collect, a, &mut epoch).await;
-        assert_eq!(matches!(seen, Seen::Known { .. }), known, "{e:?}");
-    }
-    w.commit(&sealed(epoch)).await.unwrap();
-    for e in [old, new] {
-        assert_eq!(body_rows(&db, &e.id).await, 1, "{e:?}");
-        assert_eq!(copy_relays(&db, &e.id).await, [relays[0].0], "{e:?}");
-    }
-
-    let db = TempDb::new().await;
-    let relay = self::relays(&db, 1).await[0];
-    let collect = db.store_as("collect").await;
-    let mut epoch = testkit::epoch(1);
-    let a = admit_by(&Recent::default(), old, relay, NOW_MS).unwrap();
-    let seen = stage(&mut Recent::default(), &collect, a, &mut epoch).await;
-    assert_eq!(seen, Seen::New);
-    db.writer().await.commit(&sealed(epoch)).await.unwrap();
-    let keys = [Key::of(old), Key::of(new)];
-    let known = stored(&collect, &keys).await.unwrap();
-    assert_eq!(known, HashSet::from([old.id]));
-    // One read after all these: every earlier one is in the log with it.
-    assert_eq!(resolve(&collect, &keys).await.unwrap().len(), 1);
-    assert_eq!(key_reads(&db, 1).await, 1);
-}
-
-// Property: a live copy, which the chain alone judges, of an event whose body is stored with no copy is no new event:
-// it writes no second body, and a richer one keeps the insert day of the stored row. Source of truth: the body rows with
-// merges stopped.
-#[tokio::test]
-async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
+async fn a_body_with_no_copy_is_no_known_event() {
     let events = synthetic(3);
+    let [with_copy, alone, _] = [&events[0], &events[1], &events[2]];
     let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
     let db = TempDb::new().await;
     stop_merges(&db).await;
     let relay = relays(&db, 1).await[0];
-    store_body_only(&db, &events[0], "full", 20_000).await;
-    store_body_only(&db, &events[1], "lean", 20_000).await;
-    let mut epoch = testkit::epoch(1);
-    an_import_is_open(&db).await;
+    store_body_only(&db, alone, 20_000).await;
+    let collect = db.store_as("collect").await;
+    let admitted = |e| admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
+    let mut first = testkit::epoch(1);
+    let seen = stage(
+        &mut Recent::default(),
+        &collect,
+        admitted(with_copy),
+        &mut first,
+    )
+    .await;
+    assert_eq!(seen, Seen::New);
+    db.writer().await.commit(&sealed(first)).await.unwrap();
+    let keys: Vec<Key> = events.iter().map(Key::of).collect();
+    let known = stored(&collect, &keys).await.unwrap();
+    assert_eq!(known, HashSet::from([with_copy.id]));
+    // One read after all these: every earlier one is in the log with it.
+    assert_eq!(resolve(&collect, &keys).await.unwrap().len(), 2);
+    assert_eq!(key_reads(&db, 1).await, 1);
+
+    let mut live = testkit::epoch(2);
     for e in &events {
-        let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
-        epoch.push(a, Seen::Unsure);
+        live.push(admitted(e), Seen::Unsure);
     }
-    let ack = db.writer().await.commit(&sealed(epoch)).await.unwrap();
-    let unsure = (ack.unsure.asked, ack.unsure.known, ack.unsure.repeated);
-    assert_eq!(unsure, (3, 1, 1));
-    for (e, rows) in events.iter().zip([
-        vec![("full", 20_000)],
-        vec![("full", 20_000), ("lean", 20_000)],
-        vec![("full", today)],
-    ]) {
-        let stored: Vec<(String, u16)> = db
-            .clickhouse()
-            .query(
-                "SELECT toString(level) AS l, insert_day FROM events WHERE id = unhex(?) ORDER BY l",
-            )
-            .bind(hex::encode(e.id.0))
-            .fetch_all()
-            .await
-            .unwrap();
-        let stored: Vec<_> = stored
-            .iter()
-            .map(|(l, insert_day)| (l.as_str(), *insert_day))
-            .collect();
-        assert_eq!(stored, rows);
+    let ack = db.writer().await.commit(&sealed(live)).await.unwrap();
+    assert_eq!((ack.unsure.asked, ack.unsure.known), (3, 1));
+    for (e, day) in events.iter().zip([today, 20_000, today]) {
+        let sql = "SELECT insert_day FROM events FINAL WHERE id = unhex(?)";
+        let days = db.clickhouse().query(sql).bind(hex::encode(e.id.0));
+        let days: Vec<u16> = days.fetch_all().await.unwrap();
+        assert_eq!(days, [day]);
+        assert_eq!(copy_relays(&db, &e.id).await, [relay.0]);
     }
 }
 
 // Property: the known read names exactly the ids whose copy is at the second of the key, each once, whatever the
 // relay, the method and the number of its rows; another id of a second that has some is not known. The read of a need
-// list names the ids with a copy, with their second and kind; one with a row in `ids` alone, as after a prune of its month,
+// list names the ids with a copy, with their second and kind; one with a row in `ids` alone,
 // is not known. Nothing asked reads nothing. Source of truth: SQL on `copy_changes` and `ids`.
 #[tokio::test]
 async fn known_read_equals_the_record() {
@@ -661,8 +609,7 @@ async fn known_read_equals_the_record() {
 
     let mut ids: Vec<EventId> = rows.iter().map(|(id, ..)| event_id(id)).collect();
     ids.push(EventId([9; 32]));
-    let pruned = EventId([8; 32]);
-    ids.push(pruned);
+    ids.push(EventId([8; 32]));
     let row = format!("INSERT INTO ids VALUES (unhex(repeat('08', 8)), {FROM}, 1, 'abcd')");
     ch.query(&row).execute().await.unwrap();
     let window = Window::EMPTY;
@@ -813,7 +760,7 @@ async fn a_need_list_reads_the_shorter_way() {
 
 // Property: a need list has one answer whatever its piece, so whichever way it is read: each id with a copy, of any
 // relay, also one whose event is of a second outside of the piece, which is then not asked again in each session; none of
-// a pruned event, whose row in the locator stays, nor one that shares its first 8 bytes with a stored one. An id in the
+// an event that is gone, whose row in the index is there, nor one that shares its first 8 bytes with a stored one. An id in the
 // piece that the locator lacks is known too. Random windows over a random record of two months, with a list of more ids
 // than one statement. Source of truth: the rows written here.
 #[tokio::test]
@@ -822,7 +769,7 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     const SPAN: u64 = 61 * 86_400;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    // 100,000 events in 3 parts, each seen on up to three relays; every seventh was pruned, every fifth is of a kind that
+    // 100,000 events in 3 parts, each seen on up to three relays; every seventh is gone, every fifth is of a kind that
     // the locator has in a partition of its own. The lists name the first 3,000.
     let events = format!(
         "SELECT number, SHA256(toString(number)) AS id, {FROM} + cityHash64(number) % {SPAN} AS at, \
@@ -1037,7 +984,6 @@ async fn known_id_writes_a_copy_only() {
 /// A copy of `e` that `relay` served while its kind is at `skip`, as collect handles it: `admit` counts it as
 /// skipped before any check, and the parsed event goes to `Recent::skip`.
 fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool {
-    static SKIP: OnceLock<KindPolicy> = OnceLock::new();
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -1048,9 +994,9 @@ fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool 
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    let policy = SKIP.get_or_init(|| KindPolicy::all(Level::Skip));
+    let rule = Rule::of_kinds(KindPolicy::all(Level::Skip));
     assert!(matches!(
-        admit(&r, policy, 1 << 20, |_| None),
+        admit(&r, &rule, 1 << 20, |_| None),
         Err(Reject::Skipped { .. })
     ));
     map.skip(&parse(&raw).unwrap().event)

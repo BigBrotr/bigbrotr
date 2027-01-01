@@ -34,8 +34,6 @@ use crate::locator::Incomplete;
 use crate::migrations::Target;
 use crate::reading::Read;
 use crate::{Error, Store};
-#[cfg(feature = "testkit")]
-use crate::{ch_error, locator::Locator};
 
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
@@ -308,26 +306,10 @@ impl<'s> Reads<'s> {
     }
 }
 
-/// `Ok` for an event that `ids` finds, `IndexIncomplete` where it can lack its row, else `NotFound`: the rule of each read
-/// by an id, for the tests that break an engine.
+/// `Ok` for an event that `ids` finds, `IndexIncomplete` where it can lack its row, else `NotFound`, for the tests that
+/// break an engine.
 #[cfg(feature = "testkit")]
 pub async fn find(store: &Store, id: &EventId) -> Result<(), LookupError> {
-    let reads = Reads::of(store.into()).await?;
-    let before = store.look(Locator::Ids).await?;
-    let id8 = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
-    let place = format!(
-        "SELECT uniqExact(id) > 0 FROM bigbrotr.events WHERE id = unhex('{}') \
-         AND (kind, created_at) IN (SELECT kind, created_at FROM bigbrotr.ids WHERE {id8})",
-        hex::encode(id.0)
-    );
-    let is = async |sql: &str| -> Result<bool, LookupError> {
-        let read = reads.query(sql).fetch_one().await;
-        Ok(read.map_err(ch_error("read the place of an event"))?)
-    };
-    if is(&place).await? {
-        return Ok(());
-    }
-    let is_open = is(&before.unfinished(&id8)).await?;
-    before.proves_absence(&store.look_again(Locator::Ids).await?, is_open)?;
-    Err(LookupError::NotFound)
+    let found = crate::door::find(store, *id).await?;
+    found.map(drop).ok_or(LookupError::NotFound)
 }

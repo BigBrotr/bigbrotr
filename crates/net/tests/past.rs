@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Limitation;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::path::Path;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::reading::{End, Reason};
@@ -740,7 +741,9 @@ async fn kinds_that_are_not_kept() {
     let corpus = corpus(700);
     let net = replay(config(corpus.clone(), 1, Vec::new())).await;
     let mut run = Spawn::of(&net, 0).history();
-    run.policy = KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap();
+    run.rule = Rule::of_kinds(
+        KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap(),
+    );
     let mut run = run.start();
     let mut record = Record::default();
     let read = run.read(record.order(day(), false), &mut record).await;

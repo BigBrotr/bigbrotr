@@ -11,10 +11,10 @@ use std::time::{Duration, UNIX_EPOCH};
 use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Store;
+use bigbrotr_store::calendar::Month;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::locator::Locator;
-use bigbrotr_store::ops::prune::{Month, Poorer};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS, REBUILT};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -22,8 +22,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 use super::compact::ROOM;
-use super::doctor::within;
 use super::governor::{Held, with_go_ahead};
+use super::within;
 use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;
@@ -51,33 +51,30 @@ pub(crate) async fn commit(db: &TempDb, number: u64, events: &[Event], insert_da
 }
 
 /// Body rows written with SQL, as no relay sends them: the edges of `tags` (a tag of one element, a name of more than
-/// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), a `meta` row, which keeps `d` and
-/// `expiration`, and one row in each overflow partition (before 2020 and from 2040), on the insert day
+/// one letter, a digit, an upper-case letter, a letter of two bytes, an empty value), and one row in each overflow partition (before 2020 and from 2040), on the insert day
 /// `insert_day`.
 async fn edge_rows(db: &TempDb, insert_day: i32) {
     let tags = "[['e'], ['p', 'x'], ['client', 'y'], ['1', 'z'], ['T', 'w'], ['é', 'v'], ['p', ''], ['t', 'u', 'hint']]";
-    for (byte, kind, created_at, tags, level) in [
-        (0xe1_u8, 1_u16, month_start("2024-12") + 50, tags, "full"),
+    for (byte, kind, created_at, tags) in [
+        (0xe1_u8, 1_u16, month_start("2024-12") + 50, tags),
         (
             0xe2,
             30_007,
             month_start("2024-12") + 60,
             "[['d', 'k'], ['expiration', '9']]",
-            "meta",
         ),
-        (0xe3, 1, 1_500_000_000, "[['p', 'old']]", "full"),
-        (0xe4, 1, 2_300_000_000, "[['p', 'new']]", "lean"),
+        (0xe3, 1, 1_500_000_000, "[['p', 'old']]"),
+        (0xe4, 1, 2_300_000_000, "[['p', 'new']]"),
     ] {
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-                 SELECT ?, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), {tags}, '', 0, ?, ?"
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+                 SELECT ?, unhex(repeat(?, 32)), ?, unhex(repeat(?, 32)), unhex(repeat('00', 64)), {tags}, '', 0, ?"
             ))
             .bind(kind)
             .bind(format!("{:02x}", byte ^ 0xff))
             .bind(created_at)
             .bind(format!("{byte:02x}"))
-            .bind(level)
             .bind(insert_day)
             .execute()
             .await
@@ -356,10 +353,10 @@ async fn locator_equals_events() {
 async fn a_month_of_lists_that_does_not_fit_is_cut() {
     let db = TempDb::new().await;
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, insert_day) \
          SELECT 1, toFixedString(unhex(hex(sipHash128(number, 1))), 32), {} + number, \
                 toFixedString(unhex(hex(sipHash128(number))), 32), \
-                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 'full', 20797 \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 20797 \
          FROM numbers(40000)",
         month_start("2024-12")
     );
@@ -379,43 +376,6 @@ async fn a_month_of_lists_that_does_not_fit_is_cut() {
     let refused = "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
                    AND exception_code IN (241, 734) AND match(query_id, '^bulk:[^:]+:rebuild[.]')";
     assert!(!db.query_log::<i32>(refused, 1).await.is_empty());
-}
-
-// rebuild::lists_read_the_winner. Property: after `--marked --to meta` a rebuild of `lists` leaves of the tags of a
-// lowered event its `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in
-// `events`; its pubkey and its kind stay, and so do the rows of every other event. Source of truth: docs/spec/data.md#marked-gone and #levels, and the events written
-// here.
-#[tokio::test]
-async fn lists_read_the_winner() {
-    let db = TempDb::new().await;
-    let event = |n: u64, kind: u16| {
-        let tags = [["d", "name"], ["t", "topic"], ["p", "aa"]];
-        let tags = tags.map(|t| t.map(str::to_owned).to_vec()).to_vec();
-        let key = &bigbrotr_replay::fixtures::keys()[0];
-        let at = month_start("2024-12") + n;
-        bigbrotr_replay::fixtures::signed(key, at, bigbrotr_core::Kind(kind), tags, String::new())
-    };
-    let events = [event(1, 30_023), event(2, 1), event(3, 30_023), event(4, 1)];
-    commit(&db, 1, &events, 20_796).await;
-    let merges = "SYSTEM STOP MERGES events";
-    db.clickhouse().query(merges).execute().await.unwrap();
-    db.lower_to(&[events[0].id, events[1].id], Poorer::Meta)
-        .await;
-    let rows = async || -> Vec<(u16, u64, String)> {
-        let sql = "SELECT kind, created_at, arrayStringConcat(arraySort(groupUniqArray(toString(name))), '') FROM lists \
-                   GROUP BY kind, created_at ORDER BY created_at";
-        db.clickhouse().query(sql).fetch_all().await.unwrap()
-    };
-    let of = |e: &Event, names: &str| (e.kind.0, e.created_at, names.to_owned());
-    assert_eq!(rows().await, events.each_ref().map(|e| of(e, ".:dpt")));
-    rebuild_on(db.store(), Locator::Lists, Hooks::default()).await;
-    let want = [
-        of(&events[0], ".:d"),
-        of(&events[1], ".:"),
-        of(&events[2], ".:dpt"),
-        of(&events[3], ".:dpt"),
-    ];
-    assert_eq!(rows().await, want);
 }
 
 // Property: what the locators lack is each locator whose `state` is not `ok` and each one whose newest job row
@@ -538,8 +498,8 @@ async fn bodies(db: &TempDb, events: &[Event], insert_day: i32) {
     for e in events {
         db.clickhouse()
             .query(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-                 SELECT ?, unhex(?), ?, unhex(?), unhex(repeat('00', 64)), [], '', 0, 'full', ?",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+                 SELECT ?, unhex(?), ?, unhex(?), unhex(repeat('00', 64)), [], '', 0, ?",
             )
             .bind(e.kind.0)
             .bind(hex::encode(e.pubkey.0))

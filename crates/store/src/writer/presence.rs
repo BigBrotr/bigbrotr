@@ -1,6 +1,7 @@
 //! The rows of `copy_changes` and of `readings`: what a relay has and since when, and what was asked of it. A copy
 //! vanished only where a reading looked, so such a row goes out with its reading, never alone.
 
+use bigbrotr_core::keep::{Rule, pubkey8};
 use bigbrotr_core::reading::{self, End, Reason};
 use bigbrotr_core::{Access, EventId, Kind, KindRuns, Method, PubKey, RelayId, Window};
 use serde::{Deserialize, Serialize};
@@ -181,11 +182,6 @@ impl From<First> for (u16, i64, [u8; 8]) {
     }
 }
 
-/// The first 8 bytes of `pubkey`.
-pub(super) fn pubkey8(pubkey: &[u8; 32]) -> [u8; 8] {
-    std::array::from_fn(|n| pubkey[n])
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct ChangeRow {
     pub(super) created_at: u64,
@@ -266,6 +262,8 @@ impl ChangeRow {
 /// The values of `looks_at` in the record.
 const LIVE: i8 = 1;
 const PAST: i8 = 2;
+/// The value `complete` of `outcome`.
+const WHOLE: i8 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct ReadingRow {
@@ -292,6 +290,27 @@ pub(super) struct ReadingRow {
     pub(super) insert_day: u16,
 }
 
+impl ReadingRow {
+    /// It says only what the record keeps. One of live asked for no time. One of the past that was stopped below the oldest
+    /// time that is kept is whole above it.
+    pub(super) fn obey(&mut self, rule: &Rule) {
+        let asked = Window {
+            t_from: self.created_from,
+            t_to: self.created_to,
+        };
+        let (kinds, asked) = match self.looks_at {
+            LIVE => (self.kinds.within(rule.kinds().kept()), asked),
+            _ => rule.read(&self.kinds, asked),
+        };
+        self.kinds = kinds;
+        self.created_from = asked.t_from;
+        self.read_back_to = self.read_back_to.max(asked.t_from);
+        if self.looks_at == PAST && self.read_back_to == asked.t_from {
+            (self.outcome, self.reason) = (WHOLE, String::new());
+        }
+    }
+}
+
 impl From<&Reading> for ReadingRow {
     fn from(r: &Reading) -> ReadingRow {
         let (looks_at, listed, asked, reached, stop, judged) = match r.of.clone() {
@@ -310,7 +329,7 @@ impl From<&Reading> for ReadingRow {
             }
         };
         let (outcome, reason) = match stop {
-            Stop::Whole => (1, String::new()),
+            Stop::Whole => (WHOLE, String::new()),
             Stop::Short(why) if why.is_refusal() => (3, why.word()),
             Stop::Short(why) => (2, why.word()),
             Stop::Open => (4, String::new()),
@@ -390,3 +409,6 @@ impl ReadingRow {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

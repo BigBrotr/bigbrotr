@@ -15,7 +15,6 @@ use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, over, relays, runs};
 use crate::cli::Style;
 use crate::settings::size;
-use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{PARTS_CALM, PARTS_MOST, shared_limit};
 
@@ -456,10 +455,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     if let Some((late, fix)) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
         let why = format!("{late} The numbers below are of its last tick.");
         return (why, Next::Run(vec![fix]));
-    }
-    if c.held_by.as_deref() == Some(PRUNE) {
-        let why = "History waits with collect for a prune, and goes on by itself when it ends.";
-        return (why.to_owned(), Next::Nothing);
     }
     if let Some(why) = asks_nobody(c, doc.asks) {
         return (why.to_owned(), Next::Nothing);

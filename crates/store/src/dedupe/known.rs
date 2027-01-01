@@ -1,33 +1,23 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
 //! stored body, from `copy_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
-//! It rests on one rule: no body is stored without its copy, but while an import has not ended: then an id with no copy
-//! is asked of `events` too. The chain of live asks the same way (`possible`): its new events are of the last seconds,
-//! side by side in `copy_changes`.
+//! It rests on one rule: no body is stored without its copy. The chain of live asks the same way (`with_copies`): its new
+//! events are of the last seconds, side by side in `copy_changes`.
 
 use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::{EventId, Kind, Window};
+use clickhouse::{RowOwned, RowRead};
 use serde::Deserialize;
-use tokio_postgres::GenericClient;
 
 use super::KnownId;
 use super::fallback::{self, Key, bytes_of, id8s_of, with_fields};
 use crate::client::Client;
+use crate::locator::short_key;
 use crate::partition::{any_of, partition};
-use crate::pg::Again;
-use crate::{Error, Store, ch_error, count, pg_error};
+use crate::{Error, Store, ch_error, count};
 
-/// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their copies, so
-/// any partition can hold one without. Asked before the copies: an import that begins later is one more writer beside
-/// this copy, as a relay is.
-pub(crate) async fn importing(pg: &impl GenericClient) -> Result<bool, Error> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state IN ('running', 'failed'))";
-    let row = pg.query_one(sql, &[]).await;
-    row.map(|r| r.get(0)).map_err(pg_error("read the imports"))
-}
-
-/// Those of `keys` that have a copy.
+/// Those of `keys` that have a copy, and so a stored body: one without a copy is on its way, or is about to go.
 pub(crate) async fn with_copies(ch: &Client, keys: &[Key]) -> Result<Vec<Key>, Error> {
     let mut ids = HashSet::new();
     for batch in keys.chunks(fallback::BATCH) {
@@ -35,33 +25,19 @@ pub(crate) async fn with_copies(ch: &Client, keys: &[Key]) -> Result<Vec<Key>, E
             .iter()
             .map(|k| KnownId::of(k.id, k.created_at, k.kind))
             .collect();
-        ids.extend(sighted(ch, &at).await?.into_iter().map(|r| r.id));
+        ids.extend(held(ch, &at).await?.into_iter().map(|r| r.id));
     }
-    Ok((keys.iter().filter(|k| ids.contains(&k.id.0)).copied()).collect())
-}
-
-/// The keys of `keys` whose body `events` can hold: those with a copy, and with `importing` those with none.
-pub(crate) async fn possible(
-    ch: &Client,
-    importing: bool,
-    keys: &[Key],
-) -> Result<(Vec<Key>, Vec<Key>), Error> {
-    let known = with_copies(ch, keys).await?;
-    let ids: HashSet<EventId> = known.iter().map(|k| k.id).collect();
-    let left = match importing {
-        true => (keys.iter().filter(|k| !ids.contains(&k.id)).copied()).collect(),
-        false => Vec::new(),
-    };
-    Ok((known, left))
+    Ok(keys
+        .iter()
+        .filter(|k| ids.contains(&k.id.0))
+        .copied()
+        .collect())
 }
 
 /// The ids of `keys` whose body is stored.
 pub async fn stored(store: &Store, keys: &[Key]) -> Result<HashSet<EventId>, Error> {
-    let importing = store.postgres_run(Again::Always, importing).await?;
-    let (known, left) = possible(store.clickhouse(), importing, keys).await?;
-    let found = fallback::resolve(store, &left).await?;
-    let known = known.into_iter().map(|k| k.id);
-    Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
+    let known = with_copies(store.clickhouse(), keys).await?;
+    Ok(known.into_iter().map(|k| k.id).collect())
 }
 
 /// The rows of `copy_changes` that cost as much as one row of `ids` (start value): 0.017 us of CPU against 0.068 us, as
@@ -74,10 +50,9 @@ const COPIES_GRANULE: u64 = 2_048;
 /// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
 /// `created_at`, but the ids of a piece are of its seconds: `copy_changes` there tells almost all of them in one read of
 /// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the table `ids`
-/// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
-/// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
-/// not asked again in each reading. One that is stored and not found, beside an import or with no row in the locator, is
-/// asked of the relay, and the known read of its copy finds it.
+/// gives the seconds, and `copy_changes` says what is stored there: the locator can have a row of a removed body for a
+/// while, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
+/// not asked again in each reading. One that is stored and not found, with no row in the locator, is asked of the relay, and the known read of its copy finds it.
 pub async fn known_ids(
     store: &Store,
     window: Window,
@@ -93,7 +68,7 @@ pub async fn known_ids(
             known.extend(found.into_iter().map(Held::known));
         }
         let found = indexed(store, &left).await?;
-        let found = sighted(store.clickhouse(), &found).await?;
+        let found = held(store.clickhouse(), &found).await?;
         known.extend(found.into_iter().map(Held::known));
     }
     Ok(known)
@@ -175,12 +150,50 @@ impl Held {
     }
 }
 
-/// Those of `keys` that have a copy. An id is the hash of its event, `created_at` and kind in it, so a row with the id has
-/// those of the key, and the read opens only the partitions that they say. The filter is the pair, so a key costs one or
-/// two granules in each part of its partition at most, whatever the others are: with the seconds and the ids as two
-/// filters, one key in a second with a million rows makes every id of the read be looked for there, and who publishes
-/// chooses the second.
-async fn sighted(ch: &Client, keys: &[KnownId]) -> Result<Vec<Held>, Error> {
+/// The start of the pubkey of each of `keys` whose event is stored, by its id; zeros: no copy of it holds one. An event has
+/// a copy for as long as it is stored, but for those that an undone import alone brought: from before their copies go until
+/// they go themselves, `undone_events` names them.
+pub(crate) async fn pubkeys(
+    ch: &Client,
+    keys: &[KnownId],
+) -> Result<HashMap<[u8; 32], [u8; 8]>, Error> {
+    #[derive(clickhouse::Row, Deserialize)]
+    struct Named {
+        #[serde(rename = "created_at")]
+        _created_at: u64,
+        id: [u8; 32],
+        start: [u8; 8],
+    }
+    let mut found = HashMap::with_capacity(keys.len());
+    for batch in keys.chunks(fallback::BATCH) {
+        let mut left = batch.to_vec();
+        for (table, start) in [
+            ("copy_changes", "max(first.pubkey8)".to_owned()),
+            ("undone_events", format!("any({})", short_key("pubkey", 8))),
+        ] {
+            let rows: Vec<Named> = sighted(ch, table, &left, &format!("{start} AS start")).await?;
+            found.extend(rows.into_iter().map(|r| (r.id, r.start)));
+            left.retain(|k| !found.contains_key(&k.id.0));
+        }
+    }
+    Ok(found)
+}
+
+async fn held(ch: &Client, keys: &[KnownId]) -> Result<Vec<Held>, Error> {
+    sighted(ch, "copy_changes", keys, "any(kind) AS kind").await
+}
+
+/// Those of `keys` that have a row in `table`, each with `what` its rows say. An id is the hash of its event, `created_at`
+/// and kind in it, so a row with the id has those of the key, and the read opens only the partitions that they say. The
+/// filter is the pair, so a key costs one or two granules in each part of its partition at most, whatever the others are:
+/// with the seconds and the ids as two filters, one key in a second with a million rows makes every id of the read be
+/// looked for there, and who publishes chooses the second.
+async fn sighted<T: RowOwned + RowRead>(
+    ch: &Client,
+    table: &str,
+    keys: &[KnownId],
+    what: &str,
+) -> Result<Vec<T>, Error> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
@@ -195,7 +208,7 @@ async fn sighted(ch: &Client, keys: &[KnownId]) -> Result<Vec<Held>, Error> {
     let id = "toFixedString(substring(bytes, n * 40 + 9, 32), 32)";
     // The read method is for the memory, as in the key read (`fallback`).
     let sql = format!(
-        "SELECT created_at, id, any(kind) AS kind FROM copy_changes \
+        "SELECT created_at, id, {what} FROM {table} \
          PREWHERE id IN ({bytes} SELECT {id} {at}) \
          WHERE (created_at, id) IN ({bytes} \
          SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {at}) AND {partitions} \

@@ -18,7 +18,6 @@ pub(crate) mod mark;
 pub(crate) mod migrate;
 mod ops;
 pub(crate) mod plan;
-mod prune;
 pub(crate) mod reference;
 pub(crate) mod relay;
 pub(crate) mod relay_facts;
@@ -43,7 +42,6 @@ pub(crate) mod screens;
 
 pub(crate) use inert::{ascii, inert};
 pub(crate) use ops::ops;
-pub(crate) use prune::{prune_plan, prune_result};
 
 /// A failed command, for stderr: what, why, the ways forward with what each shows (docs/spec/cli.md#errors). The detail
 /// and the fixes can quote bytes of the record (a ClickHouse error copies the values it failed on,

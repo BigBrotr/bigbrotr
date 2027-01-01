@@ -63,7 +63,10 @@ const GROUPS: [(&str, &[&str]); 8] = [
         ],
     ),
     ("Data in and out", &["export", "import"]),
-    ("Care", &["backup", "restore", "upgrade", "prune"]),
+    (
+        "Care",
+        &["backup", "restore", "upgrade", "remove", "removed"],
+    ),
     ("Reference", &["guide", "schema"]),
     (
         "Roles (Compose runs them, one per service)",
@@ -431,11 +434,18 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[("migrate --dry-run", "the plan"), ("migrate", "")],
     ),
     (
-        "prune",
+        "remove",
         &[
-            ("prune --before 2026-01 --dry-run", "the plan"),
-            ("prune --kinds 4,1059 --to lean", ""),
-            ("prune --import 2", "undo one import"),
+            ("remove npub1…", "a pubkey, with all its events"),
+            ("remove note1…", "one event"),
+            ("remove import 2", "undo one import"),
+        ],
+    ),
+    (
+        "removed",
+        &[
+            ("removed", ""),
+            ("removed --allow 3", "it can come in again"),
         ],
     ),
     ("rebuild", &[("rebuild ids", "")]),

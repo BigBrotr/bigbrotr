@@ -10,10 +10,11 @@ mod rounds;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level, Method, Received};
+use bigbrotr_core::{Method, Received};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
@@ -408,7 +409,13 @@ async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-// Property: a writer of collect whose backend ended while a prune replaced the fence token commits nothing more: the
+/// As maintain does for a collect that is gone, and the start of another one.
+async fn new_token(db: &TempDb) {
+    let sql = "UPDATE collect_fence SET token = gen_random_uuid()";
+    db.postgres().execute(sql, &[]).await.unwrap();
+}
+
+// Property: a writer of collect whose backend ended while maintain freed its numbers commits nothing more: the
 // next epoch with bodies is `CollectFenced` (exit 1), and so is the one after it, and the `batch` rows and `events` are as
 // before; the lock is free when the error returns, and a new take then holds it. Source of truth: `pg_locks`,
 // `pg_stat_activity` and the `batch` rows read with the SQL of this file, `count()` of `events`.
@@ -421,7 +428,7 @@ async fn new_fence_stops_the_writer() {
     let epoch = bodies(&db, 2).await;
 
     end_holder(&db).await;
-    db.store().fence_collect().await.unwrap();
+    new_token(&db).await;
     assert!(fenced(commit_after_end(&mut w, &epoch).await));
     assert_eq!(holder(&db).await, None);
     assert_eq!(epochs(&db).await, 1);
@@ -435,96 +442,6 @@ async fn new_fence_stops_the_writer() {
     assert!(holder(&db).await.is_some());
 }
 
-/// The order of the prune's two steps and the writer's commit in one round of `fence_or_lock_is_seen`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Order {
-    /// The prune replaces the token and reads the lock before the commit starts.
-    FenceFirst,
-    /// The commit is acknowledged before the prune starts.
-    CommitFirst,
-    /// Both at once.
-    Race,
-}
-
-// Property (race): the prune replaces the token and then reads the collect lock, while a writer whose backend ended
-// takes the lock again and commits: in no round does the prune read a free lock while the writer's commit is
-// acknowledged. Two rounds in a fixed order show both answers (a fence first: `CollectFenced` and a free lock; a
-// commit first: acknowledged and a held lock); then 200 rounds at once, each with a new writer, for the order
-// property. Source of truth: `Store::collect_locked` (`pg_locks`), the answer of the commit,
-// docs/spec/collect.md#collect-fence (one of the two sees the other).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fence_or_lock_is_seen() {
-    let db = TempDb::new().await;
-    let prune = second(&db).await;
-    let (mut acked, mut stopped) = (0, 0);
-    let rounds = [Order::FenceFirst, Order::CommitFirst]
-        .into_iter()
-        .chain(std::iter::repeat_n(Order::Race, 200));
-    for (round, order) in (0_u64..).zip(rounds) {
-        let lock = db.store().collect_lock().await.unwrap();
-        let mut w = live_writer(&db, db.store(), lock).await;
-        end_holder(&db).await;
-        let epoch = empty(round + 1);
-        let commit = async {
-            // As the chain sends it again: a try on the ended connection, then one on a new session.
-            loop {
-                match w.commit(&epoch).await {
-                    Err(Error::Postgres { .. } | Error::Timeout { .. }) => {}
-                    r => return r,
-                }
-            }
-        };
-        let fence = async {
-            prune.fence_collect().await.unwrap();
-            prune.collect_locked().await.unwrap()
-        };
-        let (committed, locked) = within("the round ends", async {
-            match order {
-                Order::FenceFirst => {
-                    let locked = fence.await;
-                    (commit.await, locked)
-                }
-                Order::CommitFirst => {
-                    let committed = commit.await;
-                    (committed, fence.await)
-                }
-                Order::Race => tokio::join!(commit, fence),
-            }
-        })
-        .await;
-        match committed {
-            Ok(_) => {
-                assert!(
-                    locked,
-                    "round {round}: a free lock beside an acknowledged commit"
-                );
-                assert_ne!(order, Order::FenceFirst, "round {round}");
-                acked += u32::from(order == Order::Race);
-            }
-            Err(Error::CollectFenced) => {
-                assert_ne!(order, Order::CommitFirst, "round {round}");
-                if order == Order::FenceFirst {
-                    assert!(!locked, "round {round}: the lock of an ended backend");
-                }
-                stopped += u32::from(order == Order::Race);
-            }
-            Err(e) => panic!("round {round}: {e}"),
-        }
-        drop(w);
-        // The next round takes the lock once this writer's session has released it.
-        db.postgres()
-            .execute("SELECT pg_advisory_lock($1)", &[&KEY])
-            .await
-            .unwrap();
-        db.postgres()
-            .execute("SELECT pg_advisory_unlock($1)", &[&KEY])
-            .await
-            .unwrap();
-    }
-    eprintln!("racing rounds: acknowledged {acked}, fenced {stopped}");
-    assert_eq!(acked + stopped, 200);
-}
-
 // Property: a token replaced while the session of the writer lives costs it nothing: the next 3 epochs are
 // acknowledged on the same backend, which keeps the lock. Source of truth: `pg_locks` and the `batch` rows.
 #[tokio::test]
@@ -534,7 +451,7 @@ async fn new_fence_beside_a_live_session_is_no_stop() {
     let mut w = live_writer(&db, db.store(), lock).await;
     w.commit(&empty(1)).await.unwrap();
     let pid = holder(&db).await.unwrap();
-    db.store().fence_collect().await.unwrap();
+    new_token(&db).await;
     for n in 2..=4 {
         w.commit(&empty(n)).await.unwrap();
     }
@@ -551,7 +468,7 @@ async fn chain_ends_on_a_new_fence() {
     let lock = db.store().collect_lock().await.unwrap();
     let w = live_writer(&db, db.store(), lock).await;
     end_holder(&db).await;
-    db.store().fence_collect().await.unwrap();
+    new_token(&db).await;
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     drop(tx);
@@ -590,8 +507,7 @@ async fn another_start_fences_the_writer() {
     assert_eq!(holder(&db).await, None);
 }
 
-// Property (hostile): `collect_fence` with no row: the take is an error and no session keeps the lock; the replace of
-// the prune is an error too, never a fence taken as written. Source of truth: `pg_locks`, the row deleted with SQL.
+// Property (hostile): `collect_fence` with no row: the take is an error and no session keeps the lock. Source of truth: `pg_locks`, the row deleted with SQL.
 #[tokio::test]
 async fn no_fence_row_is_no_lock() {
     let db = TempDb::new().await;
@@ -603,8 +519,6 @@ async fn no_fence_row_is_no_lock() {
     assert!(matches!(e, Error::Postgres { .. }), "{e}");
     assert!(e.to_string().contains("collect fence"), "{e}");
     assert_eq!(holder(&db).await, None);
-    let e = db.store().fence_collect().await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
 }
 
 // Property (restricted): a writer without the collect lock, as census opens it, reads no fence: after a new token and
@@ -615,7 +529,7 @@ async fn writer_without_the_lock_has_no_fence() {
     let db = TempDb::new().await;
     let mut w = db.writer().await;
     w.commit(&empty(1)).await.unwrap();
-    db.store().fence_collect().await.unwrap();
+    new_token(&db).await;
     assert!(end_backends(&db).await >= 1);
     commit_after_end(&mut w, &empty(2)).await.unwrap();
     assert_eq!(epochs(&db).await, 2);
@@ -660,7 +574,7 @@ fn permit() -> Permit {
 
 /// The copies of the 5 bodies of `synthetic(5)` that `relay` served, as the producer sends them to the chain.
 fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted> {
-    let policy = KindPolicy::all(Level::Full);
+    let rule = Rule::all();
     synthetic(5)
         .into_iter()
         .map(|e| {
@@ -674,7 +588,7 @@ fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted>
                 recv_ms: 1_000,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
             };
-            admit(&received, &policy, 1 << 20, |_| None).unwrap()
+            admit(&received, &rule, 1 << 20, |_| None).unwrap()
         })
         .collect()
 }

@@ -17,12 +17,13 @@ mod common;
 
 // In `mod sign`, so that the names are `sign::<name>`.
 mod sign {
+    use bigbrotr_core::keep::Rule;
     use bigbrotr_core::nip19::{self, Bad, Input, nsec};
     use bigbrotr_core::sign::{
         BadKey, Nip85Secret, SecretKey, Signer, Template, derive_service_key, seeds_hash,
     };
     use bigbrotr_core::verify::{Check, Reject, admit};
-    use bigbrotr_core::{Event, Kind, KindPolicy, Level, PubKey};
+    use bigbrotr_core::{Event, Kind, PubKey};
     use nostr::prelude::{Keys, SecretKey as NostrSecretKey, ToBech32};
     use proptest::prelude::*;
     use sha2::{Digest, Sha256};
@@ -226,7 +227,7 @@ mod sign {
     fn admit_check(event: &Event, max_event_size: u32) -> Result<Check, Reject> {
         admit(
             &received(event.to_json()),
-            &KindPolicy::all(Level::Full),
+            &Rule::all(),
             max_event_size,
             |_| None,
         )

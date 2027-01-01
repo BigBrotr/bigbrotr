@@ -24,7 +24,7 @@ use bigbrotr_pages::say;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::writer::{Block, BlockAck, Brought, Checkpoint, ImportWriter, PresenceChange};
-use bigbrotr_store::{Error, Store, interrupt};
+use bigbrotr_store::{Error, Store, door, interrupt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -85,7 +85,7 @@ pub(crate) struct Counts {
     pub(crate) new: u64,
     /// Those that it had.
     pub(crate) known: u64,
-    /// Those that this installation does not keep: of a kind that `kinds` in `[keep]` leaves out, or removed by a person.
+    /// Those that this installation does not keep: its rule leaves them out, or a person removed them.
     pub(crate) not_kept: u64,
     /// The lines that are no right event, by reason.
     pub(crate) refused: BTreeMap<String, u64>,
@@ -121,12 +121,7 @@ pub(crate) fn command(args: &ImportArgs, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let admission = Admission {
-        policy: Arc::new(config.policy()),
-        max_event_size: crate::relay::check::MAX_EVENT_SIZE,
-        pool: Pool::new(u64::MAX, 0, 0),
-        now_ms: clock::now_ms(),
-    };
+    let max_event_size = crate::relay::check::MAX_EVENT_SIZE;
     let disk_free_min = config.machine.disk_free;
     let keep = config.keep.rule();
     let done = crate::with_store(User::Admin, out, async |store| {
@@ -135,6 +130,13 @@ pub(crate) fn command(args: &ImportArgs, global: &Global, out: &Out) -> u8 {
         let store = store.map_err(|e| Failure::store(&e))?;
         let taken = crate::keep::take(&store, &keep).await;
         taken.map_err(|e| Failure::store(&e))?;
+        let (rule, _) = door::rule(&store).await.map_err(|e| Failure::store(&e))?;
+        let admission = Admission {
+            rule: Arc::new(rule),
+            max_event_size,
+            pool: Pool::new(u64::MAX, 0, 0),
+            now_ms: clock::now_ms(),
+        };
         let (stop, stops) = watch::channel(false);
         let work = Box::pin(Work::run(
             &store,
@@ -299,36 +301,34 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// Writes one block, and with it the place behind it. The wait for the governor has no bound under a disk guard: each
-    /// try is a turn of its own, so the import gives way to each removal, which is the way out of a full disk.
+    /// Writes one block, and with it the place behind it. The wait for the governor has no bound under a disk guard. It holds
+    /// no number, so no removal waits for it.
     async fn block(&mut self, file: &str, batch: Batch) -> Result<(), Failure> {
         let store_failed = |e: Error| Failure::store(&e);
         let (store, disk_free_min, screen) = (self.store, self.disk_free_min, &self.screen);
-        let writer = &mut self.writer;
-        let turn = async {
-            let mut turn = writer.turn().await?;
+        let may_start = async {
             loop {
                 let bulk = governor::go_ahead(store, disk_free_min).await;
                 if bulk == Bulk::MayStart {
-                    return Ok(turn);
+                    return;
                 }
                 screen.waits_for_its_turn(bulk);
-                turn = turn.later(POLL).await?;
+                tokio::time::sleep(POLL).await;
             }
         };
-        // Until its turn nothing of the block is written, so a stop waits for no removal and for no room.
-        let mut turn = tokio::select! {
+        // Nothing of the block is written until then, so a stop waits for no room.
+        tokio::select! {
             biased;
             _ = self.stop.wait_for(|stop| *stop) => return Err(stopped(self.args)),
-            turn = turn => turn.map_err(store_failed)?,
-        };
+            () = may_start => {}
+        }
         let (mut block, mut counts) = (Block::default(), self.counts.clone());
         let mut admitted = 0;
-        let own = turn.own();
+        let own = self.writer.own();
         let named = (batch.rows.iter())
             .filter_map(|row| row.of.as_ref().ok())
             .flat_map(|right| right.seen.iter().map(|seen| &*seen.relay));
-        let relays = turn.relays(named).await.map_err(store_failed)?;
+        let relays = self.writer.relays(named).await.map_err(store_failed)?;
         for row in &batch.rows {
             counts.lines += 1;
             let right = match &row.of {
@@ -377,8 +377,9 @@ impl<'a> Work<'a> {
         let mut next = counts.clone();
         let checkpoint = |ack: &BlockAck| {
             next.new += ack.new;
-            next.known += admitted - ack.new - ack.removed;
-            next.not_kept += ack.removed;
+            // A line that comes twice in a block is known too.
+            next.known += admitted - ack.new - ack.not_kept;
+            next.not_kept += ack.not_kept;
             next.on_relays += ack.on_relays;
             next.copies += ack.copies;
             Checkpoint::from_iter([
@@ -390,7 +391,7 @@ impl<'a> Work<'a> {
         };
         let screen = &self.screen;
         let waits = |since| screen.waits_for_disk(since);
-        let ack = Box::pin(turn.block(block, checkpoint, waits)).await;
+        let ack = Box::pin(self.writer.block(block, checkpoint, waits)).await;
         ack.map_err(store_failed)?;
         self.counts = next;
         self.screen.progress(&self.counts);
@@ -658,7 +659,7 @@ impl ImportDoc {
             line(
                 "not kept",
                 format!(
-                    "{}: kinds in [keep] leaves them out, or a person removed them",
+                    "{}: the rule of this installation leaves them out, or a person removed them",
                     say::count(c.not_kept)
                 ),
             );
@@ -671,10 +672,7 @@ impl ImportDoc {
         if let Some(path) = &self.rejects {
             line("", format!("the lines are in {path}"));
         }
-        line(
-            "undo",
-            format!("bigbrotr prune --import {}", self.import_id),
-        );
+        line("undo", format!("bigbrotr remove import {}", self.import_id));
         lines.join("\n") + "\n"
     }
 }
@@ -719,7 +717,7 @@ fn no_room(need: u64, missing: u64) -> Failure {
             say::size(need),
             say::size(missing)
         ),
-        vec!["bigbrotr prune --before YYYY-MM frees space".to_owned()],
+        vec!["a shorter [keep] in bigbrotr.toml frees space".to_owned()],
     )
 }
 

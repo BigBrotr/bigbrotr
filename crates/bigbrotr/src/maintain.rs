@@ -243,7 +243,6 @@ fn ranking(config: &Values, fit: &Fit, secret: Option<Nip85Secret>, machine: u64
             relays: config.rank.publish_to.clone(),
             controller: crate::key::identity_npub(crate::env),
             name: config.identity.name.0.clone(),
-            kinds: config.policy(),
         }),
         bound: fit.split.rank,
         threads: usize::try_from(settings::fit::cores(config, machine) / 4)

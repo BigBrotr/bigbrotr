@@ -299,8 +299,7 @@ async fn asked(
     of: impl Fn(Option<&row::Governor>, SystemTime) -> Bulk,
 ) -> Bulk {
     let decided = match store.collect_locked().await {
-        Ok(true) => told_row(store)
-            .await
+        Ok(true) => (store.postgres_run(Again::Always, row::read).await)
             .map(|row| of(row.as_ref(), clock::now())),
         Ok(false) => tick_alone(store, disk_free_min, clock::now())
             .await
@@ -337,13 +336,6 @@ pub async fn after_live(store: &Store) {
     while gives_way(store).await {
         tokio::time::sleep(POLL).await;
     }
-}
-
-/// The last tick, of collect or of the job that asks for its own go-ahead now. The tick of a prune tells nothing: the
-/// engine refusal can be above the value that the others go by.
-async fn told_row(store: &Store) -> Result<Option<row::Governor>, Error> {
-    let row = store.postgres_run(Again::Always, row::read).await?;
-    Ok(row.filter(|row| row.stages["store"]["of_refusal"] != true))
 }
 
 /// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
@@ -496,9 +488,7 @@ impl Governor {
     /// a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of a row read or
     /// upsert.
     ///
-    /// The row gives the `disk_free_min` of the tick, the one source of the thresholds for `status` and the alerts. A
-    /// prune takes it from the engine refusal, which reads 0 while no maintain has written it: that 0 is no threshold
-    /// to show, so the tick of a job at 0 leaves the value of the row as it was.
+    /// The row gives the `disk_free_min` of the tick, the one source of the thresholds for `status` and the alerts.
     ///
     /// The tick is also the look of collect at its engines, which `/readyz` gives.
     pub async fn tick(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
@@ -511,14 +501,12 @@ impl Governor {
 
     async fn tick_of(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
-        let mut kept_free_min = None;
         let month = match self.month {
             Some(m) => m,
             None => {
                 let row = store.postgres_run(Again::Always, row::read).await?;
                 if let Some(row) = row.as_ref().filter(|_| self.job) {
                     // The governor of a job lives for one tick: it goes on from the row.
-                    kept_free_min = row.disk_free_min();
                     self.state = State {
                         history: row.history,
                         bulk: row.bulk,
@@ -547,9 +535,6 @@ impl Governor {
                 let look = self.look(&r);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
                 let guards = self.guards(r.volume, sizes.disk_free_min_bytes);
-                if sizes.disk_free_min_bytes == 0 {
-                    sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
-                }
                 sizes.refusal_off = (r.refusal..sizes.disk_free_min_bytes).contains(&r.volume.free);
                 self.last = Some((look, sizes));
                 Some((look, guards))
@@ -703,11 +688,8 @@ struct Sizes {
     volume_bytes: u64,
     /// `disk_free_min` of the tick: every threshold of docs/spec/flow.md#disk is a multiple of it.
     disk_free_min_bytes: u64,
-    /// The tick is of a prune, by the engine refusal; no key in another row.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    of_refusal: bool,
-    /// The free space is under `disk_free_min` and the engine refuses nothing: a removal took the refusal off
-    /// (`disk::take_refusal_off`), or `disk_free_min` is new and waits for the room; no key else.
+    /// The free space is under `disk_free_min` and the engine refuses nothing: `disk_free_min` is new and waits for the
+    /// room; no key else.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     refusal_off: bool,
     /// The partition that `"auto"` follows; no key when it follows none.
@@ -738,14 +720,16 @@ pub struct PartitionName {
 }
 
 // docs/spec/flow.md#disk, "Freeing space under the guards".
-/// The whole `created_at` months of `events` and `copy_changes` before the current one, which `prune --before` drops at
-/// once under every guard.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The whole `created_at` months of `events` and `copy_changes` before the current one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Months {
+    /// How many months there are.
     pub count: u64,
+    /// The bytes of their events.
     pub events_bytes: u64,
+    /// The bytes of their copies.
     pub copies_bytes: u64,
-    /// The first `MONTHS_NAMED` of them, the oldest first.
+    /// The oldest three.
     pub oldest: Vec<MonthBytes>,
 }
 
@@ -805,7 +789,6 @@ impl Sizes {
             tables_bytes: disk::table_bytes(partitions),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
-            of_refusal: matches!(min, DiskFreeMin::Refusal(_)),
             refusal_off: false,
             largest_partition: min.follows(partitions).map(|p| PartitionBytes {
                 table: p.table.clone(),

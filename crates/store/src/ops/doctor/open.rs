@@ -9,10 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
-use super::day::{Day, Limits, ROWS, over, read_before, unread_folder};
+use super::day::{Day, Limits, ROWS, over};
 use super::{Cut, Key};
 use crate::pg::rows::epoch_journal::{self, Journal};
-use crate::pg::rows::open_epoch::BodyWriter;
 use crate::writer::live_journals;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -43,8 +42,6 @@ pub(super) struct Sample {
     /// `copies_without_event` and `events_without_copy` of the events checked.
     pub(super) counts: [u64; 2],
     pub(super) cuts: Vec<Cut>,
-    /// `unread_folder`, whose events are in no count.
-    pub(super) unread: Option<(BodyWriter, Day)>,
 }
 
 /// The key of a body as a table other than `events` has it: `pubkey` and `id` are the whole ones or their first bytes,
@@ -90,18 +87,12 @@ pub(super) async fn sample(
     let end = Instant::now() + time;
     let limits = Limits::bounded(memory, ROWS, time.as_secs());
     let (epochs, chosen) = epochs(store, after).await?;
-    // After the epochs: an import whose block is one of them has its row.
-    let unread = unread_folder(store).await?;
-    let days = (after, unread.map(|(_, day)| day));
-    let mut sample = Sample {
-        unread,
-        ..Sample::default()
-    };
+    let mut sample = Sample::default();
     sample.part.epochs = epochs;
     for epoch in chosen {
         let read = async {
             let bodies = middle(arrived(store, epoch, limits).await?);
-            let stored = stored(store, &bodies, days, limits).await?;
+            let stored = stored(store, &bodies, after, limits).await?;
             Ok((bodies.len(), stored))
         };
         let (n, stored) = match timeout_at(end, read).await {
@@ -132,7 +123,7 @@ pub(super) async fn sample(
         live_journals(store.postgres(), &mut see).await?;
     }
     for (epoch, bodies, copies) in cut {
-        let stored = match timeout_at(end, stored(store, &bodies, days, limits)).await {
+        let stored = match timeout_at(end, stored(store, &bodies, after, limits)).await {
             Err(_) => break,
             Ok(Err(e)) if over(&e) => continue,
             Ok(read) => read?,
@@ -208,11 +199,11 @@ fn middle(bodies: BTreeSet<Body>) -> Vec<Body> {
 }
 
 /// Reads the bodies and the copies under the keys of `bodies`, each on the key of its table. The bodies come first:
-/// a copy is never written before its body. `after` and `unread`: as in `Days`.
+/// a copy is never written before its body. `after`: as in `Days`.
 async fn stored(
     store: &Store,
     bodies: &[Body],
-    (after, unread): (Day, Option<Day>),
+    after: Day,
     limits: Limits,
 ) -> Result<Stored, Error> {
     if bodies.is_empty() {
@@ -234,8 +225,7 @@ async fn stored(
     let ch = store.clickhouse();
     let stored: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, insert_day > {after}{} FROM events WHERE {}",
-            read_before(unread),
+            "SELECT created_at, id, insert_day > {after} FROM events WHERE {}",
             any(&|b| format!(
                 "(kind = {} AND pk4 = unhex('{}') AND startsWith(pubkey, unhex('{}')) AND {})",
                 b.kind,

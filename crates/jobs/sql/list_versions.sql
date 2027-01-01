@@ -3,17 +3,16 @@
 -- {d1}. A version competes by the rules of current: not more than 86,400 s after its arrival, and at an equal
 -- created_at the lowest id last, so the other ones hold for no time. n: the place among the versions of the author that
 -- hold; one that does not has a place apart, next to no other one.
--- {every}: of every author, from the record, as a rebuild reads them, and for kind 10002 with the lists of the removed
--- months, which {from} = write_relay_span_next has. Else of those with a version in day_new, and then no row of the
+-- {every}: of every author, from the record, as a rebuild reads them. Else of those with a version in day_new, and then no row of the
 -- record is read: day_new has the arrival of a new version, and an older one competes when the table of its lists has a
--- row of it ({from} = write_relay_span). A version that came again after its month was removed is the one of that table.
+-- row of it (list_span, write_relay_span).
 INSERT INTO list_versions_slice
 WITH
   recent AS (
-    SELECT kind, pubkey, created_at, id, fi, level != 'meta' AS known, arrival FROM day_new
+    SELECT kind, pubkey, created_at, id, fi, arrival FROM day_new
     WHERE NOT {every:Bool} AND kind IN {kinds:Array(UInt16)} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})),
   stored AS (
-    SELECT kind, pubkey, created_at, id, argMax(level, ver) != 'meta' AS known, min(events.insert_day) AS fi,
+    SELECT kind, pubkey, created_at, id, min(events.insert_day) AS fi,
            toDateTime64(toDate(fi) + 1, 3, 'UTC') AS day_end
     FROM events
     WHERE {every:Bool} AND kind IN {kinds:Array(UInt16)} AND events.insert_day <= {d2:UInt16}
@@ -37,30 +36,30 @@ WITH
     WHERE p.insert_day <= s.fi
     GROUP BY p.created_at, p.id HAVING max(p.insert_day) = any(s.fi)),
   versions AS (
-    SELECT kind, pubkey, created_at, id, min(day) AS fi, argMin(is_known, day) AS known
+    SELECT kind, pubkey, created_at, id, min(day) AS fi
     FROM (
-      SELECT kind, pubkey, created_at, id, fi AS day, known AS is_known FROM recent
+      SELECT kind, pubkey, created_at, id, fi AS day FROM recent
       WHERE created_at <= toUInt64(toUnixTimestamp(arrival)) + 86400
       UNION ALL
-      SELECT kind, author, valid_from, list, insert_day, tags_known FROM list_span FINAL
+      SELECT kind, author, valid_from, list, insert_day FROM list_span FINAL
       WHERE NOT {every:Bool} AND kind IN {kinds:Array(UInt16)} AND target = toFixedString('', 32) AND insert_day < {d1:UInt16}
         AND author BETWEEN unhex({p:String}) AND unhex({q:String}) AND (kind, author) IN (SELECT kind, pubkey FROM recent)
       UNION ALL
-      SELECT 10002, pubkey, valid_from, list, insert_day, tags_known FROM {from:Identifier} FINAL
-      WHERE 10002 IN {kinds:Array(UInt16)} AND url = '' AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
-        AND ({every:Bool} OR (insert_day < {d1:UInt16} AND pubkey IN (SELECT pubkey FROM recent)))
+      SELECT 10002, pubkey, valid_from, list, insert_day FROM write_relay_span FINAL
+      WHERE NOT {every:Bool} AND 10002 IN {kinds:Array(UInt16)} AND url = '' AND insert_day < {d1:UInt16}
+        AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String}) AND pubkey IN (SELECT pubkey FROM recent)
       UNION ALL
-      SELECT s.kind, s.pubkey, s.created_at, s.id, s.fi, s.known
+      SELECT s.kind, s.pubkey, s.created_at, s.id, s.fi
       FROM stored AS s LEFT JOIN arrived AS a ON a.created_at = s.created_at AND a.id = s.id
       WHERE s.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, s.day_end))) + 86400)
     GROUP BY kind, pubkey, created_at, id),
   ends AS (
-    SELECT now, kind, pubkey, created_at, id, fi, known,
+    SELECT now, kind, pubkey, created_at, id, fi,
            leadInFrame(created_at, 1, toUInt64(18446744073709551615))
              OVER (PARTITION BY now, kind, pubkey ORDER BY created_at ASC, id DESC
                    ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS valid_to
     FROM (SELECT *, arrayJoin(if(fi < {d1:UInt16}, [0, 1], [1])) AS now FROM versions))
-SELECT kind, pubkey, now, created_at, id, fi, known,
+SELECT kind, pubkey, now, created_at, id, fi,
        if(valid_to > created_at,
           countIf(valid_to > created_at) OVER (PARTITION BY now, kind, pubkey ORDER BY created_at ASC, id DESC
                                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),

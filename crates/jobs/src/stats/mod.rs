@@ -6,6 +6,5 @@ pub mod day;
 pub mod failed;
 pub mod health;
 pub mod rebuild;
-pub mod richer;
 pub mod run;
 pub mod sql;

@@ -19,15 +19,12 @@ CREATE TABLE IF NOT EXISTS events (
   pubkey      FixedString(32)      CODEC(ZSTD(3)),
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
   id          FixedString(32)      CODEC(NONE),      -- sha256: does not compress
-  sig         FixedString(64)      CODEC(ZSTD(1)),   -- zeros at meta
-  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- at meta only d (addressable kinds) and expiration
-  content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
-  content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
+  sig         FixedString(64)      CODEC(ZSTD(1)),
+  tags        Array(Array(String)) CODEC(ZSTD(6)),
+  content     String               CODEC(ZSTD(6)),   -- '' also when the rule of what is kept leaves the text out: then content_len > 0
+  content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received
   insert_day  UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
-  lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good
-  ver         UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
-                                  + (65535 - insert_day) CODEC(ZSTD(1)),
+  ver         UInt16 MATERIALIZED 65535 - insert_day CODEC(ZSTD(1)), -- of two rows the first stays. Never of the content: the engine refuses then to take a text out
   pk4         FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3)),  -- in the key, so that a row of a list is a key
   -- the lists that the event stands in, as (name, value); the only place that says it. An addressable event is in the
   -- list of its first d, also when it has none
@@ -143,6 +140,7 @@ CREATE TABLE IF NOT EXISTS tray_events (
   content_len UInt32               CODEC(ZSTD(3)),
   insert_day  UInt16               CODEC(ZSTD(3)),
   import_id   UInt16               CODEC(ZSTD(1)),   -- who wrote the row, 0 for collect. In the key: two who bring one event leave two rows
+  epoch       UInt64               CODEC(ZSTD(1)),   -- the number under which it was written: what a block that was cut left is found by it
   written     UInt16 DEFAULT toUInt16(toDate(now('UTC'))) CODEC(ZSTD(1)),
   ver         UInt16 MATERIALIZED 65535 - insert_day CODEC(ZSTD(1)),
   pk4         FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3))
@@ -165,6 +163,7 @@ CREATE TABLE IF NOT EXISTS tray_copy_changes (
                noticed_at DateTime64(3),
                pubkey8    FixedString(8))) CODEC(ZSTD(3)),
   kind       SimpleAggregateFunction(any, UInt16) CODEC(ZSTD(1)),
+  epoch      SimpleAggregateFunction(max, UInt64) CODEC(ZSTD(1)),
   written    SimpleAggregateFunction(any, UInt16) DEFAULT toUInt16(toDate(now('UTC'))) CODEC(ZSTD(1)),
   insert_day UInt16         ALIAS first.insert_day,
   noticed_at DateTime64(3)  ALIAS first.noticed_at,
@@ -217,8 +216,8 @@ CREATE TABLE IF NOT EXISTS not_read (
   ended_to     DateTime64(3) CODEC(ZSTD(1)),
   why          LowCardinality(String) CODEC(ZSTD(1)), -- rule | part lost | copy damaged
   at           DateTime64(3) CODEC(ZSTD(1))
-) ENGINE = ReplacingMergeTree(at)
-ORDER BY (created_from, created_to, kinds, ended_from, ended_to, why)
+) ENGINE = ReplacingMergeTree(ended_to)     -- of two that differ in their end alone the later one holds the other
+ORDER BY (created_from, created_to, kinds, ended_from, why)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- While an import is undone: the events whose copies were all of it, by their key. Written before the first copy goes, as
@@ -228,10 +227,11 @@ CREATE TABLE IF NOT EXISTS undone_events (
   kind       UInt16           CODEC(ZSTD(3)),
   pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
-  id         FixedString(32)  CODEC(ZSTD(3)),
-  pk4        FixedString(4) MATERIALIZED substring(pubkey, 1, 4) CODEC(ZSTD(3))
+  id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
-ORDER BY (import_id, kind, pk4, pubkey, created_at, id)   -- as events, so a delete by this list reads only their granules
+PARTITION BY multiIf(kind IN (0, 3, 5, 62, 10002), 2, created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (created_at, id, import_id)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row for each URL, also when two of them are one relay (relay_of_url)
@@ -289,7 +289,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS lists_of_events TO lists SQL SECURITY NON
 SELECT l.name AS name, l.value AS value, created_at, kind, pk4, substring(id, 1, 4) AS id4
 FROM events ARRAY JOIN lists AS l;
 
--- The locator by_arrival, the relay map relay_of_url with its dictionary relay_of_url_now, the prune log, the import runs,
+-- The locator by_arrival, the relay map relay_of_url with its dictionary relay_of_url_now, the import runs,
 -- and the checkpoint of the derived tables (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
@@ -317,32 +317,6 @@ CREATE TABLE IF NOT EXISTS relay_of_url (
 ) ENGINE = MergeTree ORDER BY (relay_url_id, version)   -- every version stays
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
--- One row per prune or keep action; a new version of the row after each step
-CREATE TABLE IF NOT EXISTS prune_log (
-  id         UInt64 CODEC(LZ4),            -- one above every id here, taken under the job lock prune
-  at         DateTime64(3) CODEC(LZ4),     -- start of the action
-  what       Enum8('months' = 1, 'kind' = 2, 'author' = 3, 'id' = 4, 'keep' = 5, 'import' = 6, 'level' = 7) CODEC(LZ4),
-  arg        String CODEC(ZSTD(3)),        -- months, kind list, pubkey, id list, import id or target level, as JSON
-  tables     Array(LowCardinality(String)) CODEC(LZ4),
-  state      Enum8('running' = 1, 'done' = 2) CODEC(LZ4),
-  step       UInt8 CODEC(LZ4),             -- the last step finished: 0 to 3
-  rows       UInt64 CODEC(LZ4),            -- rows removed, counted as each step ends
-  updated    DateTime64(3) CODEC(LZ4)      -- the version: the time this row was written
-) ENGINE = ReplacingMergeTree(updated) ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
--- The keys of the events that one prune action removes or lowers, written before any change: the key of events, so that a
--- statement on it reads only their granules. An import names an event by its copies: its rows have no kind and no pubkey
-CREATE TABLE IF NOT EXISTS prune_keys (
-  run        UInt64,                       -- prune_log.id
-  part       UInt32           CODEC(ZSTD(3)),        -- the partition of the event in events
-  kind       UInt16           CODEC(ZSTD(3)),
-  pubkey     FixedString(32)  CODEC(ZSTD(3)),
-  created_at UInt64           CODEC(Delta, ZSTD(3)),
-  id         FixedString(32)  CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree PARTITION BY part ORDER BY (run, created_at, id)
-SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
-
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The import_id of its copies: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),
@@ -353,9 +327,7 @@ CREATE TABLE IF NOT EXISTS imports (
   ended     DateTime64(3) COMMENT 'End of the run; the version of the row.' CODEC(LZ4),
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
   copies    UInt64 COMMENT 'Rows of copy_changes written.' CODEC(LZ4),
-  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
-  meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
-    COMMENT 'Kinds of which the run stored an event at the level meta, written before the first one; NULL in it: not known.' CODEC(LZ4)
+  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
@@ -730,7 +702,7 @@ CREATE TABLE IF NOT EXISTS counted (
   number      UInt32 COMMENT 'Number of the count: the second of its start, or one above the last.' CODEC(ZSTD(3)),
   day         UInt16 COMMENT 'The last insert day that the results hold.' CODEC(ZSTD(3)),
   map         UInt32 COMMENT 'Version of relay_of_url by which the URLs are one relay.' CODEC(ZSTD(3)),
-  removal     UInt64 COMMENT 'prune_log.id of the last removal that the results know; 0: none.' CODEC(ZSTD(3)),
+  removal     UInt64 COMMENT 'The number of the last removal that the results know; 0: none.' CODEC(ZSTD(3)),
   month       Nullable(UInt32) COMMENT 'The month that was counted from nothing, as a partition value; NULL: a night.' CODEC(ZSTD(3)),
   wrong       UInt64 COMMENT 'Of such a month: how many rows of the results it had to mend; 0: the nights were right.' CODEC(ZSTD(3)),
   numbers     Array(Tuple(number UInt32, day UInt16)) COMMENT 'The numbers that count from here on, each with its day: a sum up to an earlier day is the state of that day.' CODEC(ZSTD(3)),
@@ -742,7 +714,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 
 -- The copies that a removal took, as they were, until a night has taken them out of the counts
 CREATE TABLE IF NOT EXISTS removed_copies (
-  removal       UInt64 COMMENT 'prune_log.id.' CODEC(ZSTD(3)),
+  removal       UInt64 COMMENT 'removal.rules of the removal when it took them.' CODEC(ZSTD(3)),
   created_at    UInt64 COMMENT 'The columns of copy_changes.' CODEC(Delta, ZSTD(3)),
   id            FixedString(32) CODEC(ZSTD(3)),
   relay_url_id  UInt32 CODEC(ZSTD(3)),

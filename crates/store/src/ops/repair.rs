@@ -361,7 +361,7 @@ async fn take_out(
         return Ok(Vec::new());
     };
     stored.looks.read_to = last;
-    // Not a statistics table, whose inserts ClickHouse syncs, nor a table of a step, also of a prune: what went out of it
+    // Not a statistics table, whose inserts ClickHouse syncs, nor a table of a step: what went out of it
     // would be missing in the table that takes its rows.
     let doubted: Vec<Doubted> = ch
         .query(

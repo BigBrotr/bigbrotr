@@ -164,6 +164,16 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::import::ImportDoc>,
         },
         Document {
+            name: "remove",
+            major: 1,
+            schema: schema_of::<crate::remove::RemoveDoc>,
+        },
+        Document {
+            name: "removed",
+            major: 1,
+            schema: schema_of::<crate::remove::RemovedDoc>,
+        },
+        Document {
             name: "backup",
             major: 1,
             schema: schema_of::<crate::backup::BackupDoc>,

@@ -4,7 +4,7 @@
 -- sets hold 8 bytes of an id and not the key, so one statement takes many slices, and each month is read once; another id
 -- with the same 8 bytes is a row that no slice joins. {changes}: with false no change is read: only
 -- day_faults asks for the body of a copy.
-INSERT INTO day_bodies_slice (kind, pubkey, created_at, id, insert_day, part)
+INSERT INTO day_bodies_slice (kind, pubkey, created_at, id, insert_day)
 WITH touched AS (
   SELECT created_at, reinterpretAsUInt64(id) AS id8 FROM day_bodies
   WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
@@ -18,7 +18,7 @@ hours AS (
   UNION ALL
   SELECT intDiv(created_at, 3600) FROM copy_changes
   WHERE {changes:Bool} AND insert_day BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64})
-SELECT kind, pubkey, created_at, id, insert_day, toUInt32(_partition_id)
+SELECT kind, pubkey, created_at, id, insert_day
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND insert_day < {d1:UInt16}

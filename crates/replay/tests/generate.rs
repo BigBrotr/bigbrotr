@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_replay::fixtures;
 use bigbrotr_replay::generate::{self, Args, SPAN, Shape, UNIT, UNTIL};
 use serde_json::Value;
@@ -83,7 +83,7 @@ fn same_seed_same_file() {
 #[test]
 fn events_verify() {
     let path = generate(20_000, 3, 8, "verify.jsonl.zst");
-    let policy = KindPolicy::all(Level::Full);
+    let rule = Rule::all();
     let mut ids = HashSet::new();
     let mut authors = HashSet::new();
     let mut count = 0;
@@ -92,7 +92,7 @@ fn events_verify() {
         assert_eq!(parsed.extra_keys, 0);
         let r = fixtures::received(line).unwrap();
         // No size limit here: the largest kinds of the corpus pass 512 KiB at p99.9, as the corpus does.
-        let admitted = admit(&r, &policy, u32::MAX, |_| None).unwrap();
+        let admitted = admit(&r, &rule, u32::MAX, |_| None).unwrap();
         let e = admitted.event();
         assert!(
             UNTIL - SPAN < e.created_at && e.created_at <= UNTIL,

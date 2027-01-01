@@ -9,10 +9,10 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::unix_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio_postgres::GenericClient;
 use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, GenericClient};
 
-use super::{get, json};
+use super::{get, json, removal};
 use crate::upkeep::floor::{Floors, Said};
 use crate::{Error, pg_error};
 
@@ -93,12 +93,57 @@ pub async fn wishes(
     Ok(rows.map_err(pg_error("write the wish of the file"))? == 1)
 }
 
-/// The wish with `code` is in force from now on, with `floors`; `false`: no wish has this code any more.
-pub async fn yes(c: &impl GenericClient, code: &str, floors: Floors) -> Result<bool, Error> {
+/// The wish with `code` is in force from now on, with `floors`; `false`: no wish has this code any more. What an old rule
+/// took can come in again under a wider one: so the tables that count it are made again (`counts`, names of jobs), and the
+/// indexes (`indexes`) when the old one stopped before it took out the rows of what is gone.
+pub async fn yes(
+    c: &impl GenericClient,
+    code: &str,
+    floors: Floors,
+    counts: &[String],
+    indexes: &[String],
+) -> Result<bool, Error> {
     let sql = "UPDATE keep_rule SET in_force = wish, wish = NULL, wish_code = NULL, floor = $2, text_floor = $3, \
-               next_month = NULL, said_at = NULL WHERE wish_code = $1 RETURNING true AS moved";
+                 taking = NULL, next_month = NULL, said_at = NULL \
+                 WHERE wish_code = $1 RETURNING true AS moved, old.taking IS NOT NULL AS stopped), \
+               queued AS (INSERT INTO job (name, state) \
+                 SELECT name, 'queued' FROM unnest($4::text[]) AS of (name), changed \
+                 UNION ALL SELECT name, 'queued' FROM unnest($5::text[]) AS of (name), changed WHERE stopped \
+                 ON CONFLICT (name) WHERE state = 'queued' DO NOTHING";
     let (events, text_from) = (int(floors.events), int(floors.text));
-    change(c, sql, &[&code, &events, &text_from]).await
+    change(c, sql, &[&code, &events, &text_from, &counts, &indexes]).await
+}
+
+/// Whether it is written already that the rule of `version` takes events out.
+pub(crate) async fn is_taking(c: &impl GenericClient, version: i64) -> Result<bool, Error> {
+    let at = "read whether events go";
+    let sql = "SELECT EXISTS (SELECT 1 FROM keep_rule WHERE taking = $1)";
+    let row = c.query_one(sql, &[&version]).await.map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
+/// Writes that the rule of `version` takes events out of the record from now on. `false`: another one is in force since.
+pub(crate) async fn takes(c: &mut Client, version: i64) -> Result<bool, Error> {
+    let at = "write that events go";
+    let tx = c.transaction().await.map_err(pg_error(at))?;
+    // Who changes the rule holds this row: after it the version is the one of the rule that is in force.
+    let held = tx.execute("SELECT 1 FROM keep_rule FOR UPDATE", &[]).await;
+    held.map_err(pg_error(at))?;
+    if removal::version(&tx).await? != version {
+        return Ok(false);
+    }
+    let sql = "UPDATE keep_rule SET has_taken = true, taking = $1";
+    tx.execute(sql, &[&version]).await.map_err(pg_error(at))?;
+    tx.commit().await.map_err(pg_error(at))?;
+    Ok(true)
+}
+
+/// Writes that no index names an event any more that the rule took.
+pub(crate) async fn has_taken(c: &impl GenericClient) -> Result<(), Error> {
+    let sql = "UPDATE keep_rule SET taking = NULL WHERE taking IS NOT NULL";
+    let rows = c.execute(sql, &[]).await;
+    rows.map(drop)
+        .map_err(pg_error("write that no more events go"))
 }
 
 /// What the night found for the rule `keep`: its floors, and the months that go next for its size. Whether the floors are

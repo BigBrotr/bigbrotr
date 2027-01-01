@@ -81,17 +81,17 @@ impl Events {
         }
     }
 
-    /// The levels that hold the URLs of the source. A `meta` row has no tag with a URL, and only a `full` one has content.
-    fn levels(self) -> &'static str {
+    /// The rows that hold the URLs of the source: those of contacts are in the text.
+    fn holds(self) -> &'static str {
         match self {
-            Events::RelayLists | Events::Monitors | Events::Links => "level != 'meta'",
-            Events::Contacts => "level = 'full'",
+            Events::RelayLists | Events::Monitors | Events::Links => "true",
+            Events::Contacts => "content != ''",
         }
     }
 
     /// The rows of the source.
     fn rows(self) -> String {
-        format!("{} AND {}", self.kinds(), self.levels())
+        format!("{} AND {}", self.kinds(), self.holds())
     }
 
     /// The word of `discovered_source` for a URL of the source.
@@ -384,9 +384,8 @@ impl Store {
     /// `READ_BYTES`. The statement has ended when they are here: the engine waits 30 s for a client that reads slowly,
     /// and what a pass does with a text can take longer.
     ///
-    /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
-    /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
-    /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
+    /// The insert days of what arrived bound the read. They are those of the epochs, and a cut epoch that collect
+    /// completes later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
     pub async fn mentions(&self, cut: &Cut) -> Result<Mentions, Error> {
         let (mentions, found_all) = self.mentions_in(cut, true).await?;
         if found_all {
@@ -396,11 +395,10 @@ impl Store {
         Ok(mentions)
     }
 
-    /// `mentions` of the insert days of `cut`, or of every one; with whether it found every event that arrived, at any
-    /// level.
+    /// `mentions` of the insert days of `cut`, or of every one; with whether it found every event that arrived.
     async fn mentions_in(&self, cut: &Cut, of_days: bool) -> Result<(Mentions, bool), Error> {
         let source = cut.source;
-        let (levels, urls) = (source.levels(), source.urls());
+        let (holds, urls) = (source.holds(), source.urls());
         let mut wanted = vec![format!("{}{}", source.kinds(), cut.in_events())];
         if of_days {
             let (from, to) = cut.arrived.days;
@@ -422,11 +420,11 @@ impl Store {
                     );
                 }
             }
-            None => wanted.push(levels.to_owned()),
+            None => wanted.push(holds.to_owned()),
         }
         let wanted = wanted.join(" AND ");
-        // The copies of an event that are not merged yet hold the same tags, but a poorer one can lack them: one of the
-        // levels that hold the URLs counts. Each event has one item beside its URLs, so the group of that item, the
+        // An event can have two rows until they merge, and one of them without its text: one that holds the URLs counts. Each
+        // event has one item beside its URLs, so the group of that item, the
         // first row, counts the events, those with no URL too.
         let (most, id8) = (READ_URLS + 1, short_key("id", 8));
         let mut rows = self
@@ -440,7 +438,7 @@ impl Store {
                              arrayJoin(arrayConcat([(true, '')], \
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
                              )) AS item \
-                           FROM (SELECT id, created_at, {levels} AS holds, if(holds, {urls}, []) AS named \
+                           FROM (SELECT id, created_at, {holds} AS holds, if(holds, {urls}, []) AS named \
                                  FROM events WHERE {wanted} LIMIT 1 BY id, holds)) \
                      GROUP BY item ORDER BY item.1 DESC, events DESC, item.2 LIMIT {most}"
                 ),

@@ -1,7 +1,7 @@
-use super::{Events, Facts, Keep, Removed, Rule, Since, Stored};
-use crate::policy::{KindClass, Selector};
+use super::{Events, Facts, Keep, Removed, Rule, Since, Stored, pubkey8};
+use crate::policy::{KindClass, KindRuns, Selector};
 use crate::time::{Date, Partition};
-use crate::{EventId, Kind, PubKey};
+use crate::{EventId, Kind, PubKey, Window};
 
 fn day(text: &str) -> Date {
     Date::parse_day(text).unwrap()
@@ -58,7 +58,7 @@ fn a_rule_leaves_of_each_event_what_its_lines_say() {
         ..of
     };
     let removed = || Removed {
-        pubkeys: [PubKey([2; 32])].into(),
+        pubkeys: [pubkey8(&[2; 32])].into(),
         ..Removed::default()
     };
     let none_removed = Removed::default;
@@ -163,6 +163,10 @@ fn a_rule_leaves_of_each_event_what_its_lines_say() {
     for (name, keep, (floor, text_floor), removed, event, stored) in cases {
         let rule = Rule::new(&keep, floor, text_floor, removed).unwrap();
         assert_eq!(rule.stored(&event), stored, "{name}");
+        // Beside a rule that keeps all, whichever of the two is newer.
+        let wide = Rule::new(&Keep::ALL, 0, 0, Removed::default()).unwrap();
+        let both = [rule.and(&wide), wide.and(&rule)];
+        assert_eq!(both.map(|r| r.stored(&event)), [stored; 2], "{name}");
     }
     let rule = Rule::new(&all(), second("2025-06-01"), 0, Removed::default()).unwrap();
     let goes = |month| rule.takes_month(Partition::new(month).unwrap());
@@ -196,5 +200,64 @@ fn a_rule_comes_back_from_its_row_as_it_was() {
     ] {
         let json = serde_json::to_string(&keep).unwrap();
         assert_eq!(serde_json::from_str::<Keep>(&json).unwrap(), keep, "{json}");
+    }
+}
+
+// Property: a reading never says that it read what the rule left out, nor less than the record kept of it. Source of truth:
+// `keeps`, for each kind and second of the question.
+#[test]
+fn a_reading_says_only_what_was_kept() {
+    let keep = Keep {
+        kinds: vec![(Selector::Range(Kind(6), Kind(7)), Stored::Nothing)],
+        ..all()
+    };
+    let rule = Rule::new(&keep, 100, 0, Removed::default()).unwrap();
+    let kinds = |kinds: &[u16]| kinds.iter().map(|k| Kind(*k)).collect::<KindRuns>();
+    let time = |t_from, t_to| Window { t_from, t_to };
+    let cases = [
+        (
+            "above the floor",
+            kinds(&[1, 3, 7, 8]),
+            time(100, 200),
+            (kinds(&[1, 3, 8]), time(100, 200)),
+        ),
+        (
+            "over the floor",
+            kinds(&[1, 3]),
+            time(50, 200),
+            (kinds(&[1, 3]), time(100, 200)),
+        ),
+        (
+            "over the floor, lists alone",
+            kinds(&[0, 3, 6]),
+            time(50, 200),
+            (kinds(&[0, 3]), time(50, 200)),
+        ),
+        (
+            "below the floor",
+            kinds(&[1, 3]),
+            time(50, 100),
+            (kinds(&[3]), time(50, 100)),
+        ),
+        (
+            "below the floor, nothing kept",
+            kinds(&[1, 6]),
+            time(50, 100),
+            (kinds(&[]), time(50, 100)),
+        ),
+        (
+            "a kind that is not kept",
+            kinds(&[6, 7]),
+            time(100, 200),
+            (kinds(&[]), time(100, 200)),
+        ),
+    ];
+    for (what, asked, of, want) in cases {
+        assert_eq!(rule.read(&asked, of), want, "{what}");
+    }
+    let (every, _) = rule.read(&KindRuns::all(), time(100, 200));
+    for kind in (0..=u16::MAX).map(Kind) {
+        let keeps = rule.keeps(&EventId([0; 32]), [0; 8], kind, 100);
+        assert_eq!(every.contains(kind), keeps, "kind {}", kind.0);
     }
 }

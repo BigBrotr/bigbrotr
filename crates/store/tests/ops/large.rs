@@ -36,7 +36,7 @@ async fn is_what_the_limit_leaves_out() {
         event(5, 30_078, 30_000),
     ];
     super::rebuild::commit(&db, 2, &events, 20_796).await;
-    db.lower(&events[4].id).await;
+    db.without_text(&events[4].id).await;
     let merge = "OPTIMIZE TABLE events FINAL";
     db.clickhouse().query(merge).execute().await.unwrap();
     let column = "SELECT sum(column_data_compressed_bytes) FROM system.parts_columns \

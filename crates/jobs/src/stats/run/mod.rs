@@ -23,7 +23,6 @@ use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
 use crate::Error;
-use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::{pg_failed, set_position};
@@ -167,13 +166,6 @@ pub async fn may_start(job: Job<'_>) -> Result<(), Error> {
             None => tokio::time::sleep(GO_AHEAD_POLL).await,
         }
     }
-}
-
-/// The months, as partition values, that the record lost, each with whether all of it is gone. They are written before
-/// the first row goes.
-pub(crate) async fn removed(job: Job<'_>) -> Result<Vec<(u32, bool)>, Error> {
-    const FILE: &str = "removed_months";
-    read(job, sql::load(FILE)?, &[], FILE).await
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job

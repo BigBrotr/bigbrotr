@@ -9,7 +9,6 @@ use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::rebuild::{self as locators, MonthDone, Rebuild};
 use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::ops::{Checked, REBUILT};
-use bigbrotr_store::partition;
 use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -170,12 +169,6 @@ pub(crate) fn stop() -> Stop {
     )
 }
 
-/// The names of `months`, the oldest first.
-fn labels(mut months: Vec<u32>) -> Vec<String> {
-    months.sort_unstable_by_key(|&month| partition::place(month));
-    months.into_iter().map(partition::name).collect()
-}
-
 /// Milliseconds as seconds for a document (docs/spec/cli.md#output, durations in `_s`).
 fn seconds(ms: u64) -> f64 {
     Duration::from_millis(ms).as_secs_f64()
@@ -186,11 +179,6 @@ pub(crate) fn first_line(table: &str) -> String {
     format!("{table}{DOT}from events, one partition at a time\n")
 }
 
-/// `before 2020 → 2020-03, 2024-11`: the partitions `months`, those in a row as one run.
-pub(crate) fn month_runs(months: &[u32]) -> String {
-    runs(&labels(months.to_vec()))
-}
-
 /// The line of one month: on a terminal `  ✓ 2023-01      1.2 s`, as wide as `before 2020`; in a pipe
 /// `2023-01\tok\t1.2`.
 pub(crate) fn month_line(month: &str, ms: u64, style: &Style) -> String {
@@ -199,37 +187,6 @@ pub(crate) fn month_line(month: &str, ms: u64, style: &Style) -> String {
     } else {
         format!("{month}\t{}\t{}\n", style.ok(), seconds(ms))
     }
-}
-
-/// The names `months`, the oldest first, with each run of months in a row as `2026-09 → 2026-11`.
-fn runs(months: &[String]) -> String {
-    let next = |name: &str| match name {
-        "before 2020" => Some("2020-01".to_owned()),
-        "2039-12" => Some("from 2040".to_owned()),
-        _ => {
-            let (year, month) = name.split_once('-')?;
-            let (year, month): (u32, u32) = (year.parse().ok()?, month.parse().ok()?);
-            Some(format!("{:04}-{:02}", year + month / 12, month % 12 + 1))
-        }
-    };
-    let mut runs: Vec<(&str, &str)> = Vec::new();
-    for month in months {
-        match runs.last_mut() {
-            Some((_, last)) if next(last).as_ref() == Some(month) => *last = month,
-            _ => runs.push((month, month)),
-        }
-    }
-    let runs: Vec<String> = runs
-        .into_iter()
-        .map(|(first, last)| {
-            if first == last {
-                first.to_owned()
-            } else {
-                format!("{first} → {last}")
-            }
-        })
-        .collect();
-    runs.join(", ")
 }
 
 /// The last line: the table, its months and the time of the whole run.

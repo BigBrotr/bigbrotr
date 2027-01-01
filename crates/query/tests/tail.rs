@@ -170,9 +170,9 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
         run(
             &db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                  SELECT 1, {author}, {} + number, SHA256(concat('{ids}', toString(number))), unhex(repeat('00', 64)), [], \
-                 {content} AS c, length(c), 'full', {INS} FROM numbers({n})",
+                 {content} AS c, length(c), {INS} FROM numbers({n})",
                 E0 / 1_000
             ),
         )
@@ -214,50 +214,9 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
     assert_eq!(ids.len(), 40);
 }
 
-// Property: the tail gives the body that a merge would keep, though no part is merged: an event once whose `lean` row came
-// first, and none that the operator has lowered, though its `full` row is still there. Source of truth:
-// docs/spec/data.md#events (the version rule, `lowered`), and the rows written here, each in a part of its own.
-#[tokio::test]
-async fn the_tail_takes_the_row_that_wins() {
-    let db = database().await;
-    let q = query(&db).await;
-    let start = q.arrivals_end(Lane::Live).await.unwrap();
-    run(&db, "SYSTEM STOP MERGES events").await;
-    let mut ids = Vec::new();
-    for (n, rows) in [
-        [("full", 0), ("lean", 1)].as_slice(),
-        &[("lean", 0), ("full", 0)],
-        &[("full", 0), ("full", 0)],
-        &[("lean", 0)],
-    ]
-    .iter()
-    .enumerate()
-    {
-        let id = format!("{n:02x}").repeat(32);
-        for (level, lowered) in *rows {
-            let content = if *level == "full" { "x" } else { "" };
-            run(
-                &db,
-                &format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
-                     VALUES (1, unhex('{A1}'), {T0}, unhex('{id}'), unhex(repeat('00', 64)), [], '{content}', 1, '{level}', {INS}, {lowered})"
-                ),
-            )
-            .await;
-        }
-        ids.push(id);
-    }
-    arrive(&db, &E0.to_string(), "1").await;
-    let page = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
-    let page = page.unwrap();
-    let got: Vec<String> = page.events.iter().map(|e| hex::encode(e.id().0)).collect();
-    assert_eq!(got, ids[1..3]);
-    assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
-}
-
 // Property: on any mix of rows whose parts are not merged the tail gives the ids that `FINAL` gives, in the order of
-// arrival and each once: a poorer and a richer row of one id, two of one level with another insert day, a lowered row
-// before and after a `full` one, a deleted row, versions that another one has replaced; new events beside
+// arrival and each once: two rows of one id with another insert day, an event without its text, a deleted one, versions
+// that another one has replaced; new events beside
 // some of the last hours and years, in pages that end by their rows or by their bytes. Source of truth: `events FINAL` and
 // of the versions by SQL, over rows that a hash of their number makes.
 #[tokio::test]
@@ -271,21 +230,20 @@ async fn the_tail_gives_what_a_merge_keeps() {
     run(&db, no_merge).await;
     let h = |of: &str| format!("cityHash64(number, '{of}')");
     for part in 0..6 {
-        let level = h(&format!("level {part}"));
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SELECT [1, 7, 0, 30023][{kind} % 4 + 1], SHA256(toString({author} % 40)), \
                     if({time} % 3 = 0, {now} - {time} % 630720000, {now} + 60 - {time} % 7200), SHA256(toString(number)), \
                     unhex(repeat('00', 64)), [['d', toString({author} % 3)]], \
-                    if(l = 'full', repeat('x', {size} % 3000), ''), {size} % 3000, l, {INS} - {insert_day} % 3, \
-                    {level} % 11 = 0 AS is_lowered \
-             FROM (SELECT number, ['meta', 'lean', 'full', 'full', 'full'][{level} % 5 + 1] AS l FROM numbers({IDS})) \
+                    if({text} % 5 > 1, repeat('x', {size} % 3000), ''), {size} % 3000, {INS} - {insert_day} % 3 \
+             FROM numbers({IDS}) \
              WHERE {there} % 3 = 0",
             now = E0 / 1_000,
             kind = h("kind"),
             author = h("author"),
             time = h("time"),
             size = h("size"),
+            text = h("text"),
             insert_day = h(&format!("insert_day {part}")),
             there = h(&format!("there {part}")),
         );
@@ -293,7 +251,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
     }
     run(
         &db,
-        "DELETE FROM events WHERE cityHash64(id, 'gone') % 20 = 0 AND level = 'full'",
+        "DELETE FROM events WHERE cityHash64(id, 'gone') % 20 = 0 AND content != ''",
     )
     .await;
     let coordinate = "kind, pubkey, if(kind = 0, '', tags[1][2])";
@@ -305,7 +263,7 @@ async fn the_tail_gives_what_a_merge_keeps() {
     let of = stored(
         &db,
         &format!(
-            "e.level = 'full' AND (e.kind NOT IN (0, 30023) OR (e.created_at, bitNot(e.id)) IN \
+            "(e.content != '' OR e.content_len = 0) AND (e.kind NOT IN (0, 30023) OR (e.created_at, bitNot(e.id)) IN \
              (SELECT max((created_at, bitNot(id))) FROM events FINAL WHERE kind IN (0, 30023) AND {ahead} GROUP BY {coordinate}))"
         ),
     )

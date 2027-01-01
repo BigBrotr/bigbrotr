@@ -67,7 +67,7 @@ async fn record() -> TempDb {
     let event = |n: u8, kind: u16, author: &str, after: u64, tags: &str, content: &str| {
         let at = AT + after;
         format!(
-            "({kind}, unhex('{author}'), {at}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '{content}', {}, 'full', {INS})",
+            "({kind}, unhex('{author}'), {at}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '{content}', {}, {INS})",
             id(n),
             content.len()
         )
@@ -185,7 +185,7 @@ async fn record() -> TempDb {
         reading(3, 700, all, "[]", 1),
     ];
     for sql in [
-        format!("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}", events.join(", ")),
+        format!("INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}", events.join(", ")),
         "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \
          (1, 'wss://one.example', 'clearnet', 1, now64(3), 'seed'), (2, 'wss://two.example', 'clearnet', 2, now64(3), 'seed'), \
          (3, 'wss://three.example', 'clearnet', 3, now64(3), 'seed'), (4, 'wss://four.example', 'clearnet', 4, now64(3), 'seed'), \
@@ -208,9 +208,9 @@ async fn get(q: &Query, n: u8, asked: &EventAsked) -> Event {
     q.event(&input(n), asked, ANSWER).await.unwrap()
 }
 
-// Property: the five kinds that have a partition of their own are found whatever their time, with their copies and the
-// requests of their author, and a removal of their month takes nothing from what a reading before it proves; of another
-// kind it does. Source of truth: the rows that are written here.
+// Property: the five kinds that no rule by age takes are found whatever their time, with their copies and the requests of
+// their author, and a reading still proves what it said of them; of another kind, which the record lost since, it does not.
+// Source of truth: the rows that are written here.
 #[tokio::test]
 async fn an_old_profile_is_found_and_outlives_its_month() {
     const PROFILE: u8 = 50;
@@ -221,7 +221,7 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
     let old = AT - 400 * 86_400;
     let event = |n: u8, kind: u16, at: u64, tags: &str| {
         format!(
-            "({kind}, unhex('{A3}'), {at}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '', 0, 'full', {INS})",
+            "({kind}, unhex('{A3}'), {at}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '', 0, {INS})",
             id(n)
         )
     };
@@ -233,10 +233,9 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
     ];
     let changes = [(PROFILE, 0, old), (TEXT, 1, old), (REQUEST, 5, old + 60)];
     let changes = changes.map(|of| change(of, 1, 0, "req", 400));
-    let month = bigbrotr_core::time::Partition::of(old).value();
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
             events.join(", ")
         ),
         format!(
@@ -245,8 +244,9 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
         ),
         // after every reading of `record`
         format!(
-            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
-             (1, now64(3), 'months', '[{month}]', ['events'], 'done', 3, 0, now64(3))"
+            "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) VALUES \
+             ({old} - 86400, {old} + 86400, [(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)], \
+              toDateTime64(0, 3, 'UTC'), now64(3), 'rule', now64(3))"
         ),
     ] {
         run(&db, &sql).await;

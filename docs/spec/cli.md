@@ -95,9 +95,6 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `export [filter] [--to <dir>] [--table <names>] [--jsonl] [--with-relays]` | the events of a question as lines on standard output, or a folder with the tables of `bb` as Parquet ([export](#export)) | v0.4 |
 | **Maintenance** | | |
 | `restore <id> [--from URL] [--dry-run]` | restore into empty engines | v0.3 |
-| `prune --before YYYY-MM` | remove whole months of the record ([prune](#prune)) | v0.3 |
-| `prune --import <N>` | remove every row of one import | v0.4 |
-| `prune --provenance` · `--kinds` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
 | `reconcile` | copy the relays that one engine lacks, and move the identity sequences above the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
@@ -216,7 +213,7 @@ Error messages have one form: what (one sentence, with the exact object), why (t
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
 - `bigbrotr schema json <document>` prints the JSON Schema of a document (`schema json backups`, `schema json config.check`), and `bigbrotr schema json` the name of every document, one per line. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
 - Every document of a public resource has a command that prints it (`relay list --count-by`, `relay show --nip11`, `stats` with no question among them), so the comparison of the CLI with the HTTP body covers them all ([api.md#resources](api.md#resources)). From v0.6 the head of a column in the text is the `title` of the field in the schema of the document (`core::doc::labels`), never a word of the renderer ([api.md#openapi](api.md#openapi)).
-- **The schema of a document** comes from its Rust type alone ([api.md#documents](api.md#documents)). Two of them are committed, because a test of the store reads them: `crates/store/schemas/doctor-1.json` and `sql-1.json`.
+- **The schema of a document** comes from its Rust type alone ([api.md#documents](api.md#documents)). One is committed, because a test of the store reads it: `crates/store/schemas/sql-1.json`.
 
 | Change | Version |
 |---|---|
@@ -757,56 +754,6 @@ From v0.3, when an insert day before today is open, the clean-stop mark `collect
 At v0.1 `doctor` already reports all five invariants, but `reconcile` arrives at v0.2. So at v0.1 two of them, `relays_missing_in_clickhouse` and `identity_sequences_behind_data`, are reported with no repair command: the fix text says "repair: `bigbrotr reconcile` (v0.2)" and that data collected by v0.1 is throwaway ([ROADMAP.md](../../ROADMAP.md)). The exit code is 3, as for any invariant above 0. At v0.1 and v0.2 `doctor` computes the invariants directly (the record is small); the stored per-day results start at v0.3.
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)); the text has the `setup` line of `status` as its last line, and none when every part is set. `doctor` reads the gaps from its own environment, so it names them also before maintain has run, and counts none as a warning or a problem.
-
-<a id="backup"></a>
-<a id="prune"></a>
-## prune
-
-Semantics, refusal rules and the `removed` marker: [config.md#prune](config.md#prune); what each form does to the tables: [data.md#prune](data.md#prune).
-
-```
-bigbrotr prune --before YYYY-MM                       (v0.3)
-bigbrotr prune --import <N>                           (v0.4)
-bigbrotr prune --provenance --before YYYY-MM          (v0.5)
-bigbrotr prune --kinds <list> [--to lean|meta] [--before YYYY-MM]   (v0.5)
-bigbrotr prune --marked --to lean|meta                (v0.5)
-bigbrotr prune --author <hex|npub>                    (v0.5)
-bigbrotr prune --id <ref>                             (v0.5)
-        [--dry-run] [--confirm=<name>]
-        name: the month, the import number, the kinds as typed,
-        "marked", the npub or the id
-```
-
-Three rules hold for every form:
-
-- **What frees space, and when.** `--before` removes whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--kinds <list> --to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--marked` writes a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); `--import`, `--provenance`, `--kinds`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
-- **Pruned periods answer `unknown`, reason `removed`.** Each prune leaves a `removed` marker that the presence rule and the coverage read: a pruned window answers `unknown` with the reason `removed`, never "covered, 0 events" or `absent` ([data.md#presence](data.md#presence)). Sessions and census checks are never pruned.
-- **Statistics keep what was observed.** `prune` and `keep` remove rows from the record and the locators, not from the statistics tables. `prune` prints this; `bigbrotr rebuild <table> --drop-removed` removes them from a table on request ([rebuild](#rebuild)). Two exceptions: after `--author` a statistic names the author only where others do ([data.md#stays-removed](data.md#stays-removed)); and an import is not an observation, so `prune --import N` starts a rebuild of every statistics table without the rows of import N, and the cut of later answers no longer lists N ([statistics.md#rules](statistics.md#rules)).
-
-```
-$ ./bigbrotr prune --before 2025-01 --dry-run
-error: bigbrotr.toml still collects this period: since = "all" asks history for months before 2025-01.
-Deleting them now would let history fetch them again. Move since forward first, then run prune:
-  since = "2025-01-01"
-  then: bigbrotr apply
-Nothing was changed.
-$ echo $?
-2
-```
-
-The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). A prune that has to wait for an import, or for a statement that writes stored rows again ([data.md#no-row-comes-back](data.md#no-row-comes-back)), prints a line that says so; after 300 s (start value) it gives up with exit 1 and says what to do. An `import` beside a prune prints `the import waits for a prune, and goes on when it ends` (test `maintain::prune_waits_for_its_release`).
-
-Each plan has a line `backup`: until when the newest complete backup holds what goes, the days of `[resources] backups` after its start at least, and how much of it no proof has passed, so a person knows if there is a way back (`held` of the document: `id`, `kept_days`, `until_ms`, `partitions`, `unproven`, `damaged`, the parts that failed their last proof; `null` with no backup). A tag keeps a backup for longer: `bigbrotr backup run --tag <name>` before the prune.
-
-The other forms. What an author with no stored event dated up to the removal stays away too, and the plan says so. For one who was removed before, the plan and the result say up to when that held, and that it now holds up to the new removal ([data.md#stays-removed](data.md#stays-removed)).
-
-`--marked --to` lowers for good the events that are deleted, expired or vanished at the end of the last closed day ([data.md#marked-level](data.md#marked-level)). Its plan says which day that is, how many events go by each reason, what stays, when the old rows leave the disk and the backups and how much the compaction writes for it, and that an event which becomes marked later stays whole until the next run. Before the first closed day, and when nothing is left to lower, it says so and writes nothing.
-
-`--import` removes a run that ended and one that stopped, never one that runs: while a process writes import N, the command, a dry run too, exits 1 with the problem `collect-not-stopped` and changes nothing. It does the same while a process writes another import of a folder, which can count on events that go with import N. When such an import M did not end, the plan adds the line `import M did not end: it reads its source again when it goes on` ([data.md#prune-import](data.md#prune-import)). An event stays when any other source has a sighting of it, and also when collect can have received it with no sighting to say so: provenance was `off` on its insert day or on a later day, or a `--provenance` prune of its month came after it ([data.md#prune-import-events](data.md#prune-import-events)). The plan then adds the lines `<n> events stay: collect can have received them with no trace,` and `as provenance was off or pruned since they came`. While provenance is `off`, every event stays, and only the sightings go. After it the same file is a new import with a new number.
-
-`--id` finds its event through `ids`. While the index is incomplete ([data.md#locators](data.md#locators)), an id that it does not find can still be stored, so the command exits 1 with the problem `index-incomplete` ([Exit codes](#exit-codes)): the same prune can succeed later. Its fix names `bigbrotr rebuild ids`, for an index that no rebuild fills now. At the plan, a dry run too, nothing is changed and no row is written. When a rebuild of the index begins after the plan and hides the event from step 1, the detail says that nothing is removed and that the event is still stored, and names its `prune_log` row, which stays `running`. The next prune or start of maintain goes on from there once the index is complete ([data.md#prune-restart](data.md#prune-restart)).
-
-A rewrite (`--import`, `--kinds`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. Each `prune --marked`, a later one too, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 
 <a id="upgrade"></a>

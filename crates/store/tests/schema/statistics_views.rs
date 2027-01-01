@@ -222,8 +222,8 @@ async fn the_counts_the_lists_and_the_ranking() {
     run(
         &db,
         &format!(
-            "INSERT INTO list_span VALUES (3, {b}, {a}, 100, {l1}, 200, {D1}, 1, {D2}, 0), \
-             (3, {zero}, {a}, 100, {l1}, 200, {D1}, 1, {D2}, 0), (3, {zero}, {a}, 200, {l2}, {NONE}, {D2}, 0, {D2}, 0)",
+            "INSERT INTO list_span VALUES (3, {b}, {a}, 100, {l1}, 200, {D1}, {D2}, 0), \
+             (3, {zero}, {a}, 100, {l1}, 200, {D1}, {D2}, 0), (3, {zero}, {a}, 200, {l2}, {NONE}, {D2}, {D2}, 0)",
             a = key(0xa1),
             b = key(0xb0),
             l1 = key(0x11),
@@ -234,9 +234,9 @@ async fn the_counts_the_lists_and_the_ranking() {
     let spans = |as_of: &str| {
         let (a, l1, l2) = (hex(0xa1), hex(0x11), hex(0x22));
         [
-            format!("{} {a} 100 200 {l1} 2026-11-03 true {as_of}", hex(0xb0)),
-            format!("\\N {a} 100 200 {l1} 2026-11-03 true {as_of}"),
-            format!("\\N {a} 200 \\N {l2} 2026-11-04 false {as_of}"),
+            format!("{} {a} 100 200 {l1} 2026-11-03 {as_of}", hex(0xb0)),
+            format!("\\N {a} 100 200 {l1} 2026-11-03 {as_of}"),
+            format!("\\N {a} 200 \\N {l2} 2026-11-04 {as_of}"),
         ]
     };
     assert_eq!(
@@ -249,10 +249,10 @@ async fn the_counts_the_lists_and_the_ranking() {
     run(
         &db,
         &format!(
-            "INSERT INTO list_span VALUES (10000, {m}, {one}, 100, {one}, {NONE}, {D1}, 1, {D2}, 0), \
-             (10000, {m}, {two}, 100, {two}, {NONE}, {D1}, 1, {D2}, 0), \
-             (10000, {m}, {three}, 100, {three}, 200, {D1}, 1, {D2}, 0), \
-             (10000, {m}, {four}, 100, {four}, {NONE}, {D1}, 1, {D2}, 1)",
+            "INSERT INTO list_span VALUES (10000, {m}, {one}, 100, {one}, {NONE}, {D1}, {D2}, 0), \
+             (10000, {m}, {two}, 100, {two}, {NONE}, {D1}, {D2}, 0), \
+             (10000, {m}, {three}, 100, {three}, 200, {D1}, {D2}, 0), \
+             (10000, {m}, {four}, 100, {four}, {NONE}, {D1}, {D2}, 1)",
             m = key(9),
             one = key(1),
             two = key(2),

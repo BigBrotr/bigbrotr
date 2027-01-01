@@ -83,9 +83,6 @@ pub struct StatusDoc {
     pub sightings: Sightings,
     /// The import that started last; null with none.
     pub imported: Option<Imported>,
-    /// The action of `bigbrotr prune` or `keep` that has not ended, of several the first; null with none, and while
-    /// ClickHouse does not answer.
-    pub prune: Option<OpenPrune>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     /// What the network carries of new connections, once it carried less than the configuration asks for; null while
@@ -224,10 +221,10 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-// docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause.
+// docs/spec/flow.md#disk.
 /// `late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the
 /// role gives no sign of life. `paused`: collect with every live subscription closed, at the collection guard or while a
-/// prune runs. An open list.
+/// migration runs. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {
@@ -256,8 +253,7 @@ pub struct CollectStatus {
     pub config_applied: Option<bool>,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
-    /// `chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;
-    /// null while nothing is known to hold collect.
+    /// `chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.
     pub held_by: Option<String>,
     pub relays: CollectRelays,
     pub ingest: Ingest,
@@ -395,17 +391,6 @@ pub struct Imported {
     pub events: u64,
     /// Every row of the source was good; null before the end.
     pub ok: Option<bool>,
-}
-
-// docs/spec/data.md#prune-restart.
-/// An action that takes a part out of the record. It runs, or it stopped in the middle, and maintain goes on with it: until
-/// its end an answer can hold a part of what it removes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct OpenPrune {
-    /// Its form, never what it removes: `months` (`--before`), `keep`, `kind`, `level`, `author`, `id` or
-    /// `import`.
-    pub what: String,
-    pub started_ms: i64,
 }
 
 /// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its
@@ -919,8 +904,6 @@ pub struct Ingest {
     pub received_per_s: f64,
     /// The share of the received events of known ids that the dedupe map answered.
     pub dedupe_hit_share: f64,
-    /// Bodies already written that the dedupe map did not recognize.
-    pub repeated_bodies_share: f64,
 }
 
 /// What the last look at the engines says of history.

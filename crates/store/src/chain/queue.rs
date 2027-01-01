@@ -6,7 +6,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use bigbrotr_core::Level;
 use futures_util::Stream;
 use tokio::sync::{mpsc, watch};
 
@@ -91,7 +90,6 @@ impl Rows {
         let lane = lane_of(&item);
         if let Item::Copy(a, seen, _) = &item
             && !matches!(seen, Seen::Known { .. })
-            && a.level() != Level::Skip
         {
             self.bodies.enter(lane, &a.event().id);
         }
@@ -124,7 +122,7 @@ impl Rows {
 /// `checks` rows of collect.
 fn lane_of(item: &Item) -> Lane {
     match item {
-        Item::Copy(.., permit) | Item::Raised(.., permit) => Lane::of_pool(permit.kind()),
+        Item::Copy(.., permit) => Lane::of_pool(permit.kind()),
         Item::Reading(r) if r.is_live() => Lane::Live,
         Item::Reading(..)
         | Item::Change(..)

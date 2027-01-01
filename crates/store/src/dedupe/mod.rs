@@ -4,7 +4,7 @@
 //!
 //! The steps of one copy, in the admission stage of collect: `admit` takes the fingerprint of `lookup` as its
 //! closure; a `Known` copy goes to `enter`; an `Unsure` one goes to the known read, or to the chain when it is live, then
-//! to `stored` when its body is and to `enter` when it is not. A copy of a kind at level `skip` goes to `skip`: no body
+//! to `stored` when its body is and to `enter` when it is not. A copy of an event that is not kept goes to `skip`: no body
 //! of it is stored, so it is never known, but a reading by NIP-77 does not fetch it again while the map holds its id.
 
 pub mod fallback;
@@ -206,7 +206,7 @@ impl Recent {
         Seen::New
     }
 
-    /// A copy of a kind at level `skip`: its id enters as `skipped`, so a reading by NIP-77 does not fetch it again. The
+    /// A copy of an event that is not kept: its id enters as `skipped`, so a reading by NIP-77 does not fetch it again. The
     /// signature is not checked (a skipped kind is counted before any check), but the id must be the SHA-256 of the
     /// content, kind included: else a relay could name the id of a kept event under a skipped kind and hide it from
     /// NIP-77. False, and nothing enters, when it is not. An id that the map knows stays known.

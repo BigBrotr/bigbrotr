@@ -9,9 +9,10 @@
 
 use std::cell::Cell;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, Received, RelayId, parse};
+use bigbrotr_core::{EventId, Method, Received, RelayId, parse};
 use libfuzzer_sys::fuzz_target;
 use sha2::{Digest, Sha256};
 
@@ -99,7 +100,7 @@ fn run(data: &[u8], fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>) -> Result
     };
     admit(
         &received,
-        &KindPolicy::all(Level::Full),
+        &Rule::all(),
         MAX_EVENT_SIZE,
         fingerprint,
     )

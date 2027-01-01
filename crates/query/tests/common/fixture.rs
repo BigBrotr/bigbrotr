@@ -24,7 +24,7 @@ pub(crate) struct Ev {
     pub(crate) pubkey: &'static str,
     pub(crate) kind: u16,
     pub(crate) created_at: u64,
-    pub(crate) level: &'static str,
+    pub(crate) has_text: bool,
     pub(crate) tags: Vec<Vec<String>>,
 }
 
@@ -68,11 +68,7 @@ pub(crate) fn bodies() -> Vec<Ev> {
             pubkey: authors[i % 4],
             kind,
             created_at: T0 + u64::try_from(i / 3).unwrap(),
-            level: match i {
-                6 => "lean",
-                8 => "meta",
-                _ => "full",
-            },
+            has_text: ![6, 8].contains(&i),
             tags,
         });
     }
@@ -82,7 +78,7 @@ pub(crate) fn bodies() -> Vec<Ev> {
             pubkey: A2,
             kind: 1,
             created_at: T0 + 100,
-            level: "full",
+            has_text: true,
             tags: vec![tag(&["t", "nostr"])],
         });
     }
@@ -92,7 +88,7 @@ pub(crate) fn bodies() -> Vec<Ev> {
             pubkey: A3,
             kind: 1,
             created_at,
-            level: "full",
+            has_text: true,
             tags: vec![tag(&["t", "nostr"])],
         });
     }
@@ -101,30 +97,6 @@ pub(crate) fn bodies() -> Vec<Ev> {
 
 pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-/// The tags of an event at `meta` (docs/spec/data.md#levels).
-fn kept(e: &Ev) -> String {
-    let names: &[&str] = match e.kind {
-        30000..=39999 => &["d", "expiration"],
-        _ => &["expiration"],
-    };
-    let first = |name: &&str| e.tags.iter().find(|t| t.first().is_some_and(|n| n == name));
-    let tags: Vec<String> = names
-        .iter()
-        .filter_map(first)
-        .map(|t| {
-            format!(
-                "[{}]",
-                t.iter()
-                    .take(2)
-                    .map(|v| quote(v))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
-        .collect();
-    format!("[{}]", tags.join(", "))
 }
 
 pub(crate) fn insert_events(rows: &[Ev]) -> String {
@@ -136,24 +108,20 @@ pub(crate) fn insert_events(rows: &[Ev]) -> String {
                 .iter()
                 .map(|t| format!("[{}]", t.iter().map(|v| quote(v)).collect::<Vec<_>>().join(", ")))
                 .collect();
-            let (tags, content) = match e.level {
-                "meta" => (kept(e), ""),
-                "lean" => (format!("[{}]", tags.join(", ")), ""),
-                _ => (format!("[{}]", tags.join(", ")), "text"),
-            };
+            let content = if e.has_text { "text" } else { "" };
             format!(
-                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), {tags}, '{content}', 4, '{}', {INS})",
-                e.kind, e.pubkey, e.created_at, e.id, e.id, e.level
+                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), [{}], '{content}', 4, {INS})",
+                e.kind, e.pubkey, e.created_at, e.id, e.id, tags.join(", ")
             )
         })
         .collect();
     format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
         rows.join(", ")
     )
 }
 
-/// The fixture: the bodies (one of them twice, in two parts, and the lean body raised to full in a later part), the
+/// The fixture: the bodies (one of them twice, in two parts), the
 /// relays 1 to 4 with 3 an alias of 1 in the relay map, a sighting of each body on relay 4 and on some of 1, 2 and 3,
 /// and every locator.
 pub(crate) async fn fixture() -> TempDb {
@@ -161,9 +129,6 @@ pub(crate) async fn fixture() -> TempDb {
     let bodies = bodies();
     run(&db, &insert_events(&bodies)).await;
     run(&db, &insert_events(&bodies[5..6])).await;
-    let mut raised = bodies[6].clone();
-    raised.level = "full";
-    run(&db, &insert_events(&[raised])).await;
     run(
         &db,
         "INSERT INTO relay_urls (id, url, network, host, discovered_at, discovered_source) VALUES \

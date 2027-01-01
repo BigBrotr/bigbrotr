@@ -57,7 +57,7 @@ pub const TABLES: &[Table] = &[
     ch("tray_copy_changes", Again, Some("pubkey8")),
     ch("tray_readings", Again, None),
     ch("not_read", Whole, None),
-    ch("undone_events", Again, Some("pubkey")),
+    ch("undone_events", Whole, Some("pubkey")),
     ch("ids", Again, Some("pk4")),
     ch("lists", Again, Some("pk4")),
     ch("by_arrival", Again, Some("pk4")),
@@ -80,8 +80,6 @@ pub const TABLES: &[Table] = &[
     // What was done here.
     ch("config_log", Whole, None),
     ch("imports", Whole, None),
-    ch("prune_log", Whole, None),
-    ch("prune_keys", Again, Some("pubkey")),
     ch("derived_state", Again, None),
     ch("kinds", Again, None),
     // The counts. Nobody can count again what a rule took from the record.
@@ -167,12 +165,10 @@ pub const TABLES: &[Table] = &[
     pg("migration_announce", Whole),
     pg("alert_state", Whole),
     pg("status_hour", Whole),
-    pg("richer_rows", Whole),
     pg("invariant_day", Whole),
     // Of a process that runs.
     pg("restoring", Again),
     pg("open_epoch", Again),
-    pg("open_body", Again),
     pg("epoch_journal", Again),
     pg("live_journal", Again),
     pg("collect_start", Again),

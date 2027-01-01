@@ -405,7 +405,7 @@ async fn unfinished(store: &Store, target: &Target, statement: &str) -> Result<u
 }
 
 /// `<head> WHERE … <tail>` over the mutations of `statement` that are not done. The command says which they are: a
-/// mutation of another statement, such as the `DELETE` of a prune, is never one of them.
+/// mutation of another statement, such as the `DELETE` of a removal, is never one of them.
 fn of_statement(store: &Store, target: &Target, statement: &str, head: &str, tail: &str) -> Query {
     let ours = COMMAND.replace("command", "formatQuerySingleLine(?)");
     store

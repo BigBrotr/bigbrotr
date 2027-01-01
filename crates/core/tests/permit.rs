@@ -15,10 +15,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Wake, Waker};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::metrics::PermitMetrics;
 use bigbrotr_core::permit::{NoPermit, Permit, Pool, PoolKind};
 use bigbrotr_core::verify::{Check, admit};
-use bigbrotr_core::{KindPolicy, Level, Method, Received, RelayId};
+use bigbrotr_core::{Method, Received, RelayId};
 use common::{MAX_EVENT_SIZE, Signer};
 use prometheus_client::registry::Registry;
 use proptest::prelude::*;
@@ -388,7 +389,7 @@ fn copy(raw: &str, method: Method, permit: Permit) -> Received {
 fn admitted_copy_permit_returns_every_pool_to_zero() {
     let pool = Pool::new(100_000, 100_000, 10_000);
     pool.let_history(true);
-    let policy = KindPolicy::all(Level::Full);
+    let rule = Rule::all();
     let signer = Signer::new(9);
     let raw = signer.sign(
         1_765_000_000,
@@ -409,7 +410,7 @@ fn admitted_copy_permit_returns_every_pool_to_zero() {
         len,
         "the received size, before parsing"
     );
-    let admitted = admit(&live, &policy, MAX_EVENT_SIZE, |_| None).unwrap();
+    let admitted = admit(&live, &rule, MAX_EVENT_SIZE, |_| None).unwrap();
     assert_eq!(admitted.check(), Check::Full);
     let row = u64::try_from(admitted.event().canonical_size()).unwrap();
     let mut new_body = live.permit;
@@ -426,7 +427,7 @@ fn admitted_copy_permit_returns_every_pool_to_zero() {
         "a split takes nothing more"
     );
     let fingerprint = admitted.fingerprint();
-    let again = admit(&known, &policy, MAX_EVENT_SIZE, |_| Some(fingerprint)).unwrap();
+    let again = admit(&known, &rule, MAX_EVENT_SIZE, |_| Some(fingerprint)).unwrap();
     assert_eq!(again.check(), Check::Fingerprint);
     let mut known_row = known.permit;
     known_row.shrink_to(KNOWN_ROW);
@@ -441,7 +442,7 @@ fn admitted_copy_permit_returns_every_pool_to_zero() {
         Method::Req,
         pool.try_take(PoolKind::History, left + 1).unwrap(),
     );
-    assert!(admit(&bad, &policy, MAX_EVENT_SIZE, |_| None).is_err());
+    assert!(admit(&bad, &rule, MAX_EVENT_SIZE, |_| None).is_err());
     drop(bad);
     assert_eq!(
         pool.in_use(PoolKind::History),
@@ -464,7 +465,7 @@ fn hostile_frame_permit_is_its_received_size_and_comes_back_once() {
     let pool = Pool::new(4 * 1024 * 1024, 4 * 1024 * 1024, 0);
     pool.let_history(true);
     let guard = pool.try_take(PoolKind::Live, 7).unwrap();
-    let policy = KindPolicy::all(Level::Full);
+    let rule = Rule::all();
     let whole = Signer::new(4).sign(1_765_000_000, 1, &[], "a long text that the cut leaves out");
     let cut = &whole[..whole.len() / 2];
     let big = Signer::new(4).sign(
@@ -481,7 +482,7 @@ fn hostile_frame_permit_is_its_received_size_and_comes_back_once() {
             pool.try_take(PoolKind::Live, len).unwrap(),
         );
         assert_eq!(r.permit.bytes(), len, "the received size");
-        assert!(admit(&r, &policy, MAX_EVENT_SIZE, |_| None).is_err());
+        assert!(admit(&r, &rule, MAX_EVENT_SIZE, |_| None).is_err());
         drop(r);
         assert_eq!(
             pool.in_use(PoolKind::Live),
@@ -526,7 +527,7 @@ fn received_permit_comes_back_once_on_every_path() {
 
     // The permit leaves the `Received` and travels on; the rest of the `Received` drops first.
     let r = take();
-    let admitted = admit(&r, &KindPolicy::all(Level::Full), MAX_EVENT_SIZE, |_| None).unwrap();
+    let admitted = admit(&r, &Rule::all(), MAX_EVENT_SIZE, |_| None).unwrap();
     let permit = r.permit;
     assert_eq!(
         pool.in_use(PoolKind::Live),

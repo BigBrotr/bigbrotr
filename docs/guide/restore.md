@@ -4,7 +4,7 @@ A restore fills **empty** databases from a backup. It never joins an installatio
 be damaged by it.
 
 It brings back everything up to the end of the day before the backup, and what the backup saw of its own day. What came after
-it, the relays give again, with a new time as the first sighting.
+it, the relays give again, with a new time as the first sighting. What you removed since stays away.
 
 ## On a new host { #new-host }
 
@@ -68,7 +68,7 @@ installations never publish under one name. Turn it on again in `bigbrotr.toml` 
 
 ### What you removed
 
-What you deleted with `prune` stays deleted, also when you go back to a night before it: it goes again while the events come
+What you took out with `remove` stays away, also when you go back to a night before it: it goes again while the events come
 back.
 
 ## Rehearse it once { #rehearsal }

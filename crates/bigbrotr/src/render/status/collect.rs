@@ -614,16 +614,10 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         let i = &c.ingest;
         s.row(
             "dedupe",
-            &[
-                vec![format!(
-                    "answered by the dedupe map {}",
-                    percent(i.dedupe_hit_share)
-                )],
-                vec![format!(
-                    "repeated bodies {:.2} %",
-                    i.repeated_bodies_share * 100.0
-                )],
-            ],
+            &[vec![format!(
+                "answered by the dedupe map {}",
+                percent(i.dedupe_hit_share)
+            )]],
         );
     }
     memory(s, doc, style);

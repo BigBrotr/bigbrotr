@@ -4,14 +4,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{
-    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
-};
+use bigbrotr_core::{Access, Event, EventId, Kind, KindRuns, Method, Received, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::migrations::Target;
@@ -52,7 +51,7 @@ fn copy(e: &Event, relay: RelayId, method: Method, recv_ms: i64) -> Admitted {
         recv_ms,
         permit: permit.unwrap(),
     };
-    admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
+    admit(&received, &Rule::all(), 1 << 20, |_| None).unwrap()
 }
 
 /// The copies of `relay` in `window`, the newest first.
@@ -481,7 +480,7 @@ async fn an_event_is_where_its_last_change_says() {
     db.clickhouse().query(&lost).execute().await.unwrap();
     for (relay, want) in [
         (0, word("no_longer_found", "", "unexplained")),
-        (1, word("not_checked", "not_provable", "")),
+        (1, word("not_checked", "lost", "")),
     ] {
         assert_eq!(answer(&db, relay, e, later).await, want, "relay {relay}");
     }
@@ -734,8 +733,7 @@ struct Piece {
 }
 
 // Property: a look says nothing of what was lost since, by kind and by time, and says all the rest: to whoever asks how much was
-// read, and to collect, which reads it again, but for a month that an operator removed. One that began behind the loss says
-// all. Source of truth: each loss and each look asked for each day and kind here.
+// read, and to collect, which reads it again. One that began behind the loss says all. Source of truth: each loss and each look asked for each day and kind here.
 #[tokio::test]
 async fn a_look_says_nothing_of_what_was_lost() {
     type Runs = &'static [(u16, u16)];
@@ -744,8 +742,6 @@ async fn a_look_says_nothing_of_what_was_lost() {
     const ALL: Runs = &[(0, 65_535)];
     const AGES: Runs = &[(1, 2), (4, 4), (6, 61), (63, 10_001), (10_003, 65_535)];
     const KINDS: [u16; 6] = [0, 1, 7, 8, 62, 30_000];
-    // May 2020, in days since January 2020.
-    const MAY: (u64, u64) = (121, 152);
     let day = |n: u64| 1_577_836_800 + n * 86_400;
     let at = |hour: i64| NOON + hour * HOUR;
     let losses: [Loss; 6] = [
@@ -795,23 +791,15 @@ async fn a_look_says_nothing_of_what_was_lost() {
         rows.collect::<Vec<_>>().join(", ")
     );
     db.clickhouse().query(&sql).execute().await.unwrap();
-    let by_hand = format!(
-        "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
-         (1, now64(3), 'months', '[202005]', 'done', fromUnixTimestamp64Milli({}))",
-        at(3)
-    );
-    db.clickhouse().query(&by_hand).execute().await.unwrap();
-
     let is_in = |runs: Runs, kind: u16| runs.iter().any(|(a, b)| (*a..=*b).contains(&kind));
-    let says = |with_hand: bool| {
+    let wanted = {
         let mut says = BTreeSet::new();
         for (relay, ((a, b), kinds, hour)) in (1_u32..).zip(&looks) {
             for (day, kind) in (*a..*b).flat_map(|d| KINDS.map(|k| (d, k))) {
                 let lost = losses.iter().any(|((a, b), kinds, (from, until))| {
                     (*a..*b).contains(&day) && is_in(kinds, kind) && from <= hour && hour <= until
                 });
-                let removed = (MAY.0..MAY.1).contains(&day) && is_in(AGES, kind) && *hour <= 3;
-                if is_in(kinds, kind) && !lost && !(with_hand && removed) {
+                if is_in(kinds, kind) && !lost {
                     says.insert((relay, day, kind));
                 }
             }
@@ -833,7 +821,7 @@ async fn a_look_says_nothing_of_what_was_lost() {
     let rows: Vec<Piece> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     let rows = rows.into_iter();
     let rows = rows.map(|p| (p.relay_url_id, p.created_from, p.created_to, p.kinds));
-    assert_eq!(days(rows.collect()), says(true));
+    assert_eq!(days(rows.collect()), wanted);
 
     let lost = presence::lost(db.store()).await.unwrap();
     assert_eq!(lost.len(), 5, "the floor is one row: {lost:?}");
@@ -843,5 +831,5 @@ async fn a_look_says_nothing_of_what_was_lost() {
         LookedAt::Read { window, .. } => (l.relay.0, window.t_from, window.t_to, l.kinds),
         LookedAt::Heard { .. } => panic!("no live look is here"),
     });
-    assert_eq!(days(pieces.collect()), says(false));
+    assert_eq!(days(pieces.collect()), wanted);
 }

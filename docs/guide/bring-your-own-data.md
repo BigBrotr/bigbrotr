@@ -2,7 +2,7 @@
 
 You have Nostr events that another program collected. `bigbrotr import` puts them into the record of an installation.
 They keep their source: every copy has the number of its import, never that of a relay that this installation read, and
-`bigbrotr prune --import 1` takes import 1 out again.
+`bigbrotr remove import 1` takes import 1 out again.
 
 ## Events alone
 
@@ -81,7 +81,7 @@ COPY (
     FROM (SELECT id, url, epoch_ms(min(noticed_at)) AS first, epoch_ms(max(noticed_at)) AS last
           FROM 'copy_changes/*.parquet' WHERE import_id IS NULL AND change_number % 2 = 0 GROUP BY id, url)
     GROUP BY id) AS c USING (id)
-  WHERE e.level = 'full'
+  WHERE e.content IS NOT NULL
 ) TO 'lines.jsonl.zst' (FORMAT json, COMPRESSION zstd);
 ```
 
@@ -94,7 +94,7 @@ there      6,776,751 events before
 relays     14,220,871 copies that the lines name, kept as the word of this import
 refused    1,201: the id is not that of the event: something was changed, or its text is missing
            the lines are in rejects/1.jsonl
-undo       bigbrotr prune --import 1
+undo       bigbrotr remove import 1
 ```
 
 A wrong line stops nothing: it is left out, and the command ends with exit code 3.
@@ -104,7 +104,7 @@ A wrong line stops nothing: it is left out, and the command ends with exit code 
 | the id is not that of the event, the signature is wrong | It is not the event that its author signed. Often a program changed the content or the tags: import what the relay sent |
 | a field of a wrong form | Look at the line in `rejects/1.jsonl`: an id in capitals, or tags that are a text |
 | left out: no relay, or a time that cannot be | The URL names no public relay (`localhost`, an address of a home network), or the last time is before the first, or still to come |
-| not kept | `kinds` in `[keep]` of your `bigbrotr.toml` leaves the kind out, or a person removed the event with `bigbrotr prune` |
+| not kept | `kinds` in `[keep]` of your `bigbrotr.toml` leaves the kind out, or a person removed the event or its author with `bigbrotr remove` |
 
 ## Who says so
 

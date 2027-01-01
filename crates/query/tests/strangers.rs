@@ -1,5 +1,5 @@
 //! What a stranger can make to look like an event of another: a pubkey or an id with the same first four bytes takes some
-//! minutes of trying. And the rows that a stop or a richer copy leaves twice. Each answer is that of the rows written here.
+//! minutes of trying. And the rows that a stop leaves twice. Each answer is that of the rows written here.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -40,13 +40,13 @@ async fn write(db: &TempDb, rows: &[Row<'_>]) {
         .iter()
         .map(|row| {
             format!(
-                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('0a', 64)), {}, '', 0, 'full', {INS})",
+                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('0a', 64)), {}, '', 0, {INS})",
                 row.kind, row.pubkey, row.at, row.id, row.tags
             )
         })
         .collect();
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
         rows.join(", ")
     );
     run(db, &sql).await;

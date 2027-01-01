@@ -244,7 +244,7 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
         (
             "list_span",
             format!(
-                "SELECT kind, {}, {}, toInt64(valid_from) - {T}, {}, {}, tags_known FROM list_span FINAL WHERE is_void = 0 \
+                "SELECT kind, {}, {}, toInt64(valid_from) - {T}, {}, {} FROM list_span FINAL WHERE is_void = 0 \
                  ORDER BY kind, target, author, valid_from, list",
                 key("target"),
                 key("author"),
@@ -253,19 +253,19 @@ fn answers() -> Vec<(&'static str, String, [Vec<&'static str>; 2])> {
             ),
             [
                 vec![
-                    "3 00 aa 400 04 open 1",
-                    "3 bb aa 400 04 open 1",
-                    "3 cc aa 400 04 open 1",
+                    "3 00 aa 400 04 open",
+                    "3 bb aa 400 04 open",
+                    "3 cc aa 400 04 open",
                 ],
                 vec![
-                    "3 00 aa 400 04 86600 1",
-                    "3 00 aa 86600 0a open 1",
-                    "3 bb aa 400 04 86600 1",
-                    "3 cc aa 400 04 open 1",
-                    "10000 00 bb 87000 0e open 1",
-                    "10000 00 bb 87000 0f 87000 1",
-                    "10000 aa bb 87000 0f 87000 1",
-                    "10000 cc bb 87000 0e open 1",
+                    "3 00 aa 400 04 86600",
+                    "3 00 aa 86600 0a open",
+                    "3 bb aa 400 04 86600",
+                    "3 cc aa 400 04 open",
+                    "10000 00 bb 87000 0e open",
+                    "10000 00 bb 87000 0f 87000",
+                    "10000 aa bb 87000 0f 87000",
+                    "10000 cc bb 87000 0e open",
                 ],
             ],
         ),
@@ -346,8 +346,8 @@ async fn arrives(db: &TempDb, day: u64) {
         ch(
             db,
             &format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, tags, level, insert_day) \
-                 VALUES ({kind}, unhex(repeat('{author}', 32)), {at}, unhex(repeat('{id}', 32)), {tags}, 'full', {day})"
+                "INSERT INTO events (kind, pubkey, created_at, id, tags, insert_day) \
+                 VALUES ({kind}, unhex(repeat('{author}', 32)), {at}, unhex(repeat('{id}', 32)), {tags}, {day})"
             ),
         )
         .await;

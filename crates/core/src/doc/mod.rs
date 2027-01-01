@@ -79,7 +79,7 @@ pub use relay::{
     RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, Removals, RetentionEntry, RuleError, ScopeCounts, SeenOnNoOther,
-    SslCheck, Vantage, WriteProbe, YesNoUnknown, refuses_live, without_tags,
+    SslCheck, Vantage, WriteProbe, YesNoUnknown, refuses_live,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
@@ -89,11 +89,10 @@ pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
     CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
     HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
-    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending,
-    PresentLeft, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
-    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, every_key_required,
-    wrong_clock_s,
+    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, Pending, PresentLeft,
+    RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap,
+    SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, every_key_required, wrong_clock_s,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

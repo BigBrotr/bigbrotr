@@ -2,12 +2,12 @@
 //! `queued` row (the index `job_queued`), so two writers at once queue one row and neither fails. The newest row of a
 //! name is the one with the largest id.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::FailedWhy;
-use bigbrotr_core::{RelayId, Window, clock, unix_ms};
+use bigbrotr_core::{RelayId, Window, clock};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 
@@ -23,7 +23,7 @@ pub(crate) const COMPACT: &str = "compact";
 /// when the last run left none.
 pub(crate) const WAITS_SINCE: &str = "waits_since";
 
-/// One row for each `prune --import` whose import had counted another number than the events that went (`uncount`).
+/// One row for each import that was undone, below zero: the events that went with it (`went`).
 pub(crate) const RECOUNT: &str = "recount";
 /// The first part of the name of a row of `relay sync` (docs/spec/collect.md#relay-sync): `sync:<relay id>:<from>-<to>`.
 const SYNC: &str = "sync:";
@@ -269,81 +269,29 @@ pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, 
     Ok(runs)
 }
 
-/// The import of a folder, which brings every event before the first copy; a block of a file of events holds both
-/// (docs/spec/data.md#import).
-const OF_A_FOLDER: &str = "name LIKE 'import:%' \
-     AND NOT starts_with(coalesce(checkpoint -> 'source' ->> 'name', ''), 'jsonl:')";
-
-/// The imports of a folder that did not end, in the order of their ids, each running now or stopped: such a run can count
-/// on an event with no copy of its own yet.
-pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
-    let at = "read the imports of a folder that did not end";
-    let mut runs = Vec::new();
-    for row in c
-        .query(
-            &format!("SELECT name FROM job WHERE {OF_A_FOLDER} AND state = 'running'"),
-            &[],
-        )
-        .await
-        .map_err(pg_error(at))?
-    {
-        if let BodyWriter::Import(run) = get(&row, 0, at)? {
-            runs.push(run);
-        }
-    }
-    runs.sort_unstable();
-    Ok(runs)
-}
-
-/// The import that started first of those that did not end, and the insert day of its start: from it on such a run can
-/// have written events with no copy. `folders`: of the imports of a folder alone, whose events have none while the
-/// run stands; a block of a file lacks them only where it was cut. `None` with no such run.
-pub async fn first_unended(
-    c: &impl GenericClient,
-    folders: bool,
-) -> Result<Option<(BodyWriter, i32)>, Error> {
+/// The import that started first of those that did not end, and the insert day of its start: its cut block can have events
+/// with no copy. `None` with no such import.
+pub async fn first_unended(c: &impl GenericClient) -> Result<Option<(BodyWriter, i32)>, Error> {
     let at = "read the imports that did not end";
-    let of = if folders {
-        OF_A_FOLDER
-    } else {
-        "name LIKE 'import:%'"
-    };
-    let sql = format!(
-        "SELECT name, floor(extract(epoch FROM started) / 86400)::integer FROM job \
-         WHERE {of} AND state IN ('running', 'failed') AND started IS NOT NULL ORDER BY started LIMIT 1"
-    );
-    let row = c.query_opt(&sql, &[]).await.map_err(pg_error(at))?;
+    let sql = "SELECT name, floor(extract(epoch FROM started) / 86400)::integer FROM job \
+               WHERE name LIKE 'import:%' AND state IN ('running', 'failed') AND started IS NOT NULL ORDER BY started LIMIT 1";
+    let row = c.query_opt(sql, &[]).await.map_err(pg_error(at))?;
     row.map(|r| Ok((get(&r, 0, at)?, get(&r, 1, at)?)))
         .transpose()
-}
-
-/// Sets the runs of `open_folders` `failed`: each reads its source from the start when it goes on (`Store::import`), so an
-/// event that is removed now comes back with it.
-pub async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
-    c.execute(
-        &format!(
-            "UPDATE job SET state = 'failed', ended = $1 WHERE {OF_A_FOLDER} AND state = 'running'"
-        ),
-        &[&clock::now()],
-    )
-    .await
-    .map_err(pg_error("set the open imports back to their start"))?;
-    Ok(())
 }
 
 /// What the job row of an import run says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportRow {
     /// `running` also when the process of the run went before its end; `failed` when it reads its source again
-    /// (`start_over`).
+    /// (`import_is_undone`).
     pub state: State,
     /// `imports.source`; `None` for a run that wrote no checkpoint yet.
     pub source: Option<String>,
     pub started: Option<SystemTime>,
 }
 
-/// The job row of the import run `run`; `None` for a number that no run has, and for a run that `prune --import`
-/// removed.
+/// The job row of the import run `run`; `None` for a number that no run has.
 pub async fn import(c: &impl GenericClient, run: NonZeroU16) -> Result<Option<ImportRow>, Error> {
     let at = "read the job row of an import";
     let row = c
@@ -408,100 +356,66 @@ pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, E
     .transpose()
 }
 
-/// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
-/// the same source is then a new run (docs/spec/data.md#prune). The new events that it counted go into the row `recount`
-/// of the prune `id`, and `uncount` takes those off that went. A second call for the same prune changes nothing.
-pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> Result<(), Error> {
+/// A block of the import `run` that was cut, and that somebody finished from the tray, brought `new` events. The run reads
+/// that block again when it goes on, and finds them stored: the key `finished` tells it that they are its own.
+pub(crate) async fn finished(
+    c: &impl GenericClient,
+    run: NonZeroU16,
+    new: u64,
+) -> Result<(), Error> {
+    let sql = "UPDATE job SET checkpoint = checkpoint || jsonb_build_object( \
+                 'new', (checkpoint ->> 'new')::bigint + $2::bigint, \
+                 'finished', coalesce((checkpoint ->> 'finished')::bigint, 0) + $2::bigint) WHERE name = $1";
+    let name = BodyWriter::Import(run).to_string();
+    let done = c.execute(sql, &[&name, &bigint(new)]).await;
+    done.map(drop)
+        .map_err(pg_error("count the events of a cut block"))
+}
+
+/// What `finished` counted and no block of the import has taken up.
+pub(crate) async fn finished_of(c: &impl GenericClient, id: i64) -> Result<u64, Error> {
+    let at = "read what a cut block left";
+    let sql = "SELECT coalesce((checkpoint ->> 'finished')::bigint, 0) FROM job WHERE id = $1";
+    let row = c.query_one(sql, &[&id]).await.map_err(pg_error(at))?;
+    get(&row, 0, at).map(|n: i64| u64::try_from(n).unwrap_or(0))
+}
+
+fn bigint(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Takes the `n` events that went with an undone import out of the number of those that the record got. Once for a removal,
+/// also when it begins again: what a copy brought back was not counted when it came.
+pub async fn went(c: &impl GenericClient, removal: i32, n: u64) -> Result<(), Error> {
+    let n = bigint(n);
     c.execute(
-        "WITH gone AS (DELETE FROM job WHERE name = $1 RETURNING checkpoint), \
-           counted AS (SELECT coalesce(sum((checkpoint ->> 'new')::bigint), 0)::bigint AS n FROM gone) \
-         INSERT INTO job (name, args, state, started, ended) \
-         SELECT $2, jsonb_build_object('events', n, 'prune', $3::text), 'done', $4::timestamptz, $4::timestamptz FROM counted \
-         WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $2 AND args ->> 'prune' = $3::text)",
-        &[
-            &BodyWriter::Import(run).to_string(),
-            &RECOUNT,
-            &id.to_string(),
-            &clock::now(),
-        ],
-    )
-    .await
-    .map_err(pg_error("delete the job row of an import"))?;
-    Ok(())
-}
-
-/// A delete of `n` events of the partition `p` by the prune of an import, with `absent` of its keys not here before it and
-/// no part of a data version above `top`.
-pub struct Going {
-    pub p: u32,
-    pub n: u64,
-    pub absent: u64,
-    pub top: u64,
-}
-
-/// Before the delete `going`: when the prune `id` stops in it, the next start knows by these numbers whether it ran.
-pub async fn goes(c: &impl GenericClient, id: u64, going: Going) -> Result<(), Error> {
-    let of = [u64::from(going.p), going.n, going.absent, going.top];
-    let of = of.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
-    c.execute(
-        "UPDATE job SET args = args || jsonb_build_object('going', to_jsonb($3::bigint[])) \
-         WHERE name = $1 AND args ->> 'prune' = $2",
-        &[&RECOUNT, &id.to_string(), &of.as_slice()],
-    )
-    .await
-    .map_err(pg_error("name the events that go with an import"))?;
-    Ok(())
-}
-
-/// The delete in which the prune `id` stopped: no `uncount` came after its `goes`.
-pub async fn going(c: &impl GenericClient, id: u64) -> Result<Option<Going>, Error> {
-    let at = "read the events that go with an import";
-    let row = c
-        .query_opt(
-            "SELECT (args -> 'going' ->> 0)::bigint, (args -> 'going' ->> 1)::bigint, (args -> 'going' ->> 2)::bigint, \
-               (args -> 'going' ->> 3)::bigint FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND args ? 'going'",
-            &[&RECOUNT, &id.to_string()],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    row.map(|r| {
-        let of: [i64; 4] = [
-            get(&r, 0, at)?,
-            get(&r, 1, at)?,
-            get(&r, 2, at)?,
-            get(&r, 3, at)?,
-        ];
-        let [p, n, absent, top] = of.map(|n| u64::try_from(n).unwrap_or(0));
-        let p = u32::try_from(p).unwrap_or(0);
-        Ok(Going { p, n, absent, top })
-    })
-    .transpose()
-}
-
-/// `n` events went with the import that the prune `id` undoes: the delete of `goes` has ended.
-pub async fn uncount(c: &impl GenericClient, id: u64, n: u64) -> Result<(), Error> {
-    c.execute(
-        "UPDATE job SET args = (args - 'going') || jsonb_build_object('events', (args ->> 'events')::bigint - $3) \
-         WHERE name = $1 AND args ->> 'prune' = $2",
-        &[
-            &RECOUNT,
-            &id.to_string(),
-            &i64::try_from(n).unwrap_or(i64::MAX),
-        ],
+        "INSERT INTO job (name, args, state, started, ended) \
+         SELECT $1, jsonb_build_object('events', -$2::bigint, 'removal', $3::integer), 'done', $4::timestamptz, $4::timestamptz \
+         WHERE $2::bigint <> 0 AND NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND (args ->> 'removal')::integer = $3)",
+        &[&RECOUNT, &n, &removal, &clock::now()],
     )
     .await
     .map_err(pg_error("lower the number of the stored events"))?;
     Ok(())
 }
 
-/// The end of `forget_import`: when the events that went are those that the import had counted, no row stays.
-pub async fn no_difference(c: &impl GenericClient, id: u64) -> Result<(), Error> {
+/// After a restore each import that had not ended reads its source from the start: its checkpoint can be of rows that came
+/// after the last day that is back.
+pub(crate) async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
+    let sql = "UPDATE job SET state = 'failed', ended = $1 WHERE starts_with(name, 'import:') AND state = 'running'";
+    let done = c.execute(sql, &[&clock::now()]).await;
+    done.map(drop)
+        .map_err(pg_error("set the open imports back to their start"))
+}
+
+/// The import `run` is undone: when a person takes that back, it reads its source from the start.
+pub async fn import_is_undone(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
     c.execute(
-        "DELETE FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND (args ->> 'events')::bigint = 0",
-        &[&RECOUNT, &id.to_string()],
+        "UPDATE job SET state = 'failed', ended = $2 WHERE name = $1 AND state = 'running'",
+        &[&BodyWriter::Import(run).to_string(), &clock::now()],
     )
     .await
-    .map_err(pg_error("delete the recount row of a prune"))?;
+    .map_err(pg_error("end the job row of an undone import"))?;
     Ok(())
 }
 
@@ -712,85 +626,6 @@ pub async fn seed_done(c: &impl GenericClient, release: &str, at: SystemTime) ->
     done(c, SEED, &serde_json::json!({ "release": release }), at).await
 }
 
-/// The start and the end of a job, in Unix milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Raise {
-    pub started: i64,
-    pub ended: i64,
-}
-
-/// How far the raises and the imports have come, by the newest `done` row of each job.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Raises {
-    /// The refetch of a kind, where it left no event of the kind at `meta` (docs/spec/collect.md#refetch).
-    pub served: BTreeMap<u16, Raise>,
-    /// The end of an import run, in Unix milliseconds; one that runs or has stopped is not here.
-    pub ended: BTreeMap<u16, i64>,
-    /// The last rebuild that ended of each table of the statistics.
-    pub rebuilt: BTreeMap<String, Raise>,
-    /// Those of them of which a rebuild waits or runs, or the last one failed.
-    pub open: BTreeSet<String>,
-}
-
-/// What the job rows say of the raises and of the import runs `imports`.
-pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, Error> {
-    let at = "read the ends of the raises and of the imports";
-    let names: Vec<String> = (imports.iter())
-        .map(|run| format!("import:{run}"))
-        .collect();
-    let rows = c
-        .query(
-            "SELECT DISTINCT ON (name) name, started, ended, coalesce(NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
-             FROM job WHERE (name = ANY($1) OR name LIKE 'refetch:%' OR name LIKE 'rebuild:%') AND state = 'done' \
-               AND started IS NOT NULL AND ended IS NOT NULL \
-             ORDER BY name, id DESC",
-            &[&names],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    let open = c
-        .query(
-            "SELECT name FROM (SELECT DISTINCT ON (name) name, state FROM job WHERE name LIKE 'rebuild:%' \
-                               ORDER BY name, id DESC) AS j WHERE state <> 'done'",
-            &[],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    let mut raises = Raises::default();
-    for row in open {
-        let name: String = get(&row, 0, at)?;
-        raises
-            .open
-            .extend(name.strip_prefix("rebuild:").map(str::to_owned));
-    }
-    for row in rows {
-        let name: String = get(&row, 0, at)?;
-        let (started, ended): (SystemTime, SystemTime) = (get(&row, 1, at)?, get(&row, 2, at)?);
-        let raise = Raise {
-            started: unix_ms(started),
-            ended: unix_ms(ended),
-        };
-        let is_served: bool = get(&row, 3, at)?;
-        match name.split_once(':') {
-            Some(("rebuild", table)) => {
-                raises.rebuilt.insert(table.to_owned(), raise);
-            }
-            Some(("import", run)) => {
-                raises
-                    .ended
-                    .extend(run.parse().ok().map(|run| (run, raise.ended)));
-            }
-            Some(("refetch", kind)) if is_served => {
-                raises
-                    .served
-                    .extend(kind.parse().ok().map(|kind| (kind, raise)));
-            }
-            _ => {}
-        }
-    }
-    Ok(raises)
-}
-
 /// How far the jobs of maintain are (docs/spec/flow.md#metrics), from one committed state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobsDone {
@@ -888,15 +723,6 @@ impl Coordination {
             }
             .await;
             (c, read)
-        })
-        .await
-    }
-
-    /// What the job rows say of the raises and of the import runs `imports`.
-    pub async fn raises(&self, imports: &[u16]) -> Result<Raises, Error> {
-        self.run(Again::Always, |c| async move {
-            let raises = raises(&c, imports).await;
-            (c, raises)
         })
         .await
     }

@@ -165,7 +165,7 @@ CREATE USER reader_public IDENTIFIED WITH sha256_hash BY '{ch_reader_public}' SE
 GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.copy_changes, SELECT ON bigbrotr.readings,
     SELECT ON bigbrotr.read_pieces, SELECT ON bigbrotr.lost, SELECT ON bigbrotr.not_read, SELECT ON bb.readings, SELECT ON bigbrotr.relay_urls, SELECT ON bigbrotr.config_log,
     SELECT ON bigbrotr.ids, SELECT ON bigbrotr.lists,
-    SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.prune_log,
+    SELECT ON bigbrotr.by_arrival, SELECT ON bigbrotr.relay_of_url, SELECT ON bigbrotr.not_read,
     SELECT ON bigbrotr.imports, SELECT ON bigbrotr.derived_state, SELECT ON bigbrotr.relay_state_log,
     SELECT ON bigbrotr.rounds, SELECT ON bigbrotr.checks, SELECT ON bigbrotr.relay_checks, SELECT ON bigbrotr.relay_facts, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs,
     SELECT ON bigbrotr.ip_info, SELECT ON bigbrotr.relay_health_day,

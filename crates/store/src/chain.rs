@@ -40,9 +40,6 @@ pub enum Item {
     /// rows, until the epoch that writes them is acknowledged; a row of an old month takes them from the pool of those instead,
     /// while that has room (`Cold`).
     Copy(Admitted, Seen, Permit),
-    /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
-    /// goes as a copy (`Epoch::push_stored`).
-    Raised(Admitted, u16, Permit),
     /// An event whose body is stored or in an open epoch is on the relay: a reading of the past compared what came with what
     /// the record had of the relay. What vanished goes with its reading alone.
     Change(PresenceChange, RelayId, Access),
@@ -235,9 +232,6 @@ pub async fn lane(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
-                    Some(Item::Raised(a, insert_day, permit)) => {
-                        cold.raised(&mut open, a, insert_day, permit, now);
-                    }
                     Some(Item::Change(c, relay, access)) => cold.change(&mut open, c, relay, access, now),
                     Some(Item::Reading(r)) => cold.reading(&mut open, *r),
                     // A refused row is a fault of collect: the chain logs it and goes on.

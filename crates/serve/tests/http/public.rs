@@ -104,9 +104,9 @@ async fn indexed(select: &str) -> TempDb {
     let index = TextIndex::of(db.store()).await.unwrap();
     index.on(&KindRuns::all()).await.unwrap();
     let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
          SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-         SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), 'full', {D} \
+         SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), {D} \
          FROM ({select})"
     );
     db.clickhouse().query(&events).execute().await.unwrap();

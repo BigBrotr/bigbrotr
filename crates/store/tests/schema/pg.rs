@@ -379,24 +379,16 @@ async fn relay_state_apply_is_atomic() {
     );
 }
 
-/// `repeats` as (tbl, part, rows, pruned_at), by key.
-async fn repeat_rows(pg: &tokio_postgres::Client) -> Vec<(String, i32, i64, Option<SystemTime>)> {
-    pg.query(
-        "SELECT tbl, part, rows, pruned_at FROM repeats ORDER BY tbl, part",
-        &[],
-    )
-    .await
-    .unwrap()
-    .iter()
-    .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
-    .collect()
+/// `repeats` as (tbl, part, rows, compacted_at), by key.
+async fn repeat_rows(pg: &tokio_postgres::Client) -> Vec<(Table, i32, i64)> {
+    let rows = repeats::list(pg).await.unwrap();
+    let row = |r: Repeats| (r.table, r.part, r.rows);
+    rows.into_iter().map(row).collect()
 }
 
-// Property: `repeats::add` inside an epoch transaction that rolls back adds nothing, and inside one that commits, and
-// on a plain connection, adds to the sum; two adds at once both count; `mark_pruned` sets pruned_at; `reset` clears
-// rows and pruned_at. A sum or a value past bigint fails typed and leaves the row. Source of truth: the rules of
-// docs/spec/data.md#postgresql (repeats: "added in the epoch transaction", "rows and pruned_at are reset when the
-// partition is compacted") and the rows read here with SQL.
+// Property: what an epoch adds to the repeated rows of a partition counts with the epoch or not at all, two adds at once both
+// count, and a sum past bigint leaves the row; a compaction takes off what it read, not what came since. Source of truth:
+// the numbers written here.
 #[tokio::test]
 async fn repeats_in_epoch_transaction() {
     let db = TempDb::postgres_only().await;
@@ -411,16 +403,7 @@ async fn repeats_in_epoch_transaction() {
     let tx = own.transaction().await.unwrap();
     repeats::add(&tx, Table::Events, 202_612, 5).await.unwrap();
     tx.commit().await.unwrap();
-    repeats::add(&own, Table::Events, 202_612, 3).await.unwrap();
     repeats::add(&own, Table::CopyChanges, 0, 2).await.unwrap();
-    assert_eq!(
-        repeat_rows(pg).await,
-        [
-            (s("copy_changes"), 0, 2, None),
-            (s("events"), 202_612, 8, None)
-        ]
-    );
-
     // Two adds at once: the second waits on the row lock of the first and adds to its sum.
     pg.batch_execute("BEGIN").await.unwrap();
     repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
@@ -428,54 +411,22 @@ async fn repeats_in_epoch_transaction() {
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
     call.await.unwrap();
-    assert_eq!(repeat_rows(pg).await.pop().unwrap().2, 15);
+    let copies = (Table::CopyChanges, 0, 2);
+    let events = |rows| (Table::Events, 202_612, rows);
+    assert_eq!(repeat_rows(pg).await, [copies, events(12)]);
 
-    // Hostile: past bigint as a value, and as a sum.
-    let before = repeat_rows(pg).await;
-    assert_eq!(
-        sqlstate(&repeats::add(pg, Table::Events, 202_612, u64::MAX).await),
-        Some(s("22003"))
-    );
-    let max = u64::try_from(i64::MAX).unwrap();
-    assert_eq!(
-        sqlstate(&repeats::add(pg, Table::Events, 202_612, max).await),
-        Some(s("22003"))
-    );
-    assert_eq!(repeat_rows(pg).await, before);
+    // Past bigint as a value, and as a sum.
+    for rows in [u64::MAX, u64::try_from(i64::MAX).unwrap()] {
+        let added = repeats::add(pg, Table::Events, 202_612, rows).await;
+        assert_eq!(sqlstate(&added), Some(s("22003")));
+    }
 
-    repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START))
-        .await
-        .unwrap();
-    repeats::mark_pruned(pg, Table::CopyChanges, 1, t(DAY_START))
-        .await
-        .unwrap();
-    assert_eq!(
-        repeat_rows(pg).await,
-        [
-            (s("copy_changes"), 0, 2, None),
-            (s("copy_changes"), 1, 0, Some(t(DAY_START))),
-            (s("events"), 202_612, 15, Some(t(DAY_START)))
-        ]
-    );
-    // A compaction read the row, then the writer added 3 rows and a prune marked the partition again: both stay.
-    let read = repeats::list(pg).await.unwrap().pop().unwrap();
-    assert_eq!((read.rows, read.pruned_at), (15, Some(t(DAY_START))));
+    // A compaction read 12 rows, then the writer added 3: they stay. Done twice, it leaves 0, never less.
     repeats::add(pg, Table::Events, 202_612, 3).await.unwrap();
-    repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
-        .await
-        .unwrap();
-    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
-    reset(&read).await.unwrap();
-    let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
-    assert_eq!(
-        repeat_rows(pg).await.pop().unwrap(),
-        after(3, Some(t(DAY_START + 60)))
-    );
-    // The next one takes the rest; a reset that repeats leaves 0, never less.
-    let read = repeats::list(pg).await.unwrap().pop().unwrap();
-    for _ in 0..2 {
-        reset(&read).await.unwrap();
-        assert_eq!(repeat_rows(pg).await.pop().unwrap(), after(0, None));
+    for (read, left) in [(12, 3), (3, 0), (3, 0)] {
+        let done = repeats::reset(pg, Table::Events, 202_612, read).await;
+        done.unwrap();
+        assert_eq!(repeat_rows(pg).await, [copies, events(left)]);
     }
 }
 

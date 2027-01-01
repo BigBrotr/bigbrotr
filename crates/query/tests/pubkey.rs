@@ -55,7 +55,7 @@ async fn record() -> TempDb {
     db.postgres().batch_execute(&says).await.unwrap();
     let event = |n: u8, kind: u16, author: &str, after: u64, tags: &str, content: &str| {
         format!(
-            "({kind}, unhex('{author}'), {}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '{content}', {}, 'full', {INS})",
+            "({kind}, unhex('{author}'), {}, unhex('{}'), unhex(repeat('0a', 64)), {tags}, '{content}', {}, {INS})",
             AT + after,
             id(n),
             content.len()
@@ -122,7 +122,7 @@ async fn record() -> TempDb {
     ];
     let span = |target: &str, author: &str, from: u64, to: u64, n: u8| {
         format!(
-            "(3, unhex('{target}'), unhex('{author}'), {from}, unhex('{}'), {to}, {INS}, 1, {INS}, 0)",
+            "(3, unhex('{target}'), unhex('{author}'), {from}, unhex('{}'), {to}, {INS}, {INS}, 0)",
             id(n)
         )
     };
@@ -137,7 +137,7 @@ async fn record() -> TempDb {
     ];
     for sql in [
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES {}",
             events.join(", ")
         ),
@@ -148,7 +148,7 @@ async fn record() -> TempDb {
             changes.join(", ")
         ),
         format!(
-            "INSERT INTO list_span (kind, target, author, valid_from, list, valid_to, insert_day, tags_known, written, is_void) VALUES {}",
+            "INSERT INTO list_span (kind, target, author, valid_from, list, valid_to, insert_day, written, is_void) VALUES {}",
             spans.join(", ")
         ),
         format!(

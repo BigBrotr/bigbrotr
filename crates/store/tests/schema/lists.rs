@@ -47,8 +47,8 @@ async fn an_event_stands_in_these_lists() {
     for _ in 0..2 {
         for (n, (kind, tags, _)) in EVENTS.iter().enumerate() {
             let sql = format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
-                 SELECT {kind}, unhex('{pubkey}'), {n}, unhex('{}'), '', {tags}, '', 0, 'full', 1",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
+                 SELECT {kind}, unhex('{pubkey}'), {n}, unhex('{}'), '', {tags}, '', 0, 1",
                 id(n)
             );
             ch.query(&sql.replace('?', "??")).execute().await.unwrap();

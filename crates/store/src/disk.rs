@@ -18,8 +18,6 @@ pub enum DiskFreeMin {
     Auto,
     Bytes(u64),
     Percent(u8),
-    /// The engine refusal, which a prune has in place of the key: it can be up to a step (`step_up`) above its value.
-    Refusal(u64),
 }
 
 impl DiskFreeMin {
@@ -27,7 +25,7 @@ impl DiskFreeMin {
     pub fn value(self, volume: Volume, parts: &[PartitionSize]) -> u64 {
         match self {
             DiskFreeMin::Auto => auto_value(parts),
-            DiskFreeMin::Bytes(b) | DiskFreeMin::Refusal(b) => b,
+            DiskFreeMin::Bytes(b) => b,
             DiskFreeMin::Percent(p) => scale(volume.total, u64::from(p), 100),
         }
     }
@@ -309,11 +307,6 @@ struct EngineSetting {
 }
 
 impl EngineSetting {
-    const OFF: EngineSetting = EngineSetting {
-        bytes: 0,
-        ratio: 0.0,
-    };
-
     fn of(min: DiskFreeMin, parts: &[PartitionSize]) -> EngineSetting {
         match min {
             DiskFreeMin::Auto => EngineSetting {
@@ -323,9 +316,7 @@ impl EngineSetting {
                 },
                 ratio: 0.0,
             },
-            DiskFreeMin::Bytes(bytes) | DiskFreeMin::Refusal(bytes) => {
-                EngineSetting { bytes, ratio: 0.0 }
-            }
+            DiskFreeMin::Bytes(bytes) => EngineSetting { bytes, ratio: 0.0 },
             DiskFreeMin::Percent(p) => EngineSetting {
                 bytes: 0,
                 ratio: f64::from(p) / 100.0,
@@ -402,7 +393,7 @@ async fn refuse(store: &Store, table: &str, want: EngineSetting) -> Result<(), E
 
 /// Writes the engine refusal of `min` into each record table that does not hold it (`is_kept_by`), so a new `"auto"`
 /// value reaches the engine without a `migrate` run. While the free space is under it nothing is written: a refusal that
-/// comes on then stops the removal too that would make room (`take_refusal_off`). The store is the admin user. maintain
+/// comes on then stops the removal too that would make room. The store is the admin user. maintain
 /// calls it at its tick (docs/spec/flow.md#disk). Returns the tables it changed.
 pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec<String>, Error> {
     let want = EngineSetting::of(min, &partitions(store).await?);
@@ -418,30 +409,6 @@ pub async fn apply_engine_setting(store: &Store, min: DiskFreeMin) -> Result<Vec
         }
     }
     Ok(changed)
-}
-
-/// Takes the engine refusal off every record table when the free space is under it: a removal of whole months writes some
-/// rows before it frees anything, and waits for collect, which holds the epoch that the engine refused.
-/// `apply_engine_setting` puts it on again once there is room.
-pub(crate) async fn take_refusal_off(store: &Store) -> Result<(), Error> {
-    let volume = volume(store).await?;
-    let refusals = refusals(store, RECORD).await?;
-    if refusals
-        .iter()
-        .any(|(_, has)| volume.free < has.under(volume.total))
-    {
-        for (table, _) in refusals
-            .iter()
-            .filter(|(_, has)| *has != EngineSetting::OFF)
-        {
-            refuse(store, table, EngineSetting::OFF).await?;
-        }
-        tracing::warn!(
-            free = volume.free,
-            "the disk is under disk_free: the engine refusal is off until there is room again"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

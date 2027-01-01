@@ -1,5 +1,5 @@
 //! The events of one author, written by hand, over the relays of `world`: a note with a relay of every presence word,
-//! the profile and the relay list of its author, events of each level, and requests to delete.
+//! the profile and the relay list of its author, two events without their text, and requests to delete.
 
 use bigbrotr_store::testkit::TempDb;
 
@@ -10,13 +10,13 @@ pub(crate) const NOTE: u32 = 101;
 /// The kind 10002 that held when the note was made.
 pub(crate) const LIST: u32 = 102;
 const PROFILE: u32 = 103;
-/// A reaction to the note, at `lean`.
+/// A reaction to the note, without its text.
 pub(crate) const REACTION: u32 = 104;
-/// An encrypted message, at `lean`.
+/// An encrypted message, without its text.
 pub(crate) const MESSAGE: u32 = 105;
-/// Two notes that the author asked to delete: one whole, one lowered to `lean`.
+/// Two notes that the author asked to delete: one whole, one without its text.
 pub(crate) const DELETED: u32 = 106;
-pub(crate) const LOWERED: u32 = 107;
+pub(crate) const BARE: u32 = 107;
 /// The kind 5 of both.
 pub(crate) const REQUEST: u32 = 108;
 /// The note with the content and the tags of the story.
@@ -39,23 +39,26 @@ pub(crate) fn id(n: u32) -> String {
     format!("{n:016x}{n:048x}")
 }
 
-/// The row of the event `n` of `key`.
+/// The row of the event `n` of `key`; `None`: its text is not kept.
 pub(crate) fn event(
     key: &str,
     n: u32,
     kind: u16,
     at: u64,
     tags: &str,
-    content: &str,
-    level: &str,
+    content: Option<&str>,
 ) -> String {
-    let content = content.replace('\\', "\\\\").replace('\'', "\\'");
+    let content_len = content.map_or(9, str::len);
+    let content = content
+        .unwrap_or_default()
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'");
     // the clickhouse crate reads a `?` as a place of a value
     let content = content.replace('?', "??");
     let tags = tags.replace('?', "??");
     format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES \
-         ({kind}, unhex('{key}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', 9, '{level}', {D})",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES \
+         ({kind}, unhex('{key}'), {at}, unhex('{}'), unhex(repeat('00', 64)), {tags}, '{content}', {content_len}, {D})",
         id(n)
     )
 }
@@ -81,21 +84,21 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     let profile = serde_json::json!({ "name": name, "nip05": nip05, "about": content }).to_string();
     let quoted = content.replace('\\', "\\\\").replace('\'', "\\'");
     let tags = format!("[['t', 'nostr'], ['t', 'relays'], ['x', '{quoted}']]");
-    let both = format!("[['e', '{}'], ['e', '{}']]", id(DELETED), id(LOWERED));
+    let both = format!("[['e', '{}'], ['e', '{}']]", id(DELETED), id(BARE));
     let article = format!("[['d', '{ARTICLE}']]");
     let mut rows = vec![
-        event(AUTHOR, NOTE, 1, MADE, "[['t', 'nostr']]", "Ran the numbers again.", "full"),
-        event(AUTHOR, LIST, 10_002, MADE - 86_400, &list, "", "full"),
-        event(AUTHOR, PROFILE, 0, MADE - 86_400, "[]", &profile, "full"),
-        event(AUTHOR, REACTION, 7, MADE + 60, &cites(NOTE), "", "lean"),
-        event(AUTHOR, REPLY, 1, MADE + 90, &cites(NOTE), "a reply", "full"),
-        event(AUTHOR, MESSAGE, 4, MADE + 120, "[]", "", "lean"),
-        event(AUTHOR, DELETED, 1, MADE + 180, "[]", "a mistake", "full"),
-        event(AUTHOR, LOWERED, 1, MADE + 240, "[]", "", "lean"),
-        event(AUTHOR, REQUEST, 5, ASKED, &both, "", "full"),
-        event(AUTHOR, WRITTEN, 1, MADE + 300, &tags, content, "full"),
-        event(AUTHOR, FIRST, 30_023, MADE, &article, "a first version", "full"),
-        event(AUTHOR, VERSION, 30_023, MADE + 600, &article, "a second version", "full"),
+        event(AUTHOR, NOTE, 1, MADE, "[['t', 'nostr']]", Some("Ran the numbers again.")),
+        event(AUTHOR, LIST, 10_002, MADE - 86_400, &list, Some("")),
+        event(AUTHOR, PROFILE, 0, MADE - 86_400, "[]", Some(&profile)),
+        event(AUTHOR, REACTION, 7, MADE + 60, &cites(NOTE), None),
+        event(AUTHOR, REPLY, 1, MADE + 90, &cites(NOTE), Some("a reply")),
+        event(AUTHOR, MESSAGE, 4, MADE + 120, "[]", None),
+        event(AUTHOR, DELETED, 1, MADE + 180, "[]", Some("a mistake")),
+        event(AUTHOR, BARE, 1, MADE + 240, "[]", None),
+        event(AUTHOR, REQUEST, 5, ASKED, &both, Some("")),
+        event(AUTHOR, WRITTEN, 1, MADE + 300, &tags, Some(content)),
+        event(AUTHOR, FIRST, 30_023, MADE, &article, Some("a first version")),
+        event(AUTHOR, VERSION, 30_023, MADE + 600, &article, Some("a second version")),
         format!(
             "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES {}",
             [
@@ -110,7 +113,7 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
             "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{AUTHOR}'), '', {ASKED}), \
              ('e', unhex('{}'), unhex('{AUTHOR}'), '', {ASKED})",
             id(DELETED),
-            id(LOWERED)
+            id(BARE)
         ),
         "INSERT INTO current SELECT kind, pubkey, '', max((created_at, bitNot(id))), 1 FROM events \
          WHERE kind IN (0, 10002) GROUP BY kind, pubkey"

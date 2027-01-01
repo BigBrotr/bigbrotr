@@ -244,17 +244,17 @@ async fn who_leaves_a_full_table() {
 #[tokio::test]
 async fn pubkeys_that_nobody_knows_add_no_trust() {
     let db = TempDb::new().await;
-    let lists = "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, tags_known, insert_day) ";
+    let lists = "INSERT INTO write_relay_span (pubkey, url, marker, valid_from, list, valid_to, insert_day) ";
     let now = u64::MAX;
     for sql in [
         // 1,000 pubkeys invented for one address, one known pubkey that lists another with both markers, and an old list.
         format!(
-            "{lists} SELECT toFixedString(concat('bot', toString(number)), 32), 'wss://bot.example', '', 1, '', {now}, 1, 1 FROM numbers(1000)"
+            "{lists} SELECT toFixedString(concat('bot', toString(number)), 32), 'wss://bot.example', '', 1, '', {now}, 1 FROM numbers(1000)"
         ),
         format!(
-            "{lists} SELECT unhex(repeat('01', 32)), 'wss://good.example', arrayJoin(['read', 'write']), 1, '', {now}, 1, 1"
+            "{lists} SELECT unhex(repeat('01', 32)), 'wss://good.example', arrayJoin(['read', 'write']), 1, '', {now}, 1"
         ),
-        format!("{lists} SELECT unhex(repeat('01', 32)), 'wss://old.example', '', 0, '', 1, 1, 1"),
+        format!("{lists} SELECT unhex(repeat('01', 32)), 'wss://old.example', '', 0, '', 1, 1"),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }

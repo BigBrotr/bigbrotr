@@ -438,23 +438,16 @@ fn next_run_forgets_the_run_before() {
     assert_eq!((c.since_ms, next.copies()), (1_700_000_000_000, 220));
 }
 
-// Property: the share of copies of known ids that the map answered without a read is since the start; that of the
-// repeated bodies, those that the chain writes over a poorer row, is since the chain started, so a run after a pause
-// starts at 0; the rates are of the last minute. A live copy that the chain checks is a body or a known id once its
-// epoch is acknowledged. Source of truth: the counts by hand (6 by the map, 2 by a read, 2 bodies; of 3 that the
-// chain read, 1 stored, 1 stored poorer and 1 new: 4 bodies and 3 reads that found one).
+// Property: the share of copies of known ids that the map answered without a read is since the start; the rates are of the
+// last minute. A live copy that the chain checks is a body or a known id once its epoch is acknowledged. Source of truth:
+// the counts by hand (6 by the map, 2 by a read, 2 bodies; of 3 that the chain read, 1 stored and 2 new: 4 bodies and 3
+// reads that found one).
 #[test]
 fn shares_and_rates() {
     let t = tally();
     let now = 1_700_000_100_000;
     let none = t.collect(now, &Reading::default());
-    assert_eq!(
-        (
-            none.ingest.dedupe_hit_share,
-            none.ingest.repeated_bodies_share
-        ),
-        (1.0, 0.0)
-    );
+    assert_eq!(none.ingest.dedupe_hit_share, 1.0);
     for (how, n) in [
         (Decided::Map, 6),
         (Decided::Read, 2),
@@ -466,11 +459,7 @@ fn shares_and_rates() {
         }
     }
     let of_live = Ack {
-        unsure: UnsureBodies {
-            asked: 3,
-            known: 1,
-            repeated: 1,
-        },
+        unsure: UnsureBodies { asked: 3, known: 1 },
         ..acked(now)
     };
     t.ack(now + 500, Lane::Live, &of_live);
@@ -484,7 +473,6 @@ fn shares_and_rates() {
     let c = t.collect(now + 1_000, &Reading::default());
     let hits = 6.0 / 9.0;
     assert_eq!(c.ingest.dedupe_hit_share, hits);
-    assert_eq!(c.ingest.repeated_bodies_share, 0.25);
     assert_eq!(c.stages.admission.new_share, 4.0 / 13.0);
     assert_eq!(c.ingest.received_per_s, 13.0 / 60.0);
     assert_eq!(c.ingest.events_per_s, 4.0 / 60.0);
@@ -494,13 +482,7 @@ fn shares_and_rates() {
         (0.0, hits)
     );
     let resumed = t.next_run().collect(now + 61_000, &Reading::default());
-    assert_eq!(
-        (
-            resumed.ingest.dedupe_hit_share,
-            resumed.ingest.repeated_bodies_share
-        ),
-        (hits, 0.0)
-    );
+    assert_eq!(resumed.ingest.dedupe_hit_share, hits);
 }
 
 // Property: the bytes of history in the 60 s before the tick are the counter of the sockets now less its value

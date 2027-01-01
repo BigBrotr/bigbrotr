@@ -129,7 +129,7 @@ async fn record(all: &[Ev]) -> TempDb {
     for some in all.chunks(800) {
         let rows: Vec<String> = some.iter().map(row).collect();
         let sql = format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
              SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES {}",
             rows.join(", ")
         );
@@ -182,7 +182,7 @@ fn row(one: &Ev) -> String {
     };
     let tags: Vec<String> = e.tags.iter().map(list).collect();
     format!(
-        "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], {}, {}, 'full', {INS})",
+        "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('00', 64)), [{}], {}, {}, {INS})",
         e.kind.0,
         hex::encode(e.pubkey.0),
         e.created_at,

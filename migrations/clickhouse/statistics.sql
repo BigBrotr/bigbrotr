@@ -21,13 +21,10 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   pubkey      FixedString(32)                              COMMENT 'The author.',
   created_at  UInt64                                       COMMENT 'created_at of the event.',
   id          FixedString(32)                              COMMENT 'Event id.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 5 and 62; else [].',
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
-  ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
-  insert_day  UInt16                                       COMMENT 'Insert day of the row.',
-  part        UInt32                                       COMMENT 'The partition of events that has the row.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] for the kinds of one-time keys, and when no table asks for them.',
+  insert_day  UInt16                                       COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
@@ -55,13 +52,11 @@ CREATE TABLE IF NOT EXISTS day_new (
   pubkey      FixedString(32)                              COMMENT 'The author.',
   created_at  UInt64                                       COMMENT 'created_at of the event.',
   id          FixedString(32)                              COMMENT 'Event id.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row that counts, as events keeps it.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 5 and 62; else [].',
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'When it was first noticed on a relay, up to that day; for an event that no relay gave, the end of the day.',
-  readded     UInt8                                        COMMENT '1: the partition of the event was removed from events as a whole before.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] for the kinds of one-time keys, and in the rebuild of a table that reads none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
   min_parts_to_merge_at_once = 50;
 
@@ -156,7 +151,6 @@ CREATE TABLE IF NOT EXISTS list_versions (
   created_at UInt64          COMMENT 'created_at of the version.',
   id         FixedString(32) COMMENT 'Id of the version.',
   insert_day UInt16          COMMENT 'Insert day of the version.',
-  tags_known UInt8           COMMENT '0: the version is stored at meta, so what it names is not known.',
   n          UInt32          COMMENT 'Place among the versions of the author that hold; from 2147483650, two apart: one that holds for no time.',
   valid_to   UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.'
 ) ENGINE = MergeTree ORDER BY (kind, author, now, n) SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
@@ -171,7 +165,6 @@ CREATE TABLE IF NOT EXISTS list_span (
   list       FixedString(32) COMMENT 'Id of that version.',
   valid_to   UInt64          COMMENT 'created_at of the first version after the span; 2^64 - 1: none, so the span is open. valid_from: the version held for no time.',
   insert_day UInt16          COMMENT 'Insert day of the first version of the span.',
-  tags_known UInt8           COMMENT '0: the version is stored at meta, so the keys that it names are not known.',
   written    UInt16          COMMENT 'The last insert day of the step that wrote the row: of two rows of one span the newer one counts.',
   is_void    UInt8           COMMENT '1: no such span any more, because a late version moved its start.'
 ) ENGINE = ReplacingMergeTree(written, is_void) ORDER BY (kind, target, author, valid_from, list)
@@ -185,7 +178,6 @@ CREATE TABLE IF NOT EXISTS write_relay_span (
   valid_from UInt64                 COMMENT 'created_at of the version.',
   list       FixedString(32)        COMMENT 'Id of the version.',
   valid_to   UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
-  tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.',
   insert_day UInt16                 COMMENT 'Insert day of the version.'
 ) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, valid_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, default_compression_codec = 'ZSTD(3)',
@@ -228,7 +220,7 @@ CREATE TABLE IF NOT EXISTS rank_nodes (
   followers UInt32          COMMENT 'Its followers in the graph.',
   place     UInt32          COMMENT 'Its place in rank_targets; 0 with no follower.',
   follows   UInt32          COMMENT 'The keys that it follows in the graph.',
-  listed    UInt8           COMMENT '1: it has a follow list at the cut whose follows are known.',
+  listed    UInt8           COMMENT '1: it has a follow list at the cut.',
   list_at   UInt64          COMMENT 'created_at of that list; 0: none.'
 ) ENGINE = MergeTree ORDER BY pubkey SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 

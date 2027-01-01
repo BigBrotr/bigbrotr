@@ -125,9 +125,9 @@ def matches(f, e):
     return True
 
 def full_rows(f):
-    """The script's own count of `full` rows of bigbrotr.events FINAL with the filter's kinds, ids, authors, since and
-    until: a superset of the filter's `full` events (its tag conditions are left out)."""
-    where = ["level = 'full'", "kind IN (%s)" % ", ".join(str(int(k)) for k in f["kinds"])]
+    """The script's own count of the whole rows of bigbrotr.events FINAL with the filter's kinds, ids, authors, since and
+    until: a superset of the filter's whole events (its tag conditions are left out)."""
+    where = ["(content != '' OR content_len = 0)", "kind IN (%s)" % ", ".join(str(int(k)) for k in f["kinds"])]
     for key, col in (("ids", "id"), ("authors", "pubkey")):
         if key in f:
             vals = [v for v in f[key] if isinstance(v, str) and HEX64.fullmatch(v)]

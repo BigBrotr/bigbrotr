@@ -259,7 +259,7 @@ pub(crate) async fn last(
 }
 
 /// Every time that was looked at, relay by relay, those of one relay in the order in which the readings began. One that got
-/// nowhere is not there.
+/// nowhere is not there. What the record lost since is still in it (`Looked::left`).
 pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<> {
     #[derive(clickhouse::Row, Deserialize)]
     struct Row {
@@ -278,7 +278,7 @@ pub fn looked(store: &Store) -> impl Stream<Item = Result<Looked, Error>> + use<
                  toUnixTimestamp64Milli(started_at) AS started_ms, \
                  max(toUnixTimestamp64Milli(ended_at)) AS ended_ms, \
                  argMax(r.read_back_to, r.ended_at) AS read_back_to, any(r.created_to) AS created_to, \
-                 argMax(r.ids_not_given, r.ended_at) AS not_given, any(r.kinds) AS kinds \
+                 argMax(r.ids_not_given, r.ended_at) AS not_given, argMax(r.kinds, r.ended_at) AS kinds \
                FROM readings AS r GROUP BY relay_url_id, started_at, looks_at \
                HAVING if(is_live, started_ms < ended_ms, read_back_to < created_to) ORDER BY relay_url_id, started_at, looks_at \
                SETTINGS optimize_aggregation_in_order = 1, max_threads = 2";
@@ -316,7 +316,7 @@ pub struct Lost {
     pub until_ms: i64,
 }
 
-/// All that is to be read again. What an operator removed is not in it: it stays away.
+/// All that is to be read again.
 pub async fn lost(store: &Store) -> Result<Vec<Lost>, Error> {
     #[derive(clickhouse::Row, serde::Deserialize)]
     struct Row {
@@ -327,7 +327,7 @@ pub async fn lost(store: &Store) -> Result<Vec<Lost>, Error> {
         until_ms: i64,
     }
     let sql = "SELECT created_from, created_to, kinds, toUnixTimestamp64Milli(ended_from) AS from_ms, \
-                      toUnixTimestamp64Milli(ended_to) AS until_ms FROM lost WHERE NOT by_hand ORDER BY ALL";
+                      toUnixTimestamp64Milli(ended_to) AS until_ms FROM lost ORDER BY ALL";
     let rows: Vec<Row> = (store.clickhouse().query(sql).fetch_all().await)
         .map_err(ch_error("read what was lost"))?;
     let lost = |r: Row| Lost {

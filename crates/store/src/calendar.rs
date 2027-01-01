@@ -1,6 +1,6 @@
 //! The UTC calendar of the store: days since 1970-01-01 to dates and back (H. Hinnant, "chrono-Compatible Low-Level
-//! Date Algorithms", proleptic Gregorian), the insert day of a time, and the month `YYYY-MM` of `prune` and of the
-//! monthly transfer.
+//! Date Algorithms", proleptic Gregorian), the insert day of a time, and the month `YYYY-MM` of the monthly
+//! transfer.
 
 const DAY_S: u64 = 86_400;
 
@@ -218,8 +218,8 @@ mod tests {
         assert_eq!(utc(0), "1970-01-01 00:00 UTC");
     }
 
-    // Property: only YYYY-MM with a month 1 to 12 and a year from 1970 is a month. Source of truth: the grammar of
-    // docs/spec/cli.md#prune.
+    // Property: only YYYY-MM with a month 1 to 12 and a year from 1970 is a month. Source of truth: the
+    // months written here.
     #[test]
     fn month_parse_refuses() {
         for bad in [

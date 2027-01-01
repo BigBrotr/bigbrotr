@@ -24,13 +24,12 @@ use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::{History, Live};
 use bigbrotr_store::pg::rows::relay_status::Listed;
-use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, Role};
+use bigbrotr_store::pg::rows::role_status::Role;
 
-use crate::date::unix_ms;
 use crate::render::form::{age, few, mb, size};
 use crate::site::here;
 use crate::status::stages::{LIVE_LAG_S, Late, PARTS_CALM};
-use crate::status::{self, FAILED, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
+use crate::status::{self, FAILED, GovernorRow, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
 use bigbrotr_query::status::roles::{
@@ -51,8 +50,6 @@ const ENGINE_MS: i64 = 60_000;
 /// `ClickHouseBusy`: a role waits this long for ClickHouse to take a statement (start value), before its late tick is an
 /// alert of its own.
 const BUSY_MS: i64 = 60_000;
-/// `PruneStands`: longer than one statement of a prune takes on a disk that keeps up (start value).
-const PRUNE_STANDS_MS: i64 = 3_600_000;
 /// The rule of the inserts that the engine refused, and how long after the last one it ends (start value): the refusals
 /// of one fault come in bursts, a tick with none between them.
 const INSERT_REJECTED: &str = "InsertRejected";
@@ -207,7 +204,7 @@ pub(crate) struct Inputs {
     /// its run.
     pub(crate) live: Option<(u64, u64)>,
     /// The role state of collect is `paused` by the collection guard, which holds its live subscriptions closed. `None`
-    /// for a collect that does not tick: one that is late, that a prune has wait, or that is stopped.
+    /// for a collect that does not tick: one that is late or stopped.
     pub(crate) paused: Option<bool>,
     /// `lag.live_p95_s` of the document.
     pub(crate) live_lag_p95_s: Option<f64>,
@@ -224,8 +221,6 @@ pub(crate) struct Inputs {
     pub(crate) clickhouse_restarts: Option<usize>,
     /// The roles that ClickHouse refuses statements of; none waits in the default.
     pub(crate) busy: Busy,
-    /// How long the prune that has collect wait has moved nothing, ms; `None` with none.
-    pub(crate) prune_still_ms: Option<i64>,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
@@ -506,28 +501,6 @@ pub(crate) const RULES: &[Rule] = &[
               statement, and no stored row is lost",
     },
     Rule {
-        name: "PruneStands",
-        severity: Severity::Critical,
-        sends: true,
-        tells: &[Part::Collect],
-        when: "a prune that has collect wait has done no step, no partition and no statement that writes for 1 h",
-        condition: |i| {
-            let still = i.prune_still_ms.filter(|ms| *ms > PRUNE_STANDS_MS)?;
-            let still = age(u64::try_from(still).unwrap_or(0));
-            Some(format!(
-                "the prune has moved nothing for {still}, and collect waits for it"
-            ))
-        },
-        hold_s: 0,
-        at_once: None,
-        exists: always,
-        because: &CAUSES,
-        read: in_rows,
-        says: "a prune stands still, and collect waits for it: what the relays send now is not read",
-        fix: "`bigbrotr doctor` names the prune and its step; stop it where it runs, then `docker compose restart \
-              maintain`, which goes on from that step",
-    },
-    Rule {
         name: NOTHING_LIVE,
         severity: Severity::Critical,
         sends: true,
@@ -609,7 +582,7 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[COLLECTION_PAUSED],
         read: |i, _| i.rejected_total.is_some(),
         says: "ClickHouse refused to store what came, its last defence: it is sent again until it is stored",
-        fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
+        fix: "`bigbrotr status disk`; keep less: [keep] of the file, then `bigbrotr keep`; or more disk",
     },
     Rule {
         name: "LiveStopped",
@@ -1148,8 +1121,6 @@ pub(crate) fn inputs(
         .collect();
     let collect_doc = view.as_ref().and_then(|v| v.doc.roles.collect.as_ref());
     let paused = collect_doc.and_then(|c| match c.state {
-        // A prune has it wait, and its row says nothing of the guard until it goes on.
-        RoleState::Paused if c.held_by.as_deref() == Some(PRUNE) => None,
         RoleState::Paused => Some(true),
         RoleState::Running => Some(false),
         // Also a clean stop at the guard, as that of a restart: live has not gone on.
@@ -1176,8 +1147,6 @@ pub(crate) fn inputs(
         postgres_restarts: None,
         clickhouse_restarts: None,
         busy: beside.busy.clone(),
-        prune_still_ms: (rows.sessions.live.get(PRUNE_PAUSE).copied().flatten())
-            .map(|moved| now_ms.saturating_sub(unix_ms(moved))),
         live,
         paused,
         // 0 says that no copy waits: with a live relay, or in a process that had the time to have one.

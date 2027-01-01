@@ -1,9 +1,9 @@
 //! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, which tables take it,
-//! what stops at which free space, what a prune can drop now, and the ways forward.
+//! what stops at which free space, how large the oldest months are, and the ways forward.
 
 use bigbrotr_core::doc::RoleState;
 use bigbrotr_core::service::Service;
-use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::governor::Months;
 
 use super::super::form::{
     Columns, DASH, DOT, age_between, bytes, count, disk_size, percent_whole, ratio, table, whole,
@@ -12,14 +12,13 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::screen::{Screen, words};
 use super::{
-    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, fires, last_tick, late, runs,
-    state_mark, told,
+    LABEL, NOTHING_LOST, Next, days_words, fires, last_tick, late, runs, state_mark, told,
 };
 use crate::alerts::DISK_DAYS;
 use crate::cli::Style;
 use crate::site::docs;
-use crate::status::parts::{DiskDoc, Fires, Months};
-use crate::status::{PRUNE, STALE_MS};
+use crate::status::STALE_MS;
+use crate::status::parts::{DiskDoc, Fires};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
 const WHEN: usize = 21;
@@ -203,10 +202,6 @@ fn each_row(bytes: u64, rows: u64) -> String {
 /// Whether there is room, and what the disk stops now.
 fn answer(doc: &DiskDoc) -> (String, Next) {
     let collect = doc.collect.as_ref();
-    if collect.and_then(|c| c.held_by.as_deref()) == Some(PRUNE) {
-        let why = "A prune runs, and the numbers below are not yet of its end.";
-        return (format!("{why} {WAITS_FOR_PRUNE}"), Next::Nothing);
-    }
     let ticks = collect.is_some_and(|c| runs(c.state) && c.state != RoleState::Late);
     let (text, next) = if history_stops(doc) {
         let stops = match (ticks, collection_stops(doc)) {
@@ -384,14 +379,14 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     }
 }
 
-/// The whole months that go at once, the oldest first, then the sum of the rest.
+/// The oldest months, which a shorter time in `[keep]` takes out, then the sum of the rest.
 fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
-    let title = "whole months that prune --before can drop at once";
+    let title = "the oldest months";
     let Some(m) = months.filter(|m| m.count > 0) else {
         let none = if months.is_some() {
             "no whole month before this one"
         } else {
-            "whole months to drop: not read"
+            "the oldest months: not read"
         };
         s.line(none);
         return;
@@ -441,19 +436,9 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         "free space on this file system, or grow it".to_owned(),
         resumes.to_owned(),
     )];
-    if let Some(before) = doc.months.as_ref().and_then(|m| m.before.as_deref()) {
-        let before = inert_line(before);
-        ways.push((
-            format!("bigbrotr prune --before {before} --dry-run"),
-            format!(
-                "what dropping the months before {before} frees (change events in [keep] first); the other prune forms \
-                 free space only above the history guard"
-            ),
-        ));
-    }
     ways.push((
-        "less of some kinds, by kinds in [keep]".to_owned(),
-        format!("keep less from now on, after\n{APPLY}"),
+        "a shorter time or fewer kinds in [keep]".to_owned(),
+        crate::keep::COMMAND.to_owned(),
     ));
     ways.push((
         "move the data to a bigger disk".to_owned(),

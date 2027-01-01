@@ -7,15 +7,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::MissingWord;
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::sign::{BadKey, Nip85Secret, Signer, Template, derive_service_key};
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Event, EventId, Kind, PubKey, parse, unix_ms};
-use bigbrotr_store::periods::{Of as Read, Periods};
-use bigbrotr_store::pg::rows::job::raises;
+use bigbrotr_core::{Event, EventId, Kind, Level, PubKey, parse, unix_ms};
+use bigbrotr_store::door;
 use bigbrotr_store::pg::rows::own_events::{self, Held, OwnEvent, Publication};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
@@ -53,18 +51,18 @@ const WEBSITE: &str = "https://bigbrotr.com/nip85/1";
 /// who measures the signing host, and here the signatures are made in one batch a day.
 const AUX: [u8; 32] = [0; 32];
 
-/// The counts of an assertion, each with the kind that it needs with its tags and the table that the run read it from.
-const COUNTS: [(&str, u16, &str); 6] = [
-    ("followers", 3, "list_span"),
-    ("post_cnt", 1, "author_counts"),
-    ("reply_cnt", 1, "author_counts"),
-    ("reactions_cnt", 7, "author_counts"),
-    ("reports_cnt_recd", 1984, "author_counts"),
-    ("reports_cnt_sent", 1984, "author_counts"),
+/// The counts of an assertion, each with the kind that it is made from.
+const COUNTS: [(&str, u16); 6] = [
+    ("followers", 3),
+    ("post_cnt", 1),
+    ("reply_cnt", 1),
+    ("reactions_cnt", 7),
+    ("reports_cnt_recd", 1984),
+    ("reports_cnt_sent", 1984),
 ];
 
-/// The counts that this installation cannot make, each with its kind and why.
-type Unknown = Vec<(&'static str, u16, MissingWord)>;
+/// The counts that this installation cannot make, each with its kind, which it does not keep.
+type Unknown = Vec<(&'static str, u16)>;
 
 /// Who publishes the ranking, and where.
 #[derive(Debug)]
@@ -76,9 +74,6 @@ pub struct Publishing {
     pub controller: Option<PubKey>,
     /// `[identity] name`.
     pub name: Option<String>,
-    /// What this installation keeps of each kind: a count that it cannot make is not signed
-    /// (docs/spec/statistics.md#not-known).
-    pub kinds: KindPolicy,
 }
 
 impl Publishing {
@@ -132,8 +127,6 @@ struct Of {
     dangling: u32,
     edges: u64,
     floor: u32,
-    /// When the run began to read, in Unix milliseconds.
-    started_ms: i64,
 }
 
 impl Of {
@@ -230,7 +223,8 @@ async fn signed(
     if at > unix_ms(now).div_euclid(1_000) {
         return Ok(None);
     }
-    let unknown = unknown(job, session, &to.kinds, of.started_ms).await?;
+    let (rule, _) = door::rule(job.store).await?;
+    let unknown = unknown(rule.kinds());
     // The wait for the go-ahead of the governor is in it, so no transaction waits. The signing is one step.
     let mut rows = run::stream::<Key>(job, sql::load(FLOOR)?, &params, FLOOR).await?;
     let began = session.pg.transaction().await;
@@ -302,24 +296,12 @@ async fn signed(
     Ok(Some(signed))
 }
 
-/// The counts that the run that began at `started_ms` could not make with `kinds`.
-async fn unknown(
-    job: Job<'_>,
-    session: &Session,
-    kinds: &KindPolicy,
-    started_ms: i64,
-) -> Result<Unknown, Error> {
-    // the statement names the tables for a reader of any database
-    let sql = Periods::SQL.replace("bigbrotr.", "");
-    let mut periods = Periods::of(run::rows(job, &sql, &[], "nip85.levels").await?);
-    if let Some(runs) = periods.undecided() {
-        periods = periods.raised(raises(&session.pg, &runs).await?);
-    }
-    let counts = COUNTS.into_iter().filter_map(|(name, kind, table)| {
-        let known = periods.known(kinds, kind, Read::TableAt(table, started_ms));
-        Some((name, kind, known.err()?))
-    });
-    Ok(counts.collect())
+/// The counts that nobody can make with `kinds`: of a kind that is not kept there is no event.
+fn unknown(kinds: &KindPolicy) -> Unknown {
+    let counts = COUNTS.into_iter();
+    counts
+        .filter(|(_, kind)| kinds.level(Kind(*kind)) == Level::Skip)
+        .collect()
 }
 
 async fn position(session: &Session) -> Result<Position, Error> {
@@ -490,7 +472,7 @@ fn tag<const N: usize>(tag: [&str; N]) -> Vec<String> {
 
 /// The tags of the assertion of one key (docs/spec/nip85.md#events), with none for a count of `unknown`.
 fn tags(key: &Key, unknown: &Unknown) -> Vec<Vec<String>> {
-    let is_known = |name: &str| !unknown.iter().any(|(of, ..)| *of == name);
+    let is_known = |name: &str| !unknown.iter().any(|(of, _)| *of == name);
     let mut tags = vec![
         tag(["d", &hex::encode(key.pubkey)]),
         tag(["rank", &key.rank.to_string()]),
@@ -527,12 +509,12 @@ struct Profile {
 fn not_counted(unknown: &Unknown) -> String {
     let of_kind = unknown.chunk_by(|a, b| a.1 == b.1);
     let of_kind = of_kind.filter_map(|counts| {
-        let names: Vec<&str> = counts.iter().map(|(name, ..)| *name).collect();
-        let why = match counts.first()? {
-            (_, kind, MissingWord::NotCollected) => format!("kind {kind} is not collected"),
-            (_, kind, _) => format!("events of kind {kind} are stored without their tags"),
-        };
-        Some(format!("{} ({why})", names.join(" and ")))
+        let names: Vec<&str> = counts.iter().map(|(name, _)| *name).collect();
+        let (_, kind) = counts.first()?;
+        Some(format!(
+            "{} (kind {kind} is not collected)",
+            names.join(" and ")
+        ))
     });
     match of_kind.collect::<Vec<_>>().join(", ") {
         list if list.is_empty() => list,
@@ -605,12 +587,8 @@ fn profile(run: &Of, to: &Publishing, unknown: &Unknown) -> (Vec<Vec<String>>, S
         tag(["edges", &run.edges.to_string()]),
         tag(["floor", &run.floor.to_string()]),
     ]);
-    let word = |word: &MissingWord| serde_json::json!(word);
-    tags.extend(
-        unknown
-            .iter()
-            .map(|(name, _, why)| tag(["missing", name, word(why).as_str().unwrap_or_default()])),
-    );
+    let missing = unknown.iter();
+    tags.extend(missing.map(|(name, _)| tag(["missing", name, "not_collected"])));
     tags.extend(
         to.controller
             .map(|key| tag(["controller", &hex::encode(key.0)])),
@@ -641,7 +619,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use bigbrotr_core::Level;
     use bigbrotr_core::sign::seeds_hash;
     use bigbrotr_core::verify;
 
@@ -673,7 +650,6 @@ mod tests {
             relays: Vec::new(),
             controller: None,
             name: None,
-            kinds: KindPolicy::new(&[], Level::Full).unwrap(),
         };
         let seeds = [
             "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
@@ -734,14 +710,12 @@ mod tests {
             dangling: 527_115,
             edges: 50_676_898,
             floor: 81_855,
-            started_ms: 0,
         };
         let to = Publishing {
             secret: Nip85Secret::from_bytes([1; 32]),
             relays: Vec::new(),
             controller,
             name: Some("Example Observatory".to_owned()),
-            kinds: KindPolicy::new(&[], Level::Full).unwrap(),
         };
         let made: Profile = serde_json::from_str(&profile(&run, &to, &Vec::new()).1).unwrap();
         assert_eq!(made.about, given.about);
@@ -772,22 +746,22 @@ mod tests {
             tags.map(|tag| tag[0].clone()).collect()
         };
         let unknown = vec![
-            ("reactions_cnt", 7, MissingWord::NotMeasured),
-            ("reports_cnt_recd", 1984, MissingWord::NotCollected),
-            ("reports_cnt_sent", 1984, MissingWord::NotCollected),
+            ("reactions_cnt", 7),
+            ("reports_cnt_recd", 1984),
+            ("reports_cnt_sent", 1984),
         ];
         let of_all = ["d", "rank", "followers", "post_cnt", "reply_cnt"];
         assert_eq!(names(&unknown), of_all);
         let counts = ["reactions_cnt", "reports_cnt_recd", "reports_cnt_sent"];
         assert_eq!(names(&Vec::new()), [&of_all[..], &counts[..]].concat());
         assert_eq!(
-            names(&vec![("followers", 3, MissingWord::NotMeasured)])[..3],
+            names(&vec![("followers", 3)])[..3],
             ["d", "rank", "post_cnt"]
         );
         assert_eq!(not_counted(&Vec::new()), "");
         assert_eq!(
             not_counted(&unknown),
-            " Not counted here: reactions_cnt (events of kind 7 are stored without their tags), reports_cnt_recd and \
+            " Not counted here: reactions_cnt (kind 7 is not collected), reports_cnt_recd and \
              reports_cnt_sent (kind 1984 is not collected)."
         );
     }

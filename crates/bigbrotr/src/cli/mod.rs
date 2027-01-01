@@ -12,6 +12,7 @@ use bigbrotr_core::doc::ProblemDoc;
 
 use crate::export::ExportArgs;
 use crate::import::ImportArgs;
+use crate::remove::{RemoveArgs, RemovedArgs};
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::place::{Form, Screen};
 use bigbrotr_store::StoreCmd;
@@ -128,6 +129,10 @@ pub(crate) enum Command {
     Export(ExportArgs),
     /// Bring files of signed events into the record
     Import(ImportArgs),
+    /// Take a pubkey, an event or an import out of the record, and keep it out
+    Remove(RemoveArgs),
+    /// What was removed, and how far each removal is
+    Removed(RemovedArgs),
     /// Read the relays and write the record
     Collect,
     /// Backups, alerts, statistics, repairs, and what is kept
@@ -871,7 +876,7 @@ mod tests {
 
     // Property: the prompt goes out before the read, the answer is the first line without its line end and the spaces
     // around it, and an empty input or bytes that are not UTF-8 give no answer. Source of truth: the dialog of
-    // docs/spec/cli.md#prune ("Type the month to confirm: 2025-01"), read by hand.
+    // the prompt, read by hand.
     #[test]
     fn answer_reads_one_line() {
         let mut shown = Vec::new();

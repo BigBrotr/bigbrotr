@@ -6,14 +6,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::Kind;
+use bigbrotr_core::keep::Keep;
+use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::Partition;
+use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_jobs::stats::counts::{self, Count, Done, From, Limits, RESULTS};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::dedupe::fallback::Key;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::door::{self, What};
 use bigbrotr_store::governor::Full;
 use bigbrotr_store::partition::partition;
+use bigbrotr_store::pg::rows::keep_rule;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::upkeep::Turn;
 use futures_util::{StreamExt, stream};
 
 /// Table and key, and the sums.
@@ -22,6 +28,9 @@ type Results = BTreeMap<(&'static str, String), Vec<i64>>;
 const DAY: u64 = 86_400;
 /// The first insert day, 2026-12-09.
 const D: u16 = 20_796;
+/// 2026-11-01 and 2026-12-01.
+const NOVEMBER: u64 = 1_793_491_200;
+const DECEMBER: u64 = 1_796_083_200;
 /// The pseudo relay of a file: it is no relay.
 const FILE: u32 = 8;
 /// A slice has fewer rows than one hour of a large world; a sample has the events of an even number, and two relays with the same
@@ -155,17 +164,28 @@ struct World {
 #[derive(Clone, Copy, Debug)]
 enum Taken {
     Event(usize),
+    Pubkey(u8),
     Import(u16),
-    /// A whole partition of the record: nobody can count it again, so what was counted of it stands.
-    Partition(u32),
+    /// The rule keeps nothing older from now on: nobody can count it again, so what was counted of it stands.
+    Older(u64),
 }
 
 impl Taken {
-    fn takes(self, row: &Row, event: &Event) -> bool {
+    fn takes(self, row: &Row, event_of: &Event) -> bool {
         match self {
             Taken::Event(event) => row.event == event,
+            Taken::Pubkey(pubkey) => event_of.pubkey == pubkey,
             Taken::Import(import) => row.import == import,
-            Taken::Partition(part) => event.part() == part,
+            Taken::Older(_) => self.takes_event(event_of),
+        }
+    }
+
+    fn takes_event(self, event: &Event) -> bool {
+        match self {
+            Taken::Older(floor) => {
+                event.created_at < floor && !STANDING.contains(&Kind(event.kind))
+            }
+            _ => false,
         }
     }
 }
@@ -364,13 +384,30 @@ impl World {
             world.map.push((url, relay, version, day));
         }
         for _ in 0..dice.below(4) {
-            let taken = match dice.below(3) {
+            let taken = match dice.below(4) {
                 0 => Taken::Import(1),
-                1 if dice.one_in(2) => Taken::Partition(dice.of(&[0, 202_611, 202_612])),
+                3 => Taken::Pubkey(dice.of(&[0, 1, 2])),
+                1 if dice.one_in(2) => Taken::Older(dice.of(&[1_577_836_800, NOVEMBER, DECEMBER])),
                 _ => Taken::Event(usize::try_from(dice.below(events.into())).unwrap()),
             };
             let day = D + 2 + u16::try_from(dice.below(u64::from(days) - 3)).unwrap();
             world.removals.push((day, taken));
+        }
+        // Of the kinds that stay in an old month, the counts of events do not follow a removal there.
+        if (world.removals.iter()).any(|(_, taken)| matches!(taken, Taken::Older(_))) {
+            let World {
+                events,
+                rows,
+                removals,
+                ..
+            } = &mut world;
+            rows.retain(|r| r.import != 1 || events[r.event].kind != 0);
+            let stays = |e: &Event| e.kind == 0;
+            removals.retain(|(_, taken)| match taken {
+                Taken::Event(n) => !stays(&events[*n]),
+                Taken::Pubkey(of) => !events.iter().any(|e| e.pubkey == *of && stays(e)),
+                _ => true,
+            });
         }
         world.early = dice.one_in(2);
         if world.early {
@@ -590,6 +627,9 @@ impl World {
 
     /// What is counted from the events themselves, and from it of the pubkeys.
     fn of_events(&self, nights: &[(u16, u16)], add: &mut impl FnMut(&'static str, String, &[i64])) {
+        let Some(&(_, now_morning)) = nights.last() else {
+            return;
+        };
         // what each pubkey signed: by month, day, kind
         let mut signed: BTreeMap<u8, BTreeMap<(u32, u16, u16), i64>> = BTreeMap::new();
         for (n, event) in self.events.iter().enumerate() {
@@ -672,7 +712,12 @@ impl World {
                     add("zap_pubkey_month", key, &sums);
                 }
             }
-            if kind != 1_059 {
+            // A removed pubkey leaves the counts of pubkeys also where the others stand.
+            let is_out = (self.removals.iter()).any(|(on, taken)| {
+                matches!(taken, Taken::Pubkey(of) if *of == event.pubkey)
+                    && (morning + 1..=now_morning).contains(on)
+            });
+            if kind != 1_059 && !is_out {
                 let days = signed.entry(event.pubkey).or_default();
                 *days.entry((month, day, kind)).or_default() += 1;
             }
@@ -1061,8 +1106,7 @@ impl World {
     fn deletions(&self, acts: &[Act], add: &mut impl FnMut(&'static str, String, &[i64])) {
         for (n, event) in self.events.iter().enumerate() {
             let month = Partition::of(event.created_at).value();
-            let gone = (self.removals.iter())
-                .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == month));
+            let gone = (self.removals.iter()).find(|(_, taken)| taken.takes_event(event));
             for day in D..D + 30 {
                 let has_it = |act: &&Act| {
                     gone.is_none_or(|(on, _)| act.morning < *on)
@@ -1136,8 +1180,10 @@ impl World {
                 Some(of) => of == month,
                 None => (act.day - 29..=act.day).contains(&day),
             };
-            let gone = (self.removals.iter())
-                .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
+            let gone = self
+                .removals
+                .iter()
+                .find(|(_, taken)| taken.takes_event(event));
             let before_it = |act: &&Act| gone.is_none_or(|(on, _)| act.morning < *on);
             let mut of_day = acts.iter().filter(has_it).filter(before_it);
             if !(of_day.next_back()).is_some_and(|act| self.has_body(n, act.day, act.morning)) {
@@ -1187,12 +1233,22 @@ impl World {
         }
     }
 
-    /// The last of `nights` that saw the partition of the event: each has the day that it counted and its morning.
+    /// The last of `nights` before the rule took the event for its age: each has the day that it counted and its morning.
     fn last_seen(&self, event: &Event, nights: &[(u16, u16)]) -> Option<(u16, u16)> {
         let gone = (self.removals.iter())
-            .find(|(_, taken)| matches!(taken, Taken::Partition(p) if *p == event.part()));
-        let before_it = |(_, morning): &&(u16, u16)| gone.is_none_or(|(on, _)| morning < on);
+            .filter(|(_, taken)| matches!(taken, Taken::Older(_)) && taken.takes_event(event));
+        let gone = gone.map(|(on, _)| *on).min();
+        let before_it = |(_, morning): &&(u16, u16)| gone.is_none_or(|on| *morning < on);
         nights.iter().rev().find(before_it).copied()
+    }
+
+    /// Whether the record lost the row, or never took it, up to the `morning`: a removal takes what is there when it runs,
+    /// before the rows of its day, so the same event can come again; but never one that is too old.
+    fn is_gone(&self, row: &Row, morning: u16) -> bool {
+        self.removals.iter().any(|(on, taken)| {
+            let meets = row.day < *on || matches!(taken, Taken::Older(_));
+            *on <= morning && meets && taken.takes(row, &self.events[row.event])
+        })
     }
 
     /// Whether the record has the event itself after the rows of `day` and the removals up to the `morning`: it comes with a
@@ -1202,22 +1258,13 @@ impl World {
             .rows
             .iter()
             .filter(|r| r.event == event && r.day <= day);
-        let mut rows = rows.filter(|row| {
-            let taken = |(on, t): &(u16, Taken)| {
-                *on <= morning && row.day < *on && t.takes(row, &self.events[event])
-            };
-            !self.removals.iter().any(taken)
-        });
+        let mut rows = rows.filter(|row| !self.is_gone(row, morning));
         rows.next().is_some()
     }
 
-    /// Whether the row is of a day up to `day` and in the record on the `morning`. A removal takes what is there when it
-    /// runs, before the rows of its day, so the same event can come again.
+    /// Whether the row is of a day up to `day` and in the record on the `morning`, and says something of a relay.
     fn is_there(&self, row: &Row, day: u16, morning: u16) -> bool {
-        let event = &self.events[row.event];
-        let taken = (self.removals.iter())
-            .any(|(on, t)| *on <= morning && row.day < *on && t.takes(row, event));
-        row.url != FILE && row.day <= day && !taken
+        row.url != FILE && row.day <= day && !self.is_gone(row, morning)
     }
 }
 
@@ -1249,17 +1296,17 @@ async fn known(db: &TempDb, world: &World) {
     let lists = LISTS.iter().flat_map(|(of, urls)| {
         let row = |(url, marker): &(u32, &str)| {
             format!(
-                "({}, 'wss://{url}.example', '{marker}', 5, '', {open}, 1, {D})",
+                "({}, 'wss://{url}.example', '{marker}', 5, '', {open}, {D})",
                 pubkey(*of)
             )
         };
         urls.iter().map(row).collect::<Vec<_>>()
     });
-    let old = format!("({}, 'wss://5.example', '', 1, '', 5, 1, {D})", pubkey(0));
+    let old = format!("({}, 'wss://5.example', '', 1, '', 5, {D})", pubkey(0));
     let lists: Vec<String> = lists.chain([old]).collect();
     let follow = |target: u8, author: u8, until: u64| {
         format!(
-            "(3, {}, {}, 5, '', {until}, {D}, 1, {D}, 0)",
+            "(3, {}, {}, 5, '', {until}, {D}, {D}, 0)",
             pubkey(target),
             pubkey(author)
         )
@@ -1269,7 +1316,7 @@ async fn known(db: &TempDb, world: &World) {
         .into();
     follows.push(follow(1, 2, 9));
     follows.push(format!(
-        "(3, '', {}, 5, '', {open}, {D}, 1, {D}, 0)",
+        "(3, '', {}, 5, '', {open}, {D}, {D}, 0)",
         pubkey(1)
     ));
     let mut asked = vec![
@@ -1385,59 +1432,85 @@ async fn database(world: &World) -> TempDb {
     db
 }
 
-/// The rule of what is kept took the events from `from` to before `to`, but those of the kinds of partition 2.
-async fn cut(db: &TempDb, from: u64, to: u64) {
-    let kinds = "[(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)]";
-    let sql = format!(
-        "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) \
-         VALUES ({from}, {to}, {kinds}, 0, now64(3), 'rule', now64(3))"
+/// Removes `what` as the worker does, and lets it come in again. Through a store of its own: a count can stand still with
+/// the connections of the other one.
+async fn removed(db: &TempDb, what: What) {
+    let store = db.store_as("bigbrotr").await;
+    let id = door::ask(&store, what).await.unwrap().id;
+    loop {
+        match door::go_on(&store).await.unwrap() {
+            Turn::More => {}
+            Turn::Done => break,
+            waits => panic!("{waits:?}"),
+        }
+    }
+    assert!(door::allow(&store, id).await.unwrap());
+}
+
+/// Undoes an import, with no start of collect between its two halves.
+async fn undone(db: &TempDb, import: u16) {
+    let key = "created_at, id, relay_url_id, change_number, method, with_auth, import_id";
+    let raised = "UPDATE rules_version SET version = version + 1 RETURNING version";
+    let rules: i64 = db.postgres().query_one(raised, &[]).await.unwrap().get(0);
+    for sql in [
+        format!(
+            "INSERT INTO removed_copies (removal, {key}, insert_day, noticed_at, kind) \
+             SELECT {rules}, {key}, insert_day, noticed_at, kind FROM copy_changes WHERE import_id = {import}"
+        ),
+        format!("DELETE FROM copy_changes WHERE import_id = {import}"),
+        "DELETE FROM events WHERE (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes)"
+            .to_owned(),
+    ] {
+        ch(db, &sql).await;
+    }
+    let done = format!(
+        "INSERT INTO removal (what, target, asked_at, epoch, rules, copies_gone_at, done_at, allowed_at) \
+         VALUES ('import', decode('0101', 'hex'), now(), 0, {rules}, now(), now(), now())"
     );
-    ch(db, &sql).await;
+    pg(db, &done).await;
+}
+
+/// The rule of what is kept has the oldest time `floor` from now on, and took what is older.
+async fn keeps_from(db: &TempDb, floor: u64) {
+    let kinds = "[(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)]";
+    let lost = format!(
+        "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) \
+         VALUES (0, {floor}, {kinds}, 0, now64(3), 'rule', now64(3))"
+    );
+    ch(db, &lost).await;
+    for table in ["copy_changes", "events"] {
+        let older = format!("created_at < {floor} AND kind NOT IN (0, 3, 5, 62, 10002)");
+        ch(db, &format!("DELETE FROM {table} WHERE {older}")).await;
+    }
+    let rule = format!(
+        "INSERT INTO keep_rule (id, in_force, floor) VALUES (1, '{}', {floor}) \
+         ON CONFLICT (id) DO UPDATE SET floor = greatest(keep_rule.floor, excluded.floor)",
+        keep_rule::text(&Keep::ALL)
+    );
+    pg(db, &rule).await;
 }
 
 /// What a person and the census do in the morning of `day`, before the count: the removals and the map.
 async fn morning(db: &TempDb, world: &World, day: u16) {
-    for (n, (_, taken)) in world
-        .removals
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.0 == day)
-    {
-        let which = match taken {
+    for (_, taken) in world.removals.iter().filter(|r| r.0 == day) {
+        match taken {
             Taken::Event(event) => {
-                format!("id = unhex('{}')", hex::encode(world.events[*event].id))
+                let of = &world.events[*event];
+                let key = Key {
+                    kind: Kind(of.kind),
+                    pubkey: PubKey(pubkey(of.pubkey)),
+                    created_at: of.created_at,
+                    id: EventId(of.id),
+                };
+                removed(db, What::Event(key)).await;
             }
-            Taken::Import(import) => format!("import_id = {import}"),
-            Taken::Partition(part) => format!("_partition_id = '{part}'"),
-        };
-        let (what, arg) = match taken {
-            Taken::Partition(_) => ("id", "gone".to_owned()),
-            _ => ("id", String::new()),
-        };
-        let key = "created_at, id, relay_url_id, change_number, method, with_auth, import_id";
-        // A whole partition goes without a look at its copies.
-        let kept = if arg == "gone" { "0" } else { "1" };
-        ch(
-            db,
-            &format!(
-                "INSERT INTO removed_copies (removal, {key}, insert_day, noticed_at, kind) \
-                 SELECT {n} + 1, {key}, insert_day, noticed_at, kind FROM copy_changes WHERE {which} AND {kept}"
-            ),
-        )
-        .await;
-        ch(db, &format!("DELETE FROM copy_changes WHERE {which}")).await;
-        let gone = "DELETE FROM events WHERE (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes)";
-        ch(db, gone).await;
-        ch(
-            db,
-            &format!(
-                "INSERT INTO prune_log (id, at, what, arg, state, step, updated) VALUES ({n} + 1, now64(3), '{what}', '{arg}', 'done', 3, now64(3))"
-            ),
-        )
-        .await;
-        if let Taken::Partition(part) = taken {
-            let time = Partition::new(*part).unwrap().seconds();
-            cut(db, *time.start(), time.end() + 1).await;
+            Taken::Pubkey(n) => {
+                removed(db, What::Pubkey(PubKey(pubkey(*n)))).await;
+            }
+            Taken::Import(import) => undone(db, *import).await,
+            Taken::Older(floor) => {
+                keeps_from(db, *floor).await;
+            }
         }
     }
     for (url, relay, version, _) in world.map.iter().filter(|m| m.3 == day) {
@@ -1454,13 +1527,14 @@ fn sql_of(tags: &[Vec<String>]) -> String {
 
 /// What comes into the record on `day`.
 async fn arrives(db: &TempDb, world: &World, day: u16) {
-    let new: BTreeSet<usize> = (world.rows.iter().filter(|r| r.day == day))
+    let of_day = |r: &&Row| r.day == day && !world.is_gone(r, day);
+    let new: BTreeSet<usize> = (world.rows.iter().filter(of_day))
         .map(|r| r.event)
         .collect();
     let bodies: Vec<String> = (new.iter().map(|n| &world.events[*n]))
         .map(|e| {
             format!(
-                "({}, unhex('{}'), {}, unhex('{}'), {}, 30, {}, {day})",
+                "({}, unhex('{}'), {}, unhex('{}'), {}, {}, {day})",
                 e.kind,
                 hex::encode(pubkey(e.pubkey)),
                 e.created_at,
@@ -1471,11 +1545,11 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
         })
         .collect();
     if !bodies.is_empty() {
-        let columns = "kind, pubkey, created_at, id, tags, level, content_len, insert_day";
+        let columns = "kind, pubkey, created_at, id, tags, content_len, insert_day";
         // An event that is there keeps its first day.
         let sql = format!(
             "INSERT INTO events ({columns}) SELECT * FROM values('kind UInt16, pubkey FixedString(32), created_at UInt64, \
-             id FixedString(32), tags Array(Array(String)), level UInt8, content_len UInt32, insert_day UInt16', {}) \
+             id FixedString(32), tags Array(Array(String)), content_len UInt32, insert_day UInt16', {}) \
              WHERE id NOT IN (SELECT id FROM events) SETTINGS max_partitions_per_insert_block = 0",
             bodies.join(", ")
         );
@@ -1484,7 +1558,7 @@ async fn arrives(db: &TempDb, world: &World, day: u16) {
                       SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events";
         ch(db, places).await;
     }
-    let rows: Vec<String> = (world.rows.iter().filter(|r| r.day == day))
+    let rows: Vec<String> = (world.rows.iter().filter(of_day))
         .map(|r| {
             let e = &world.events[r.event];
             format!(
@@ -1638,6 +1712,13 @@ async fn live(seed: u64, events: u8, days: u16) {
     for day in D..D + days {
         arrives(db, &world, day).await;
         morning(db, &world, day + 1).await;
+        // A removed pubkey leaves this one table before the night counts.
+        for (_, taken) in world.removals.iter().filter(|r| r.0 == day + 1) {
+            if let Taken::Pubkey(n) = taken {
+                let name = letters(*n, 8);
+                want.retain(|(table, key), _| *table != "pubkey_day" || !key.contains(&name));
+            }
+        }
         if day + 1 < D + days && (dice.one_in(4) || world.early && day == D) {
             continue;
         }
@@ -2067,7 +2148,7 @@ async fn a_wrong_number_is_told_and_mended() {
     assert!(done.disagree.is_empty(), "{done:?}");
     let wrong: BTreeSet<&str> = done.wrong.iter().map(|(table, _)| table.as_str()).collect();
     // The days of the last 30 are made new each night, so nothing was left to mend.
-    let lasting = RESULTS.iter().filter(|r| r.2 != From::State);
+    let lasting = RESULTS.iter().filter(|r| !r.2.is_made_whole());
     assert_eq!(wrong, lasting.map(|r| r.0).collect());
     // What the last day of December said of its 30 days stays, and was made from wrong numbers.
     let lasts = |found: Results| -> Results {
@@ -2084,16 +2165,22 @@ async fn a_wrong_number_is_told_and_mended() {
 }
 
 // Property: what the rule of what is kept took stays in the numbers: a month that lost a part is never counted from nothing,
-// and the others are; and with a wider rule the same events come in again and are not counted twice. Source of truth: the
-// results before the rule.
+// and the others are. Under a wider rule the month is counted from nothing once: what comes in again is not there twice, and
+// what the record never had counts too. Source of truth: the results before the rule, and then those of the events.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_month_that_lost_a_part_keeps_its_numbers() {
     let mut world = World::default();
     let seconds = |month| *Partition::new(month).unwrap().seconds().start();
-    // All of them within the 30 days of the first night.
-    let middle = seconds(202_612) + 5 * DAY;
-    let (before, first) = (seconds(202_611) + 19 * DAY, seconds(202_612));
-    let events = [(before, 1), (first, 1), (middle, 1), (first, 9735)];
+    // All of them within the 30 days of each night.
+    let (first, middle) = (seconds(202_611) + 15 * DAY, seconds(202_611) + 20 * DAY);
+    let later = seconds(202_612);
+    let events = [
+        (later, 1),
+        (first, 1),
+        (middle, 1),
+        (first, 9735),
+        (first, 7),
+    ];
     for (n, (created_at, kind)) in (0..).zip(events) {
         let tags = [
             ["e", ID],
@@ -2118,22 +2205,21 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
             day: D,
         });
     }
+    let of = |results: Results| -> Results {
+        let of_30_days = |t: &str| t.ends_with("30_days") || t == "events_on_lists";
+        results
+            .into_iter()
+            .filter(|((t, _), _)| !of_30_days(t))
+            .collect()
+    };
     let db = database(&world).await;
     let _collect = db.collect().await;
+    // The last one is found only under the wider rule.
+    let new = world.rows.pop().unwrap();
     arrives(&db, &world, D).await;
     run(&db, after(D, 0)).await.unwrap();
     let right = says(&db).await;
-    cut(&db, seconds(202_612), middle).await;
-    for table in ["copy_changes", "events"] {
-        ch(
-            &db,
-            &format!(
-                "DELETE FROM {table} WHERE created_at < {middle} AND created_at >= {}",
-                seconds(202_612)
-            ),
-        )
-        .await;
-    }
+    keeps_from(&db, middle).await;
     // Two months in turn: the one that is whole, and that one again.
     for day in [D + 1, D + 2] {
         arrives(&db, &World::default(), day).await;
@@ -2141,26 +2227,14 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
         assert_eq!(done.count, Count::Night(day));
         a_week_goes_by(&db).await;
         let done = run(&db, after(day, 1)).await.unwrap();
-        assert_eq!(done.count, Count::Month(202_611));
+        assert_eq!(done.count, Count::Month(202_612));
     }
-    let again = D + 3;
-    world.rows.iter_mut().for_each(|row| row.day = again);
-    world.rows.retain(|row| [1, 3].contains(&row.event));
-    arrives(&db, &world, again).await;
-    run(&db, after(again, 0)).await.unwrap();
-    let of = |results: Results| -> Results {
-        let of_30_days = |t: &str| t.ends_with("30_days");
-        results
-            .into_iter()
-            .filter(|((t, _), _)| !of_30_days(t))
-            .collect()
-    };
-    assert_eq!(of(says(&db).await), of(right.clone()));
+    differs(&of(says(&db).await), &of(right.clone()), "under the rule");
     // A removal has such a month not counted again either: what its events said stays.
-    world.removals.push((again + 1, Taken::Event(2)));
-    morning(&db, &world, again + 1).await;
-    arrives(&db, &World::default(), again + 1).await;
-    run(&db, after(again + 1, 0)).await.unwrap();
+    world.removals.push((D + 3, Taken::Event(2)));
+    morning(&db, &world, D + 3).await;
+    arrives(&db, &World::default(), D + 3).await;
+    run(&db, after(D + 3, 0)).await.unwrap();
     let of_events = |results: Results| -> Results {
         let is_one = |t: &str| RESULTS.iter().any(|r| r.0 == t && r.2 == From::Events);
         results
@@ -2168,7 +2242,27 @@ async fn a_month_that_lost_a_part_keeps_its_numbers() {
             .filter(|((t, _), _)| is_one(t))
             .collect()
     };
-    assert_eq!(of_events(says(&db).await), of_events(right));
+    let is = of_events(says(&db).await);
+    differs(&is, &of_events(right), "after a removal");
+
+    let again = D + 4;
+    pg(&db, "UPDATE keep_rule SET floor = 0").await;
+    world.rows.push(new);
+    for event in [1, 3, 4] {
+        world.rows[event].day = again;
+    }
+    arrives(&db, &world, again).await;
+    run(&db, after(again, 0)).await.unwrap();
+    let done = run(&db, after(again, 1)).await.unwrap();
+    assert_eq!(done.count, Count::Month(202_611));
+    assert!(rests(&db, after(again, 2)).await);
+    let night = Act::night(again, again + 1);
+    let month = Act {
+        month: Some(202_611),
+        ..night
+    };
+    let want = world.results(&[night, month]);
+    differs(&of(says(&db).await), &of(want), "under the wider rule");
 }
 
 // Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next

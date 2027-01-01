@@ -56,7 +56,7 @@ async fn read(limited: impl Limited) -> Sightings {
 
 /// The rows of `sightings`, from the marks of its parts, and the relays that stand for an import. The pairs of an event
 /// and a relay are no more than these rows (`Sightings::count_at_most`). A `count()` would read the table while a part has
-/// rows that a prune hid; the marks count those too.
+/// rows that a delete hid; the marks count those too.
 const SIGHTING_ROWS: &str = "SELECT \
      assumeNotNull((SELECT sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), 'sightings'))), \
      assumeNotNull((SELECT count() FROM relay_urls WHERE network = 'import'))";

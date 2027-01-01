@@ -10,9 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::PubKey;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::run::{self, Counts, Job, Session, Slice, place};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::door::{self, What};
 use bigbrotr_store::governor::{Bulk, Disk, Full, Live};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
@@ -583,9 +585,9 @@ async fn counts_split_wide_hours() {
     };
     let events = |insert_day: u16, first: u64, n: u64| {
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, insert_day, content_len, level) \
+            "INSERT INTO events (kind, pubkey, created_at, id, insert_day, content_len) \
              SELECT 1, toFixedString('a', 32), {first} + number, \
-             reinterpretAsFixedString(toUInt256(number + {insert_day})), {insert_day}, 0, 'meta' FROM numbers({n})"
+             reinterpretAsFixedString(toUInt256(number + {insert_day})), {insert_day}, 0 FROM numbers({n})"
         )
     };
     for sql in [
@@ -841,10 +843,9 @@ async fn the_counts_of_others_are_synced_too() {
     );
     exec(&db, &row).await;
     let next = place::settle(store, next).await.unwrap();
-    let removal = format!(
-        "INSERT INTO prune_log SELECT 1, now64(3), 'author', '\"{key}\"', [], 'running', 1, 0, now64(3)"
-    );
-    exec(&db, &removal).await;
+    door::ask(store, What::Pubkey(PubKey([7; 32])))
+        .await
+        .unwrap();
     place::attach(store, next, 20_000).await.unwrap();
 
     let sql = "SELECT posts, replies, reactions_recd FROM author_counts FINAL";
@@ -944,7 +945,7 @@ async fn an_exchange_is_on_the_disk() {
 
 // Property: a step passes the drop limits of the engine: for a user whose limits are 1 byte, a plain `DROP TABLE` of a
 // `<table>_next` with rows is refused, and `next` and an exchange succeed. Source of
-// truth: docs/spec/data.md#drop-limits (the month replace of `prune::drops_pass_engine_limits`), and the engine's
+// truth: docs/spec/data.md#drop-limits, and the engine's
 // refusal read here.
 #[tokio::test]
 async fn place_passes_the_drop_limits() {

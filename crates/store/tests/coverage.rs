@@ -1,50 +1,10 @@
 //! What collect reads of the record at its start and at its ticks, as the ClickHouse user `collect`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use bigbrotr_core::policy::Removed;
-use bigbrotr_core::{EventId, PubKey, RelayId, clock};
+use bigbrotr_core::{RelayId, clock};
 use bigbrotr_store::testkit::TempDb;
-
-/// 2026-12-09 00:00:00 UTC, in ms.
-const AT: i64 = 1_796_774_400_000;
-
-// Property: `removed` names what a prune by author took, up to the second of the newest one, and what one by id took, of a
-// row in each state; no other form names an event. Read as the user `collect`. Source of truth: the rows written here;
-// docs/spec/data.md#small-record (the `arg` of each form) and #stays-removed.
-#[tokio::test]
-async fn removed_by_name() {
-    let db = TempDb::new().await;
-    let collect = db.store_as("collect").await;
-    assert!(collect.removed().await.unwrap().is_empty());
-    let hex = |n: u8| hex::encode([n; 32]);
-    let author = |n: u8| format!("\"{}\"", hex(n));
-    for (id, later_s, what, arg, state) in [
-        (1, 50, "author", author(1), "done"),
-        (2, 10, "author", author(1), "done"),
-        (3, 0, "author", author(2), "running"),
-        (4, 0, "id", format!("[{}]", author(3)), "done"),
-        (5, 0, "id", format!("[{}]", author(4)), "running"),
-        (6, 0, "months", "[202601]".to_owned(), "done"),
-        (7, 0, "kind", r#"{"kinds":[7]}"#.to_owned(), "done"),
-    ] {
-        db.clickhouse()
-            .query_raw(&format!(
-                "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
-                 ({id}, fromUnixTimestamp64Milli({AT} + 1000 * {later_s}), '{what}', '{arg}', '{state}', now64(3))"
-            ))
-            .execute()
-            .await
-            .unwrap();
-    }
-    let at = u64::try_from(AT / 1_000).unwrap();
-    let want = Removed {
-        authors: HashMap::from([(PubKey([1; 32]), at + 50), (PubKey([2; 32]), at)]),
-        ids: HashSet::from([EventId([3; 32]), EventId([4; 32])]),
-    };
-    assert_eq!(collect.removed().await.unwrap(), want);
-}
 
 // Property: what a relay sends live in a day is the mean of its live readings of the 7 days before its last end. A reading
 // of history, or less than an hour of live, gives no number. The events of the last 24 hours are those of the live readings

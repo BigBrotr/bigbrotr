@@ -20,8 +20,8 @@ use crate::cli::Style;
 const AT: usize = 14;
 /// The column of what a way forward does.
 const EFFECT: usize = 22;
-/// The two invariants of the write chain: a prune between its steps raises them, so while one is `running` they are
-/// shown with their note and no mark (docs/spec/data.md#prune-restart).
+/// The two invariants of the write chain: a removal between its steps raises them, so while one goes on they are shown
+/// with their note and no mark.
 const WRITE_CHAIN: [&str; 2] = ["copies_without_event", "events_without_copy"];
 
 /// `-q`: the answer and the findings.
@@ -470,8 +470,8 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
         )
     }));
     items.extend(inv.list().into_iter().map(|(key, n)| {
-        if doc.prune.is_some() && WRITE_CHAIN.contains(&key) {
-            let note = "prune in progress";
+        if doc.removal.is_some() && WRITE_CHAIN.contains(&key) {
+            let note = "a removal goes on";
             let text = format!("{} {} ({note})", name(key), thousands(n));
             Item::fact(key, text, format!("{n}\t{note}"))
         } else {

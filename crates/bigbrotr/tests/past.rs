@@ -171,9 +171,13 @@ async fn what_a_rule_took_comes_back_with_a_wider_one() {
         panic!("a rule that takes events waits for the yes");
     };
     assert!(keep::yes(store, &wish.code, now).await.unwrap());
-    let (rule, _) = door::rule(store).await.unwrap();
+    let (rule, version) = door::rule(store).await.unwrap();
     let min = DiskFreeMin::Bytes(1);
-    while fit::step(store, &rule, u16::MAX, min, now).await.unwrap() == Turn::More {}
+    while fit::step(store, (&rule, version), u16::MAX, min, now)
+        .await
+        .unwrap()
+        == Turn::More
+    {}
     assert_eq!(of(events).await, (100, 500));
 
     // The file still asks for all, and the relays have their budget of new connections back.

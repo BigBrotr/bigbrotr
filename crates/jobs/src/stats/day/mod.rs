@@ -10,16 +10,15 @@ mod urls;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::batch;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::job;
+use bigbrotr_store::{Store, door};
 use serde_json::json;
 
 use crate::Error;
 use crate::stats::failed::{self, Piece};
-use crate::stats::rebuild::is_pruned;
 use crate::stats::run::{self, Cell, Job, Limits, Session, pg_failed};
 use step::{Place, STEPS, Step};
 
@@ -141,15 +140,11 @@ async fn tables(
     held: &[&str],
 ) -> Result<Tables, Error> {
     let closed = last_closed(job.store, session, now).await?;
-    let mut unchecked = closed_days(job.store, now).await?;
-    // A stored check is never read again, so it waits for the copies of a folder that an import has not read whole.
-    if let Some((_, day)) = doctor::unread_folder(job.store).await? {
-        unchecked.retain(|closed| *closed < day);
-    }
-    let mut tables = Tables::read(job, session, closed, held).await?;
-    // Between the steps of a prune the checks can count what it removes in part: no day is checked meanwhile.
+    let unchecked = closed_days(job.store, now).await?;
+    let mut tables = Tables::read(session, closed, held).await?;
+    // Between the steps of a removal the checks can count what it takes in part: no day is checked meanwhile.
     if let Some(first) = unchecked.first() {
-        tables.removal = doctor::last_removal(job.store).await?;
+        tables.removal = door::last_taken(job.store).await?;
         tables.checks = tables.removal.map(|_| At {
             done: first - 1,
             last: unchecked.last().copied(),
@@ -198,8 +193,8 @@ pub(super) async fn days(
             };
             if checks {
                 let found = pass::faults(job, days, &cells, limits.k).await?;
-                // With a prune that began since the start of the run, also one that has ended: left to the next run.
-                let holds = doctor::last_removal(job.store).await? == tables.removal;
+                // With a removal that began since the start of the run, also one that has ended: left to the next run.
+                let holds = door::last_taken(job.store).await? == tables.removal;
                 if holds {
                     session.prove().await?;
                     let took = start.elapsed();
@@ -305,24 +300,18 @@ impl At {
 #[derive(Debug)]
 struct Tables {
     at: BTreeMap<&'static str, At>,
-    /// The checks of the invariants; `None`: no day waits for them, or a prune runs.
+    /// The checks of the invariants; `None`: no day waits for them, or a removal runs.
     checks: Option<At>,
-    /// The last prune action before the run; `None`: no day waits for the checks, or one runs.
+    /// The last removal before the run; `None`: no day waits for the checks, or one runs.
     removal: Option<u64>,
     /// The last closed insert day.
     closed: Option<Day>,
 }
 
 impl Tables {
-    /// Reads the checkpoints. The run leaves out the tables `held`, one in state `rebuilding` until its rebuild ends, a
-    /// `failed` `sum` table, which can hold its next day already: its rebuild is queued, and a table of lists of which a
-    /// prune took some, whose rebuild is due.
-    async fn read(
-        job: Job<'_>,
-        session: &Session,
-        closed: Option<Day>,
-        held: &[&str],
-    ) -> Result<Tables, Error> {
+    /// Reads the checkpoints. The run leaves out the tables `held`, one in state `rebuilding` until its rebuild ends, and
+    /// a `failed` `sum` table, which can hold its next day already: its rebuild is queued.
+    async fn read(session: &Session, closed: Option<Day>, held: &[&str]) -> Result<Tables, Error> {
         let mut at = BTreeMap::new();
         for step in STEPS {
             let Some(row) = derived::get(&session.pg, step.table).await? else {
@@ -335,13 +324,10 @@ impl Tables {
                 job::queue(&session.pg, &[name], &cause).await?;
             }
             let runs = !held.contains(&step.table) && !rebuild && row.state != State::Rebuilding;
-            // A table that has its last day gets none in either case, so no prune is read for it.
-            let is_behind = runs && Some(row.done_insert_day) < closed;
-            let is_out = is_behind && is_pruned(job, session, step).await?;
             let stands = At {
                 done: row.done_insert_day,
                 last: closed,
-                runs: runs && !is_out,
+                runs,
             };
             at.insert(step.table, stands);
         }

@@ -122,7 +122,7 @@ fn the_reader_cannot_write(stack: &Stack) {
     for args in [
         &["relay", "add", "wss://other.example.com"][..],
         &["migrate"],
-        &["prune", "--before", "2025-01", "--confirm=2025-01"],
+        &["remove", "import", "2", "--confirm=2"],
         &["keep", "--confirm=00000000"],
         &["backup", "now"],
         &["key"],

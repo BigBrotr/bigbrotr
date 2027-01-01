@@ -11,13 +11,13 @@
 //!
 //! A person can remove an author while a step has the rows of that author in `<table>_next`. So a step whose rows count
 //! the insert days up to `day` takes such an author out before it puts them in place, and again after it: a removal can
-//! begin between the two (docs/spec/data.md#stays-removed).
+//! begin between the two.
 
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::WORKING;
 use bigbrotr_store::disk_sync::after_exchange;
+use bigbrotr_store::door::take_out;
 use bigbrotr_store::ops::doctor::Day;
-use bigbrotr_store::ops::prune::author;
 
 use super::{Session, failed, open};
 use crate::Error;
@@ -102,7 +102,7 @@ async fn merge(store: &Store, table: &str) -> Result<(), Error> {
 /// Takes the removed authors out of `<table>_next`. The counts of others that this writes come after the merge of `settle`,
 /// and no insert into `<table>_next` is synced, so they get a merge of their own. A delete there is synced as a merge is.
 async fn without_removed(store: &Store, table: &str, day: Day) -> Result<(), Error> {
-    if author::take_out(store, table, &format!("{table}_next"), day).await? {
+    if take_out(store, table, &format!("{table}_next"), day).await? {
         merge(store, table).await?;
     }
     Ok(())
@@ -146,7 +146,7 @@ pub async fn attach(store: &Store, next: Settled, day: Day) -> Result<(), Error>
     without_removed(store, table, day).await?;
     let attach = format!("ALTER TABLE {table} ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "attach").await?;
-    author::take_out(store, table, table, day).await?;
+    take_out(store, table, table, day).await?;
     Ok(())
 }
 
@@ -164,7 +164,7 @@ pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Erro
     run(store, &after_exchange(table), table, "exchanged").await?;
     let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_next").await?;
-    author::take_out(store, table, table, day).await?;
+    take_out(store, table, table, day).await?;
     Ok(())
 }
 

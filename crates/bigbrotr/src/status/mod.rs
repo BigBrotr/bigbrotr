@@ -25,8 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::clock;
 use bigbrotr_core::doc::{
-    DISCOVERY, FailedTable, FailedWhy, MissingWord, OpenPrune, Sightings, StatusDoc, Verdict,
-    VerdictState, every_key_required,
+    DISCOVERY, FailedTable, FailedWhy, MissingWord, Sightings, StatusDoc, Verdict, VerdictState,
+    every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -218,10 +218,9 @@ pub(crate) async fn view(
         .await
         .map_err(Failed::Store)?;
     // Each asks ClickHouse, and a dead one holds the screen once.
-    let (refused, sightings, prune) = tokio::join!(
+    let (refused, sightings) = tokio::join!(
         migrations::refused(&c, engines.clickhouse.as_deref()),
-        sightings(engines.clickhouse.as_deref()),
-        open_prune(engines.clickhouse.as_deref())
+        sightings(engines.clickhouse.as_deref())
     );
     let (mut view, rows) = match bigbrotr_query::status::view(&mut c, limits, now_ms).await {
         Ok(read) => read,
@@ -241,14 +240,8 @@ pub(crate) async fn view(
             fix: problem.fix,
         };
     }
-    (view.doc.sightings, view.doc.prune) = (sightings, prune);
+    view.doc.sightings = sightings;
     Ok(view.compare(crate::install::file(path), &rows))
-}
-
-/// The action of prune that has not ended, from the ClickHouse of the URL `clickhouse`.
-async fn open_prune(clickhouse: Option<&str>) -> Option<OpenPrune> {
-    let ch = clickhouse.and_then(bigbrotr_store::clickhouse_at)?;
-    bigbrotr_query::open_prune(&ch).await
 }
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.

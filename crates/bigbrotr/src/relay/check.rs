@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, RelayState};
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::LiveLists;
@@ -28,7 +29,7 @@ use bigbrotr_core::relay_check::{Answer, State};
 use bigbrotr_core::relay_fact::{self, FactName};
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{Access, Class, KindPolicy, RelayId, clock, shell_word};
+use bigbrotr_core::{Access, Class, RelayId, clock, shell_word};
 use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::actor::{self, FirstAnswer, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, LIVE_ONLY, NewConnection, Table, TokioClock};
@@ -42,7 +43,7 @@ use bigbrotr_net::socks::Proxy;
 use bigbrotr_store::coordination::{Coordination, UrlRow};
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::{self, Probe};
-use bigbrotr_store::{Error, Store, engine_hosts};
+use bigbrotr_store::{Error, Store, door, engine_hosts};
 use futures_util::future::join_all;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -418,17 +419,12 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         if let Some(no) = no_probe {
             return Ok(Ok(without_class(&url, of, &no, counts_in.is_some())));
         }
-        let policy = config.keep.kinds.policy();
-        let kinds = store.record_kinds().await.map_err(Fail::Store)?;
         let governor = budget.governor().await.map_err(Fail::Store)?;
         let collect = governor.filter(|row| row.collect_runs(now));
         let collect = collect.and_then(|row| collect_part(&row).ok().flatten());
         let offset_s = collect.and_then(|c| c.clock_offset_s);
-        let asks = Asking {
-            policy: Arc::new(policy.clone()),
-            lists: LiveLists::of(policy, kinds),
-            auth: signer.map(|s| Identity::new(s, watch::channel(offset_s).1)),
-        };
+        let auth = signer.map(|s| Identity::new(s, watch::channel(offset_s).1));
+        let asks = Asking::now(&store, auth).await.map_err(Fail::Store)?;
         let row_of = match admitted(&budget, &url, clock::now(), here)
             .await
             .map_err(Fail::Store)?
@@ -994,10 +990,25 @@ impl Sent {
 
 /// What collect asks and answers, so that a probe finds what collect finds.
 pub(crate) struct Asking {
-    pub(crate) policy: Arc<KindPolicy>,
+    rule: Arc<Rule>,
     /// The kinds that live lists.
-    pub(crate) lists: Option<LiveLists>,
-    pub(crate) auth: Option<Identity>,
+    lists: Option<LiveLists>,
+    auth: Option<Identity>,
+}
+
+impl Asking {
+    pub(crate) async fn now(
+        store: &Store,
+        auth: Option<Identity>,
+    ) -> Result<Asking, bigbrotr_store::Error> {
+        let (rule, _) = door::rule(store).await?;
+        let lists = LiveLists::of(rule.kinds(), store.record_kinds().await?);
+        Ok(Asking {
+            rule: Arc::new(rule),
+            lists,
+            auth,
+        })
+    }
 }
 
 /// The one actor of a command, with the history socket alone.
@@ -1028,7 +1039,7 @@ impl Alone {
             limits,
             // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
             lists: ListRoom::of_rest(1 << 30),
-            policy: asks.policy,
+            rule: asks.rule,
             live_lists: asks.lists.map(|l| watch::channel(Arc::new(l)).1),
             fingerprints: Arc::new(|_| None),
             verify: bigbrotr_net::verify::Verify::per_core(),

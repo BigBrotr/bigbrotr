@@ -24,8 +24,8 @@ fn schema(engine: Engine) -> BTreeMap<String, String> {
     .collect()
 }
 
-// Property: each table of the schema has its line here, and only one; the column of its pubkey is there; and what the schema
-// puts on the disk of what can be made again is never saved, all else is. Source of truth: the files of migrations/.
+// Property: each table of the schema has its line here, and only one; the column of its pubkey is named and there; and what
+// the schema puts on the disk of what can be made again is never saved, all else is. Source of truth: the files of migrations/.
 #[test]
 fn every_table_says_how_it_is_saved() {
     for engine in [Engine::ClickHouse, Engine::Postgres] {
@@ -37,17 +37,18 @@ fn every_table_says_how_it_is_saved() {
         assert_eq!(names, made.keys().collect::<Vec<_>>());
         for t in ours {
             let sql = &made[t.name];
-            if let Some(column) = t.pubkey {
-                assert!(
-                    sql.contains(&format!("\n  {column} ")),
-                    "{}.{column}",
-                    t.name
-                );
+            // So that a removal finds each of them. The pubkeys of a zap are what the service says that signed it.
+            let has = |column: &str| sql.contains(&format!("\n  {column} "));
+            let is_of_one = ["pubkey", "pubkey8", "author", "service"]
+                .into_iter()
+                .any(has);
+            if engine == Engine::ClickHouse && is_of_one && t.name != "zap_pubkey_month" {
+                assert!(t.pubkey.is_some(), "{} says whose its rows are", t.name);
             }
-            if engine == Engine::ClickHouse
-                && !t.name.starts_with("tray_")
-                && t.name != "undone_events"
-            {
+            if let Some(column) = t.pubkey {
+                assert!(has(column), "{}.{column}", t.name);
+            }
+            if engine == Engine::ClickHouse && !t.name.starts_with("tray_") {
                 let again = sql.contains("storage_policy = 'derived'");
                 assert_eq!(t.saved == Saved::Again, again, "{}", t.name);
             }

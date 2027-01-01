@@ -15,8 +15,9 @@
 
 mod common;
 
+use bigbrotr_core::EventId;
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::{Check, admit};
-use bigbrotr_core::{EventId, KindPolicy, Level};
 use common::{MAX_EVENT_SIZE, generate, nostr_admits, received};
 use serde_json::Value;
 
@@ -52,7 +53,7 @@ impl Known {
     }
 }
 
-fn check(raw: &[u8], known: &Known, policy: &KindPolicy, tally: &mut Tally) {
+fn check(raw: &[u8], known: &Known, rule: &Rule, tally: &mut Tally) {
     let theirs = nostr_admits(raw);
     let mut wrong = known.fingerprint;
     wrong[0] ^= 1;
@@ -61,7 +62,7 @@ fn check(raw: &[u8], known: &Known, policy: &KindPolicy, tally: &mut Tally) {
         (Some(wrong), Check::Full),
         (None, Check::Full),
     ] {
-        let ours = admit(&received(raw.to_vec()), policy, MAX_EVENT_SIZE, |id| {
+        let ours = admit(&received(raw.to_vec()), rule, MAX_EVENT_SIZE, |id| {
             (*id == known.id).then_some(map).flatten()
         });
         tally.inputs += 1;
@@ -85,10 +86,10 @@ fn run(seed: u64, signed: usize) -> Tally {
         by_fingerprint: 0,
         disagree: Vec::new(),
     };
-    // Once for all inputs: a policy holds a level for each kind, and to make one costs ten times what `admit` does.
-    let policy = KindPolicy::all(Level::Full);
+    // Once for all inputs: a rule holds a level for each kind, and to make one costs ten times what `admit` does.
+    let rule = Rule::all();
     generate::inputs(seed, signed, |compact, raw| {
-        check(raw, &Known::of(compact), &policy, &mut tally);
+        check(raw, &Known::of(compact), &rule, &mut tally);
     });
     tally
 }
@@ -134,12 +135,9 @@ fn admit_agrees_with_nostr() {
 #[test]
 fn pathological_cases_agree() {
     for (name, raw, want) in generate::pathological() {
-        let ours = admit(
-            &received(raw.clone()),
-            &KindPolicy::all(Level::Full),
-            MAX_EVENT_SIZE,
-            |_| None,
-        )
+        let ours = admit(&received(raw.clone()), &Rule::all(), MAX_EVENT_SIZE, |_| {
+            None
+        })
         .is_ok();
         assert_eq!(
             (ours, nostr_admits(&raw)),

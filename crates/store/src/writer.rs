@@ -8,28 +8,29 @@
 mod census;
 mod chain_id;
 mod cold;
-mod copies;
 pub(crate) mod doubt;
 mod import;
 mod lane;
-mod level;
+mod left;
 mod live;
 mod presence;
 mod relay_check;
 mod relay_fact;
 mod stopped;
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::num::NonZeroU16;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Network;
+use bigbrotr_core::keep::{Facts, Rule, Stored, pubkey8};
 use bigbrotr_core::named::named;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Method, PubKey, RelayId};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
@@ -41,30 +42,27 @@ pub use census::{
     HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
-pub(crate) use chain_id::{ChainIds, Form, ImportIds};
+pub(crate) use chain_id::{ChainIds, Form, ImportIds, Rewriter};
 pub use cold::{Cold, ColdBytes, Hot};
-pub(crate) use copies::{CopyDoor, RemovalDoor};
-pub use import::{Block, BlockAck, Brought, Checkpoint, Earlier, ImportWriter, Turn};
+pub use import::{Block, BlockAck, Brought, Checkpoint, Earlier, ImportWriter};
 pub(crate) use lane::Bodies;
 pub use lane::{Lane, Lanes, Most};
-pub(crate) use level::{Lowering, REQUESTS, Rewrite};
-#[cfg(feature = "testkit")]
-pub(crate) use level::{lower, lower_to};
 pub(crate) use live::journals as live_journals;
 pub use live::whole_journal;
 use live::{Kept, Unsynced};
-use presence::{ChangeKey, ChangeRow, First, ReadingRow, pubkey8};
+use presence::{ChangeKey, ChangeRow, First, ReadingRow};
 pub use presence::{Judged, Looked, LookedAt, PresenceChange, Reading, ReadingRows, Stop, What};
 pub use relay_check::{OpenedFor, RelayCheck};
-pub(crate) use stopped::{Leaving, Runs};
+pub(crate) use stopped::Runs;
 
 use self::doubt::DOUBT;
 use crate::calendar::day;
 use crate::chain::Inputs;
 use crate::client::Client;
-use crate::dedupe::fallback::{self, Key, Stored};
-use crate::dedupe::{Seen, known};
+use crate::dedupe::fallback::{self, Key};
+use crate::dedupe::{KnownId, Seen, known};
 use crate::disk_sync::{DiskSync, Ended, Since};
+use crate::door::RuleNow;
 use crate::locator::Locator;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::ops::rebuild;
@@ -72,7 +70,7 @@ use crate::partition::partition;
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::relay_fact::Fact;
-use crate::pg::rows::{live_journal, named_url, repeats, seen};
+use crate::pg::rows::{collect_start, live_journal, named_url, repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
@@ -100,7 +98,7 @@ pub struct Epoch {
     /// The seal time: the `since` of an insert day that the epoch marks.
     sealed_ms: i64,
     insert_day: u16,
-    /// One body row per id, at the richest level that a copy of the epoch brought.
+    /// One row per id, as it came: what of it is stored the door says (`obey`).
     bodies: Vec<Body>,
     /// The index in `bodies` of each id.
     #[serde(skip)]
@@ -120,40 +118,26 @@ pub struct Epoch {
     #[serde(skip)]
     fact_bytes: usize,
     readings: Vec<ReadingRow>,
+    /// What these readings looked at, also where the rule keeps nothing of it: who asked for it waits for the disk.
+    #[serde(skip)]
+    looked: Vec<Looked>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     #[serde(skip)]
     permits: Vec<Permit>,
 }
 
-/// A body row, and the stored `insert_day` of its id when the body store already holds it.
+/// An event of the epoch.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Body {
     row: EventRow,
-    stored: Option<u16>,
     /// A copy of it came `Seen::Unsure`: no read decided whether `events` holds its key, so the chain asks the record
     /// before the `events` step (`Writer::unsure_found`).
     unsure: bool,
 }
 
-/// What `events` held of the ids of the `Unsure` bodies of an epoch, by id, before its first `events` insert.
-type Found = HashMap<[u8; 32], Stored>;
-
-impl Body {
-    /// Whether the store holds it already, at its level or a richer one: a copy that came `Unsure` of an event that is
-    /// no new one.
-    fn repeats(&self, found: &Found) -> bool {
-        let stored = found.get(&self.row.id);
-        stored.is_some_and(|s| s.raised_by_value(self.row.level).is_none())
-    }
-
-    /// Whether it replaces a poorer row of a stored id.
-    fn raises(&self, found: &Found) -> bool {
-        found.get(&self.row.id).map_or(self.stored.is_some(), |s| {
-            s.raised_by_value(self.row.level).is_some()
-        })
-    }
-}
+/// The ids of the `Unsure` bodies of an epoch that `events` held before its first insert.
+type Found = HashSet<[u8; 32]>;
 
 impl Epoch {
     /// An open epoch; `seal` sets its seal time.
@@ -172,6 +156,7 @@ impl Epoch {
             relay_checks: Vec::new(),
             relay_facts: Vec::new(),
             readings: Vec::new(),
+            looked: Vec::new(),
             permits: Vec::new(),
         }
     }
@@ -180,46 +165,25 @@ impl Epoch {
         self.number
     }
 
-    /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and that it is on
-    /// its relay. The chain asks the record for the body of an `Unsure` copy first: when `events` holds it at the same
-    /// level or a richer one, the body leaves the epoch (`written`); a richer body takes the first insert day of the id.
+    /// An admitted copy: its body when the dedupe map does not know the id, and that it is on its relay. The chain asks the
+    /// record for the body of an `Unsure` copy first: one that `events` holds leaves the epoch (`written`).
     pub fn push(&mut self, a: Admitted, seen: Seen) {
-        self.push_copy(&a, seen, None);
-    }
-
-    /// A body of an id that the body store already holds, at the level of its kind, and that it is on its relay: a richer row
-    /// (an import of full events). `insert_day` is the insert day of the stored id, as the fallback read on the
-    /// `events` key gives it (`dedupe::fallback::Found`), so the row keeps the first insert day of the id: the version
-    /// rule then keeps the richer row with that day (docs/spec/data.md#events, "`insert_day` of a stored id").
-    pub fn push_stored(&mut self, a: Admitted, insert_day: u16) {
-        // A read gave `insert_day`: the body is no `Unsure` one.
-        self.push_copy(&a, Seen::New, Some(insert_day));
+        self.push_copy(&a, seen);
     }
 
     /// Returns the bytes that the rows of the copy hold in RAM: that it appeared, and its body row when it brings one (any
-    /// `seen` but `Known`); 0 for a copy of a `skip` kind, which stores nothing.
-    fn push_copy(&mut self, a: &Admitted, seen: Seen, stored: Option<u16>) -> u64 {
-        if a.level() == Level::Skip {
-            return 0;
-        }
-        let e = a.event();
-        let body = !matches!(seen, Seen::Known { .. });
-        let unsure = seen == Seen::Unsure;
+    /// `seen` but `Known`).
+    fn push_copy(&mut self, a: &Admitted, seen: Seen) -> u64 {
         let mut bytes = CHANGE_BYTES;
-        if body {
-            bytes += self.body(e, a.level(), content_len(e), stored, unsure);
+        if !matches!(seen, Seen::Known { .. }) {
+            bytes += self.body(a.event(), seen == Seen::Unsure);
         }
-        if let Some(row) = self.appeared(a) {
-            self.change(row);
-        }
+        self.change(Self::appeared(a));
         bytes
     }
 
-    /// That the event of a copy is on its relay; `None` for a copy of a `skip` kind.
-    fn appeared(&self, a: &Admitted) -> Option<ChangeRow> {
-        if a.level() == Level::Skip {
-            return None;
-        }
+    /// That the event of a copy is on its relay.
+    fn appeared(a: &Admitted) -> ChangeRow {
         let e = a.event();
         let change = PresenceChange {
             created_at: e.created_at,
@@ -230,94 +194,90 @@ impl Epoch {
             method: a.method(),
             noticed_ms: a.recv_ms(),
         };
-        Some(ChangeRow::new(change, a.relay(), a.access()))
+        ChangeRow::new(change, a.relay(), a.access())
     }
 
-    /// The body row of `e`, stripped to `level`; `content_len` is the length of the content as received. Returns the
-    /// bytes of the row; 0 for `skip`, which stores nothing.
-    fn body(
-        &mut self,
-        e: &Event,
-        level: Level,
-        content_len: u32,
-        stored: Option<u16>,
-        unsure: bool,
-    ) -> u64 {
-        let Some(value) = level_value(level) else {
-            return 0;
-        };
-        let (sig, content) = match level {
-            Level::Full => (e.sig, e.content.clone()),
-            Level::Lean => (e.sig, String::new()),
-            Level::Meta | Level::Skip => ([0; 64], String::new()),
-        };
+    /// The row of `e`. Returns its bytes.
+    fn body(&mut self, e: &Event, unsure: bool) -> u64 {
         let row = EventRow {
             kind: e.kind.0,
             pubkey: e.pubkey.0,
             created_at: e.created_at,
             id: e.id.0,
-            sig,
-            tags: level.tags(e.kind, &e.tags),
-            content,
-            content_len,
-            level: value,
-            insert_day: stored.unwrap_or(self.insert_day),
+            sig: e.sig,
+            tags: e.tags.clone(),
+            content: e.content.clone(),
+            content_len: content_len(e),
+            insert_day: self.insert_day,
         };
-        let bytes = u64::try_from(row_bytes(&row)).unwrap_or(u64::MAX);
-        self.insert_body(Body {
-            row,
-            stored,
-            unsure,
-        });
+        let bytes = count(row_bytes(&row));
+        self.insert_body(Body { row, unsure });
         bytes
     }
 
+    /// The events of the copies that a reading knew by their id alone, but for those that the epoch brings itself.
+    fn nameless(&self) -> Vec<KnownId> {
+        let rows = self.changes.values();
+        let rows = rows.filter(|c| c.first.pubkey8 == [0; 8] && !self.body_at.contains_key(&c.id));
+        rows.map(|c| KnownId::of(EventId(c.id), c.created_at, Kind(c.kind)))
+            .collect()
+    }
+
+    /// Gives each of these copies the start of its pubkey, by which a rule judges it; `known` has those of `nameless` whose
+    /// event is stored. An epoch goes out after the bodies that it cites, so the event of any other was removed since.
+    fn name(&mut self, known: &HashMap<[u8; 32], [u8; 8]>) {
+        let (body_at, bodies) = (&self.body_at, &self.bodies);
+        self.changes.retain(|_, c| {
+            if c.first.pubkey8 != [0; 8] {
+                return true;
+            }
+            let body = body_at.get(&c.id).map(|at| &bodies[*at].row);
+            let of_body = body.map(|row| pubkey8(&row.pubkey));
+            let start = of_body.or_else(|| known.get(&c.id).copied());
+            c.first.pubkey8 = start.unwrap_or_default();
+            start.is_some()
+        });
+    }
+
+    /// Leaves in the epoch what `rule` keeps (`Writer::obey`).
+    fn obey(&mut self, rule: &Rule) {
+        self.changes
+            .retain(|_, c| rule.keeps(&EventId(c.id), c.first.pubkey8, Kind(c.kind), c.created_at));
+        self.bodies.retain_mut(|b| {
+            let stored = rule.stored(&b.row.facts());
+            if stored == Stored::WithoutText {
+                b.row.content = String::new();
+            }
+            stored != Stored::Nothing
+        });
+        for reading in &mut self.readings {
+            reading.obey(rule);
+        }
+        self.index();
+    }
+
+    /// `body_at` and `body_bytes` from `bodies`.
+    fn index(&mut self) {
+        let at = |(i, b): (usize, &Body)| (b.row.id, i);
+        self.body_at = self.bodies.iter().enumerate().map(at).collect();
+        self.body_bytes = self.bodies.iter().map(|b| row_bytes(&b.row)).sum();
+    }
+
     /// The bodies that the epoch writes, in every table that has a row of a body: all but those that `found` holds
-    /// already (`Body::repeats`).
+    /// already.
     fn written(&self, found: &Found) -> impl Iterator<Item = &Body> {
-        self.bodies.iter().filter(|b| !b.repeats(found))
+        self.bodies.iter().filter(|b| !found.contains(&b.row.id))
     }
 
-    /// The bodies that replace a poorer row of a stored id, by kind.
-    fn richer_kinds(&self, found: &Found) -> BTreeMap<u16, u64> {
-        let mut kinds = BTreeMap::new();
-        for b in self.bodies.iter().filter(|b| b.raises(found)) {
-            *kinds.entry(b.row.kind).or_default() += 1;
-        }
-        kinds
-    }
-
-    /// A second body of the same id in this epoch keeps one row: the richer level, with the earliest stored `insert_day` of
-    /// the two. The row is `unsure` when either is: it is one row, which repeats a stored key or not.
-    fn insert_body(
-        &mut self,
-        Body {
-            row,
-            stored,
-            unsure,
-        }: Body,
-    ) {
-        let Some(&at) = self.body_at.get(&row.id) else {
-            self.body_bytes += row_bytes(&row);
-            self.body_at.insert(row.id, self.bodies.len());
-            self.bodies.push(Body {
-                row,
-                stored,
-                unsure,
-            });
+    /// An event that two relays bring at once has one row, `unsure` when either is: it repeats a stored key or not.
+    fn insert_body(&mut self, body: Body) {
+        if let Some(&at) = self.body_at.get(&body.row.id) {
+            self.bodies[at].unsure |= body.unsure;
             return;
-        };
-        let b = &mut self.bodies[at];
-        if row.level > b.row.level {
-            self.body_bytes = self.body_bytes - row_bytes(&b.row) + row_bytes(&row);
-            b.row = row;
         }
-        b.stored = match (b.stored, stored) {
-            (Some(x), Some(y)) => Some(x.min(y)),
-            (x, y) => x.or(y),
-        };
-        b.row.insert_day = b.stored.unwrap_or(self.insert_day);
-        b.unsure |= unsure;
+        self.body_bytes += row_bytes(&body.row);
+        self.body_at.insert(body.row.id, self.bodies.len());
+        self.bodies.push(body);
     }
 
     fn change(&mut self, row: ChangeRow) {
@@ -362,6 +322,7 @@ impl Epoch {
         for row in r.changes {
             self.change(row);
         }
+        self.looked.push(r.reading.looked());
         self.readings.push(r.reading);
     }
 
@@ -414,14 +375,13 @@ impl Epoch {
     }
 
     /// Sets the `insert_day` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
-    /// seal time: a row received before the seal can still be on its way to the epoch. A body of a stored id keeps
-    /// the stored `insert_day`.
+    /// seal time: a row received before the seal can still be on its way to the epoch.
     pub(crate) fn seal(&mut self, at_ms: i64, w_ms: i64) {
         self.w_ms = w_ms;
         self.sealed_ms = at_ms;
         self.insert_day = day(at_ms);
         for b in &mut self.bodies {
-            b.row.insert_day = b.stored.unwrap_or(self.insert_day);
+            b.row.insert_day = self.insert_day;
         }
         for c in self.changes.values_mut() {
             c.first.insert_day = self.insert_day;
@@ -483,13 +443,7 @@ impl Epoch {
     /// and `found` is read once, so each try gives the same rows in the same order, and finds those of an earlier try as
     /// its own.
     fn journal(&self, found: &Found) -> Option<Journal> {
-        let level = |b: &Body| {
-            if b.repeats(found) {
-                epoch_journal::NO_ARRIVAL
-            } else {
-                b.row.level
-            }
-        };
+        let is_new = |b: &Body| !found.contains(&b.row.id);
         let mut entries: Vec<Entry> = self
             .changes
             .values()
@@ -506,7 +460,7 @@ impl Epoch {
                     method: c.method,
                     with_auth: c.with_auth,
                     noticed_at: c.first.noticed_at,
-                    level: level(body),
+                    is_new: is_new(body),
                 })
             })
             .collect();
@@ -521,7 +475,7 @@ impl Epoch {
             method: 0,
             with_auth: false,
             noticed_at: 0,
-            level: level(b),
+            is_new: is_new(b),
         }));
         if entries.is_empty() {
             return None;
@@ -558,20 +512,6 @@ impl Epoch {
             .collect()
     }
 
-    /// The rows of the bodies of stored ids, by partition: each repeats a stored `events` key
-    /// (docs/spec/data.md#compaction).
-    fn stored_bodies(&self, found: &Found) -> BTreeMap<u32, u64> {
-        let mut out = BTreeMap::new();
-        for b in self
-            .written(found)
-            .filter(|b| b.stored.is_some() || found.contains_key(&b.row.id))
-        {
-            *out.entry(partition(Kind(b.row.kind), b.row.created_at))
-                .or_default() += 1;
-        }
-        out
-    }
-
     /// The `events` keys of the bodies that came `Unsure`.
     fn unsure_keys(&self) -> Vec<Key> {
         self.bodies
@@ -585,9 +525,9 @@ impl Epoch {
     fn acked(&self, found: &Found) -> Acked {
         let unsure = self.bodies.iter().filter(|b| b.unsure);
         Acked {
-            looked: self.readings.iter().map(ReadingRow::looked).collect(),
+            looked: self.looked.clone(),
             unsure: unsure
-                .map(|b| (EventId(b.row.id), found.contains_key(&b.row.id)))
+                .map(|b| (EventId(b.row.id), found.contains(&b.row.id)))
                 .collect(),
         }
     }
@@ -623,10 +563,8 @@ pub struct Acked {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnsureBodies {
     pub asked: u64,
-    /// Those that an earlier epoch had stored at the same level or a richer one: each is a copy on a relay and no body.
+    /// Those that an earlier epoch had stored: each is a copy on a relay and no body.
     pub known: u64,
-    /// Those that an earlier epoch had stored poorer: the repeated bodies of docs/spec/cli.md#status.
-    pub repeated: u64,
 }
 
 impl UnsureBodies {
@@ -678,6 +616,7 @@ pub struct Writer {
     sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
+    rule: RuleNow,
     /// The cold bytes that `Cold` publishes.
     pub(crate) cold: watch::Sender<ColdBytes>,
     /// The time at which `chain::run` took the epoch in flight; `None` while no epoch is in flight.
@@ -686,6 +625,8 @@ pub struct Writer {
     chain: ChainIds,
     /// The query ids of the inserts of the census epoch (docs/spec/data.md#writer-stopped, "The census ids").
     census: ChainIds,
+    /// What a start writes again of what its last process left.
+    rewriter: Rewriter,
 }
 
 /// An epoch of `epoch_journal` that `Writer::complete_journal` wrote and deleted: the copies it wrote, and the bodies
@@ -789,9 +730,8 @@ impl Written {
         self.step(table.as_str(), Some(out))
     }
 
-    /// The rows that this epoch writes again over stored keys, by table and partition: the bodies of stored ids,
-    /// the `Unsure` bodies whose key the store held, and every row of a record step that an earlier attempt sent and
-    /// that failed (docs/spec/data.md#compaction).
+    /// The rows that this epoch writes again over stored keys, by table and partition: every row of a record step that
+    /// an earlier attempt sent and that failed.
     fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
         let mut events: BTreeMap<u32, u64> = BTreeMap::new();
         let mut changes: BTreeMap<u32, u64> = BTreeMap::new();
@@ -801,8 +741,6 @@ impl Written {
                     .entry(partition(Kind(b.row.kind), b.row.created_at))
                     .or_default() += 1;
             }
-        } else {
-            events = epoch.stored_bodies(&self.found);
         }
         if self.failed.contains("copy_changes") {
             for c in epoch.changes.values() {
@@ -829,7 +767,9 @@ impl Writer {
         connection: pg::Connection,
         disk: DiskSync,
     ) -> Result<Writer, Error> {
-        Writer::of_lane(ch, connection, disk, Lane::Live, Bodies::new()).await
+        let (mut connection, beside) = (connection, Bodies::new());
+        let rule = RuleNow::read(connection.client().await?).await?;
+        Writer::of_lane(ch, connection, disk, Lane::Live, (beside, rule)).await
     }
 
     /// The two writers of collect, each with the connection of its lane.
@@ -838,26 +778,29 @@ impl Writer {
         connections: Lanes<pg::Connection>,
         disk: DiskSync,
     ) -> Result<Lanes<Writer>, Error> {
-        let bodies = Bodies::new();
-        let Lanes { live, bulk } = connections;
+        let Lanes { mut live, bulk } = connections;
+        let rule = RuleNow::read(live.client().await?).await?;
+        let both = (Bodies::new(), rule);
         Ok(Lanes {
-            live: Writer::of_lane(clients.live, live, disk.clone(), Lane::Live, bodies.clone())
+            live: Writer::of_lane(clients.live, live, disk.clone(), Lane::Live, both.clone())
                 .await?,
-            bulk: Writer::of_lane(clients.bulk, bulk, disk, Lane::Bulk, bodies).await?,
+            bulk: Writer::of_lane(clients.bulk, bulk, disk, Lane::Bulk, both).await?,
         })
     }
 
+    /// `both`: what the lanes of one process share.
     async fn of_lane(
         ch: Client,
         mut connection: pg::Connection,
         disk: DiskSync,
         lane: Lane,
-        bodies: Bodies,
+        (bodies, rule): (Bodies, RuleNow),
     ) -> Result<Writer, Error> {
         let ch = insert_client(ch);
         let pg = connection.client().await?;
         let (copied, hosts) = copied_ids(&ch).await?;
         let chain = ChainIds::read(&ch, pg, Form::Collect(lane)).await?;
+        let rewriter = chain.rewriter(&ch);
         let sighted = seen::relays(pg, lane).await?;
         Ok(Writer {
             lane,
@@ -878,9 +821,11 @@ impl Writer {
             last: Acked::default(),
             sighted,
             inputs: Inputs::default(),
+            rule,
             cold: watch::Sender::new(ColdBytes::default()),
             taken: watch::Sender::new(None),
             census: chain.of(Form::Census),
+            rewriter,
             chain,
         })
     }
@@ -909,10 +854,10 @@ impl Writer {
     /// journal rows are complete, so no row can land under them (docs/spec/flow.md#epoch-number).
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
+        // From here on a removal waits: what is written again was read before, and can be gone.
+        collect_start::begins(self.pg.lock().await.client().await?).await?;
         // First: what is asked again is read from the readings.
-        let door = self.copy_door().await?;
-        doubt::whole(&door, &self.disk, &doubt::OF_COLLECT).await?;
-        drop(door);
+        doubt::whole(&self.rewriter, &self.disk, &doubt::OF_COLLECT).await?;
         let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
         let mut done = Vec::with_capacity(epochs.len());
         for epoch in epochs {
@@ -923,13 +868,9 @@ impl Writer {
             let mut pg = self.pg.lock().await;
             open_epoch::release(pg.client().await?, BodyWriter::Collect(lane)).await?;
         }
+        // Nothing of an older process is open, and this one has judged no event yet.
+        collect_start::is_ready(self.pg.lock().await.client().await?).await?;
         Ok(done)
-    }
-
-    /// The door for the copies of a start.
-    async fn copy_door(&self) -> Result<CopyDoor, Error> {
-        let config = self.pg.lock().await.config().clone();
-        CopyDoor::hold(&config, &self.ch).await
     }
 
     /// The disk did not take every row, so each copy of a relay and of a host is written again before the next row that
@@ -952,21 +893,25 @@ impl Writer {
         let mut stored = HashMap::new();
         let mut copies = 0;
         let mut again = BTreeMap::new();
-        // Each body that is there goes onto the disk with its lists before the first row that says so, as in the chain.
-        let door = self.copy_door().await?;
+        let rule = self.rule_now().await?;
+        // Each event that is there goes through the tray once more, after its copies, and onto the disk with its lists before
+        // the first row that says so, as in the chain.
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
             let keys = journal_keys(&row);
-            for (part, rows) in doubt::bodies(&door, &keys).await? {
+            let there = fallback::stored_by_month(&self.ch, &keys).await?;
+            let rows = journal_copies(&row, &rule, &there);
+            self.insert_chain("tray_copy_changes", tray_copies(rows.values(), cut).iter())
+                .await?;
+            for (part, rows) in doubt::bodies(&self.rewriter, &keys).await? {
                 *again.entry(part).or_default() += rows;
             }
-            rebuild::lists_of_bodies(&door, &keys).await?;
+            rebuild::lists_of_bodies(&self.rewriter, &keys).await?;
         }
-        drop(door);
         self.disk.sync(since).await?;
         for parts in in_turns(&held) {
             let row = self.journal_rows(&held, parts).await?;
-            copies += self.complete_rows(&row, &mut stored).await?;
+            copies += self.complete_rows(&row, &rule, &mut stored).await?;
         }
         self.disk.sync(since).await?;
         // Only the rows that were read: rows of other content with their number are a later writer's.
@@ -995,70 +940,36 @@ impl Writer {
         rows.ok_or(Error::CollectLocked)
     }
 
-    /// What `row`, journal rows of one epoch, still owes the record: the fallback read of its `events` keys, the locator
-    /// rows of the stored bodies, the missing relay copies, and that each stored body is on its relays, with the journaled
-    /// values. A body that is not stored gets no such row. `known` gets each new id of these rows. Returns the rows
-    /// written.
+    /// What `row`, journal rows of one epoch, still owes the record: the index rows of the stored events, the missing relay
+    /// copies, and that each stored event is on its relays, with the journaled values. An event that is not stored, or that
+    /// `rule` does not keep, gets no such row. `known` gets each new id of these rows. Returns the rows written.
     async fn complete_rows(
         &mut self,
         row: &Journal,
+        rule: &Rule,
         known: &mut HashMap<[u8; 32], bool>,
     ) -> Result<u64, Error> {
-        // One row per key at the earliest time, as an epoch keeps it: a journal that holds a key twice writes one row.
-        let mut copies: HashMap<ChangeKey, ChangeRow> = HashMap::new();
-        for e in row.entries.iter().filter(|e| e.has_relay()) {
-            let c = ChangeRow {
-                created_at: e.created_at,
-                id: e.id,
-                relay_url_id: e.relay_url_id,
-                change_number: 0,
-                method: e.method,
-                with_auth: e.with_auth,
-                import_id: 0,
-                first: First {
-                    insert_day: row.insert_day,
-                    noticed_at: e.noticed_at,
-                    pubkey8: pubkey8(&e.pubkey),
-                },
-                kind: e.kind,
-            };
-            copies
-                .entry(c.key())
-                .and_modify(|old| old.first = old.first.min(c.first))
-                .or_insert(c);
-        }
-        let stored: Found = fallback::stored_by_month(&self.ch, &journal_keys(row))
-            .await?
-            .into_iter()
-            .map(|s| (s.id, s))
-            .collect();
-        // An event that the store held before the epoch has its arrival. A richer body that did not land is none.
+        let stored = fallback::stored_by_month(&self.ch, &journal_keys(row)).await?;
+        let copies = journal_copies(row, rule, &stored);
+        // An event that the store held before the epoch has its arrival.
         let arrives: HashMap<[u8; 32], &Entry> = row
             .entries
             .iter()
-            .filter(|e| e.level != epoch_journal::NO_ARRIVAL && !known.contains_key(&e.id))
-            .filter(|e| stored.get(&e.id).is_some_and(|s| s.holds(e.level)))
+            .filter(|e| e.is_new && stored.contains(&e.id) && !known.contains_key(&e.id))
             .map(|e| (e.id, e))
             .collect();
-        // Of each stored body, whatever its level is now: a prune can have lowered it since. A row that is there merges.
+        // A row that is there merges.
         let bodies: Vec<Key> = journal_keys(row)
             .into_iter()
-            .filter(|key| stored.contains_key(&key.id.0))
+            .filter(|key| stored.contains(&key.id.0))
             .collect();
         let arrived: Vec<ByArrivalRow> = arrives
             .into_values()
             .map(|e| by_arrival_row(row.epoch, &e.id, e.kind, e.created_at, &e.pubkey))
             .collect();
         self.insert_chain("by_arrival", arrived.iter()).await?;
-        let door = self.copy_door().await?;
-        rebuild::ids_of_bodies(&door, &bodies).await?;
-        drop(door);
-        known.extend(
-            row.entries
-                .iter()
-                .map(|e| (e.id, stored.contains_key(&e.id))),
-        );
-        copies.retain(|(id, ..), _| stored.contains_key(id));
+        rebuild::ids_of_bodies(&self.rewriter, &bodies).await?;
+        known.extend(row.entries.iter().map(|e| (e.id, stored.contains(&e.id))));
         let relays = copies.values().map(|c| c.relay_url_id).collect();
         let mut registered = Copies::default();
         let copied = self
@@ -1068,6 +979,29 @@ impl Writer {
         self.hosts.extend(registered.hosts);
         copied?;
         self.insert_chain("copy_changes", copies.values()).await
+    }
+
+    /// The rule in force now, for what is written under a number that is open.
+    async fn rule_now(&self) -> Result<Arc<Rule>, Error> {
+        let mut connection = self.pg.lock().await;
+        self.rule.now(connection.client().await?).await
+    }
+
+    /// Leaves in `epoch` what the rule in force keeps. Its number is taken by then: who writes a rule later finds that
+    /// number, and waits for it.
+    async fn obey(&self, epoch: &mut Epoch) -> Result<(), Error> {
+        let rule = self.rule_now().await?;
+        if !rule.removed().pubkeys.is_empty() {
+            let known = known::pubkeys(&self.ch, &epoch.nameless()).await?;
+            epoch.name(&known);
+        }
+        epoch.obey(&rule);
+        Ok(())
+    }
+
+    /// The rule that its epochs go through.
+    pub fn rule(&self) -> RuleNow {
+        self.rule.clone()
     }
 
     /// The writer with the handles of the store metrics of a registry (`metrics::register`); without it they count
@@ -1145,6 +1079,9 @@ impl Writer {
         })
         .await
         .inspect_err(|_| connection.reset())?;
+        drop(connection);
+        // The number last: an epoch that has one goes out as it is, and this one has obeyed.
+        self.obey(epoch).await?;
         epoch.number = number;
         self.written = Some(Written {
             steps: start.elapsed(),
@@ -1176,7 +1113,6 @@ impl Writer {
     /// What `epoch` adds to the row `seen`; `found` as in `stored_bodies`. A body that an insert of this epoch wrote
     /// twice is one new event.
     fn added(&self, epoch: &Epoch, found: &Found) -> seen::Added {
-        let raised: u64 = epoch.stored_bodies(found).values().sum();
         let relays: HashSet<i32> = epoch
             .changes
             .values()
@@ -1184,7 +1120,7 @@ impl Writer {
             .filter(|relay| !self.sighted.contains(relay))
             .collect();
         seen::Added {
-            events: count(epoch.written(found).count()).saturating_sub(raised),
+            events: count(epoch.written(found).count()),
             relays: relays.into_iter().collect(),
             insert_day: epoch.insert_day,
             at: epoch.sealed_at(),
@@ -1209,13 +1145,11 @@ impl Writer {
         let (kept, ended) = (w.kept, w.ended);
         let on_disk = self.on_disk();
         let added = self.added(epoch, &w.found);
-        let richer = epoch.richer_kinds(&w.found);
         let asked = epoch.unsure_keys().len();
         let known = epoch.bodies.len() - epoch.written(&w.found).count();
         let unsure = UnsureBodies {
             asked: self.unsure.asked + count(asked),
             known: self.unsure.known + count(known),
-            repeated: self.unsure.repeated + count(w.found.len() - known),
         };
         let rows = epoch.rows(&w.found);
         let locators = w.locators;
@@ -1255,7 +1189,6 @@ impl Writer {
                     &on_disk,
                     &repeated,
                     &added,
-                    &richer,
                     &mut self.sent,
                 ),
             ),
@@ -1377,12 +1310,32 @@ impl Writer {
                 self.insert_by_arrival(epoch, &w.found),
             ),
         );
-        w.step("by_arrival", by_arrival.await)?;
+        // The copies before their events, in the tray too: so an event stands nowhere without a copy that names who brought it.
+        let tray_copies = maybe(
+            !w.has("tray_copy_changes"),
+            timed(m, lane, "tray_copy_changes", async {
+                let rows = tray_copies(epoch.changes.values(), epoch.number);
+                self.insert_chain("tray_copy_changes", rows.iter()).await
+            }),
+        );
+        let (by_arrival, tray_copies) = tokio::join!(by_arrival, tray_copies);
+        w.step("by_arrival", by_arrival)?;
+        w.step("tray_copy_changes", tray_copies)?;
         // Before the bodies: an event that is stored is never new again, and with it would go the relays that it names.
-        if !w.has("events") && !w.named {
+        if !w.has("tray_events") && !w.named {
             self.add_names(epoch, &w.found).await?;
             w.named = true;
         }
+        let tray_events = maybe(
+            !w.has("tray_events"),
+            timed(
+                m,
+                lane,
+                "tray_events",
+                self.insert_tray_events(epoch, &w.found),
+            ),
+        );
+        w.step("tray_events", tray_events.await)?;
         let events = maybe(
             !w.has("events"),
             timed(m, lane, "events", self.insert_events(epoch, &w.found)),
@@ -1400,7 +1353,16 @@ impl Writer {
         let at = Instant::now();
         let ids = ids_rows(epoch, &w.found);
         let facts: Vec<relay_fact::Record> = epoch.new_facts().map(Into::into).collect();
-        let (changes, checks, relay_checks, relay_facts, ids) = tokio::join!(
+        let (tray_readings, changes, checks, relay_checks, relay_facts, ids) = tokio::join!(
+            maybe(
+                !w.has("tray_readings"),
+                timed(
+                    m,
+                    lane,
+                    "tray_readings",
+                    self.insert_chain("tray_readings", epoch.readings.iter())
+                )
+            ),
             maybe(
                 !w.has("copy_changes"),
                 timed(
@@ -1440,6 +1402,7 @@ impl Writer {
             self.locator(m, w, Locator::Ids, &ids, at),
         );
         let parallel = [
+            w.step("tray_readings", tray_readings),
             w.step("copy_changes", changes),
             w.step("checks", checks),
             w.step("relay_checks", relay_checks),
@@ -1569,13 +1532,11 @@ impl Writer {
         if keys.is_empty() {
             return Ok(Found::new());
         }
-        let found = timed(m, self.lane.as_str(), "unsure", async {
-            let importing = known::importing(self.pg.lock().await.client().await?).await?;
-            let (known, loose) = known::possible(&self.ch, importing, &keys).await?;
-            fallback::stored(&self.ch, &[known, loose].concat()).await
+        let mut found = timed(m, self.lane.as_str(), "unsure", async {
+            let known = known::with_copies(&self.ch, &keys).await?;
+            fallback::stored(&self.ch, &known).await
         })
         .await?;
-        let mut found: Found = found.into_iter().map(|s| (s.id, s)).collect();
         if self.lane == Lane::Live && self.disk.is_one_call() && !found.is_empty() {
             self.leave_open_blocks(&mut found).await?;
         }
@@ -1591,7 +1552,7 @@ impl Writer {
             return Ok(());
         }
         let id8 = |id: &[u8; 32]| u64::from_le_bytes(prefix(id));
-        let ids: Vec<[u8; 8]> = found.keys().map(prefix).collect();
+        let ids: Vec<[u8; 8]> = found.iter().map(prefix).collect();
         let mut theirs: HashSet<u64> = HashSet::new();
         for part in ids.chunks(fallback::BATCH) {
             let (id8s, fields) = fallback::id8s_of(part);
@@ -1605,7 +1566,7 @@ impl Writer {
                 .map_err(ch_error("read the bodies of the open blocks"))?;
             theirs.extend(rows);
         }
-        found.retain(|id, _| !theirs.contains(&id8(id)));
+        found.retain(|id| !theirs.contains(&id8(id)));
         Ok(())
     }
 
@@ -1651,20 +1612,18 @@ impl Writer {
 
     /// Step 2, beside `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill
     /// can leave the parts of some months: the attempt that follows, or the next start, sends or asks every body again.
-    /// A row of an id in `found` is a copy with the first insert day, for the time of the insert.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
-        let rows: Vec<Cow<'_, EventRow>> = epoch
-            .written(found)
-            .map(|b| match first_insert_day(&b.row, found) {
-                insert_day if insert_day == b.row.insert_day => Cow::Borrowed(&b.row),
-                insert_day => Cow::Owned(EventRow {
-                    insert_day,
-                    ..b.row.clone()
-                }),
-            })
-            .collect();
-        self.insert_chain("events", rows.iter().map(Cow::as_ref))
+        self.insert_chain("events", epoch.written(found).map(|b| &b.row))
             .await
+    }
+
+    async fn insert_tray_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
+        let rows = tray_events(epoch.written(found), epoch.number, None);
+        if !rows.is_empty() {
+            let send = |id| send_tray_events(&self.ch, &rows, id);
+            self.chain_send("tray_events", send).await?;
+        }
+        Ok(count(rows.len()))
     }
 
     /// The step of one locator of the epoch of `w`, with the time from `at` to its end; `None` when it is acknowledged.
@@ -1701,11 +1660,12 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        self.chain_send(table, &rows).await?;
+        self.chain_send(table, |id| send(&self.ch, table, &rows, id))
+            .await?;
         Ok(count(rows.len()))
     }
 
-    /// One INSERT of `rows` into `table` with the chain id of `table`
+    /// One INSERT into `table`, which `send` sends with the chain id of `table`
     /// (docs/spec/data.md#writer-stopped). The server lists a query until a moment after its answer (#1518), so the
     /// insert can get code 216 from this writer's own ended request with that id (#1834). When every earlier request
     /// with that id was answered, code 216 waits until the server lists the id no more (`ChainIds::unlisted`), proves
@@ -1713,14 +1673,14 @@ impl Writer {
     /// a query: a live insert of another writer keeps its id, this writer fails with code 216 when that insert outlasts
     /// the wait, and after the wait it sends only on a session that holds the collect lock, so a writer that lost its
     /// lock to another one goes no further.
-    async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+    async fn chain_send<F: Future<Output = Result<(), clickhouse::error::Error>>>(
         &self,
         table: &'static str,
-        rows: &[&T],
+        send: impl Fn(String) -> F,
     ) -> Result<(), Error> {
         let at = format!("insert {table}");
         let answered = self.chain.sent(table);
-        let e = match send(&self.ch, table, rows, self.chain.id(table)).await {
+        let e = match send(self.chain.id(table)).await {
             Ok(()) => {
                 self.chain.answered(table);
                 return Ok(());
@@ -1743,7 +1703,7 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         proof.inspect_err(|_| connection.reset())?;
         drop(connection);
-        send(&self.ch, table, rows, self.chain.id(table))
+        send(self.chain.id(table))
             .await
             .map_err(|e| self.chain.error(table, &at, e))?;
         self.chain.answered(table);
@@ -1803,6 +1763,98 @@ async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
     id: String,
 ) -> Result<(), clickhouse::error::Error> {
     ch.insert::<T>(table, rows, &[("query_id", &id)]).await
+}
+
+/// `send` of the rows of `tray_events`, which lend what they hold from the epoch.
+async fn send_tray_events(
+    ch: &Client,
+    rows: &[TrayEvent<'_>],
+    id: String,
+) -> Result<(), clickhouse::error::Error> {
+    let rows: Vec<&TrayEvent<'_>> = rows.iter().collect();
+    ch.insert::<TrayEvent<'_>>("tray_events", &rows, &[("query_id", &id)])
+        .await
+}
+
+/// `bodies` as rows of the tray, which the import `import_id` or collect writes under the number `epoch`.
+fn tray_events<'a>(
+    bodies: impl Iterator<Item = &'a Body>,
+    epoch: u64,
+    import: Option<NonZeroU16>,
+) -> Vec<TrayEvent<'a>> {
+    let row = |b: &'a Body| TrayEvent {
+        kind: b.row.kind,
+        pubkey: &b.row.pubkey,
+        created_at: b.row.created_at,
+        id: &b.row.id,
+        sig: b.row.sig,
+        tags: &b.row.tags,
+        content: &b.row.content,
+        content_len: b.row.content_len,
+        insert_day: b.row.insert_day,
+        import_id: import.map_or(0, NonZeroU16::get),
+        epoch,
+    };
+    bodies.map(row).collect()
+}
+
+/// `copies` as rows of the tray, written under the number `epoch`.
+fn tray_copies<'a>(copies: impl Iterator<Item = &'a ChangeRow>, epoch: u64) -> Vec<TrayCopy> {
+    let row = |c: &ChangeRow| TrayCopy {
+        created_at: c.created_at,
+        id: c.id,
+        relay_url_id: c.relay_url_id,
+        change_number: c.change_number,
+        method: c.method,
+        with_auth: c.with_auth,
+        import_id: c.import_id,
+        first: c.first,
+        kind: c.kind,
+        epoch,
+    };
+    copies.map(row).collect()
+}
+
+/// The copies that the journal rows `row` name, of the events that are `stored` and that `rule` keeps: one for each key at
+/// the earliest time, as an epoch keeps it.
+fn journal_copies(
+    row: &Journal,
+    rule: &Rule,
+    stored: &HashSet<[u8; 32]>,
+) -> HashMap<ChangeKey, ChangeRow> {
+    let mut copies: HashMap<ChangeKey, ChangeRow> = HashMap::new();
+    let goes = |e: &&Entry| {
+        e.has_relay()
+            && stored.contains(&e.id)
+            && rule.keeps(
+                &EventId(e.id),
+                pubkey8(&e.pubkey),
+                Kind(e.kind),
+                e.created_at,
+            )
+    };
+    for e in row.entries.iter().filter(goes) {
+        let c = ChangeRow {
+            created_at: e.created_at,
+            id: e.id,
+            relay_url_id: e.relay_url_id,
+            change_number: 0,
+            method: e.method,
+            with_auth: e.with_auth,
+            import_id: 0,
+            first: First {
+                insert_day: row.insert_day,
+                noticed_at: e.noticed_at,
+                pubkey8: pubkey8(&e.pubkey),
+            },
+            kind: e.kind,
+        };
+        copies
+            .entry(c.key())
+            .and_modify(|old| old.first = old.first.min(c.first))
+            .or_insert(c);
+    }
+    copies
 }
 
 /// `ch` for the inserts of a writer of bodies. Each insert is acknowledged after its part is on disk, never from a buffer
@@ -1908,13 +1960,7 @@ async fn registry_rows(
     Ok((new_hosts, new_relays))
 }
 
-/// The insert day of `row`: of an id in `found`, the day of its first body (docs/spec/data.md#events, "`insert_day` of a stored
-/// id").
-fn first_insert_day(row: &EventRow, found: &Found) -> u16 {
-    found.get(&row.id).map_or(row.insert_day, |s| s.insert_day)
-}
-
-/// The `ids` row of each body row (docs/spec/data.md#locators): every level.
+/// The `ids` row of each body row.
 fn ids_rows(epoch: &Epoch, found: &Found) -> Vec<IdRow> {
     epoch
         .written(found)
@@ -1928,7 +1974,7 @@ fn ids_rows(epoch: &Epoch, found: &Found) -> Vec<IdRow> {
         .collect()
 }
 
-/// The `by_arrival` row of each body row, under the number of the epoch: every level (docs/spec/data.md#locators).
+/// The `by_arrival` row of each body row, under the number of the epoch.
 fn by_arrival_rows(epoch: &Epoch, found: &Found) -> Vec<ByArrivalRow> {
     epoch
         .written(found)
@@ -2020,11 +2066,52 @@ struct EventRow {
     tags: Vec<Vec<String>>,
     content: String,
     content_len: u32,
-    level: i8,
     insert_day: u16,
 }
 
+/// A row of `tray_events`.
+#[derive(Debug, clickhouse::Row, Serialize)]
+struct TrayEvent<'a> {
+    kind: u16,
+    pubkey: &'a [u8; 32],
+    created_at: u64,
+    id: &'a [u8; 32],
+    #[serde(serialize_with = "fixed")]
+    sig: [u8; 64],
+    tags: &'a [Vec<String>],
+    content: &'a str,
+    content_len: u32,
+    insert_day: u16,
+    import_id: u16,
+    epoch: u64,
+}
+
+/// A row of `tray_copy_changes`.
+#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+struct TrayCopy {
+    created_at: u64,
+    id: [u8; 32],
+    relay_url_id: u32,
+    change_number: u16,
+    method: i8,
+    with_auth: bool,
+    import_id: u16,
+    first: First,
+    kind: u16,
+    epoch: u64,
+}
+
 impl EventRow {
+    fn facts(&self) -> Facts {
+        Facts {
+            id: EventId(self.id),
+            pubkey: PubKey(self.pubkey),
+            kind: Kind(self.kind),
+            created_at: self.created_at,
+            content_len: self.content_len,
+        }
+    }
+
     fn key(&self) -> Key {
         Key {
             kind: Kind(self.kind),
@@ -2078,16 +2165,6 @@ fn prefix<const N: usize>(bytes: &[u8; 32]) -> [u8; N] {
     let mut out = [0; N];
     out.copy_from_slice(&bytes[..N]);
     out
-}
-
-/// The stored number of a level: meta 10, lean 20, full 30; `skip` stores nothing.
-pub(crate) fn level_value(level: Level) -> Option<i8> {
-    match level {
-        Level::Full => Some(30),
-        Level::Lean => Some(20),
-        Level::Meta => Some(10),
-        Level::Skip => None,
-    }
 }
 
 fn content_len(e: &Event) -> u32 {

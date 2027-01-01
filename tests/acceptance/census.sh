@@ -8,7 +8,7 @@
 #    row of sightings;
 # 4. at least 5 Tor relays opened;
 # 5. each role runs the build of the commit under test, with oom_kill 0 and no rejected insert.
-# A prune, a `relay alias`, a `relay block` or an import in these two hours spoils the run.
+# A removal, a shorter time of what is kept, a `relay alias`, a `relay block` or an import in these two hours spoils the run.
 # Tools: docker compose, git, awk.
 set -eu
 # shellcheck source=tests/acceptance/lib.sh
@@ -90,9 +90,8 @@ pg "$d" "SELECT r.id, r.alias_of FROM relay AS r WHERE r.state = 'alias' AND r.a
          UNION SELECT r.id, r.id FROM relay AS r WHERE r.state = 'active' AND EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = r.id
            AND l.at >= $pgsince AND l.from_state = 'alias' AND l.to_state = 'active' AND l.reason IN ('alias-retest', 'validated')) ORDER BY 1" > "$RUN/changed.txt"
 [ -s "$RUN/changed.txt" ] || acc_fail "no test changed an alias decision in two hours, so nothing shows that the statistics follow: run again"
-gone=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ',') FROM bigbrotr.prune_log FINAL
-                ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep')") || acc_fail "prune_log cannot be read"
-kept="NOT IN [${gone:-0}]"
+oldest=$(pg "$d" "SELECT coalesce(max(floor), 0) FROM keep_rule") || acc_fail "keep_rule cannot be read"
+kept=">= toYYYYMM(toDateTime($oldest, 'UTC'))"
 state() { pg "$d" "SELECT canon, done_insert_day, epoch, state FROM derived WHERE tbl = 'relay_day'"; }
 uuid() { ch "$d" "SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"; }
 read -r canon0 done0 epoch0 _ << EOT
@@ -148,11 +147,8 @@ if [ "$pairs" != " " ]; then
                       FROM bigbrotr.sightings FINAL WHERE relay IN ($as) AND insert_day < $day0)")" == 0 "sightings copied from an alias to its relay"
 fi
 [ "$(ch "$d" "$closed")" = "$sum0" ] || acc_fail "the rebuild changed rows of sightings"
-removed=$(ch "$d" "SELECT arrayStringConcat(groupUniqArray(replaceAll(m, '-', '')), ' ') FROM bigbrotr.prune_log FINAL
-                   ARRAY JOIN extractAll(arg, '\\\\d{4}-?\\\\d{2}') AS m WHERE what IN ('months', 'keep') AND updated >= $since")
 old_rows > "$RUN/sightings.end"
-for f in start end; do awk -v rm=" $removed " '!index(rm, " " $1 " ")' "$RUN/sightings.$f" > "$RUN/rows.$f"; done
-cmp -s "$RUN/rows.start" "$RUN/rows.end" || { diff "$RUN/rows.start" "$RUN/rows.end" >&2 || true; acc_fail "sightings from before the start changed or came in the two hours (month, rows, sum above; a chain more than 10 min late also shows here)"; }
+cmp -s "$RUN/sightings.start" "$RUN/sightings.end" || { diff "$RUN/sightings.start" "$RUN/sightings.end" >&2 || true; acc_fail "sightings from before the start changed or came in the two hours (month, rows, sum above; a chain more than 10 min late also shows here)"; }
 check "$(ch "$d" "SELECT count() FROM system.mutations WHERE database = 'bigbrotr' AND table = 'sightings' AND create_time >= toDateTime(intDiv($start, 1000))")" == 0 "mutations of sightings since the start"
 echo "$ACC_NAME: $(grep -c . "$RUN/map.txt") changed decisions: relay_day equals the direct count on $(grep -c . "$RUN/direct.tsv") days of a relay, and no sighting moved"
 

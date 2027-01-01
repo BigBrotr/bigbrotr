@@ -176,8 +176,7 @@ impl Later {
     }
 }
 
-/// Whether the rebuild of one of `locators` waits or runs, which a prune queues: until its end the locator can have
-/// rows of removed events.
+/// Whether the rebuild of one of `locators` waits or runs, until whose end the locator can lack rows.
 pub async fn is_queued(pg: &Client, locators: &[Locator]) -> Result<bool, Error> {
     let names: Vec<String> = locators.iter().map(|l| rebuild::job_name(*l)).collect();
     let states = job::states(pg, &names).await?;

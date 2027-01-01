@@ -1,5 +1,5 @@
-//! The operations commands of lane store-ops: compaction, prune, the repair, `doctor` (docs/spec/code.md#lanes). `OpsCmd` is flattened into `StoreCmd`, so a new command is a variant here and an arm
-//! of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
+//! The operations commands of lane store-ops: compaction, the repair, `doctor`. `OpsCmd` is flattened into `StoreCmd`, so a
+//! new command is a variant here and an arm of `run`, its document a variant of `OpsReport` and a row of `DOCUMENTS`, and `lib.rs` never changes.
 
 pub mod bulk;
 pub mod check_day;
@@ -8,7 +8,6 @@ pub mod doctor;
 pub mod large;
 pub mod page;
 pub mod progress;
-pub mod prune;
 pub mod rebuild;
 pub mod repair;
 pub mod stop;
@@ -112,8 +111,6 @@ pub enum OpsCmd {
         #[arg(skip)]
         facts: Facts,
     },
-    /// Delete data by month, import, kinds, author, id
-    Prune(prune::Args),
 }
 
 /// The document of each operations command, one variant per command; it serializes as that document.
@@ -121,7 +118,6 @@ pub enum OpsCmd {
 #[serde(untagged)]
 pub enum OpsReport {
     Doctor(Box<doctor::DoctorDoc>),
-    Prune(Box<prune::PruneDoc>),
 }
 
 /// The caller of a command that runs long takes here what a stop of it leaves, to print it before the work starts
@@ -130,18 +126,11 @@ pub type Begin<'a> = &'a mut (dyn FnMut(&Stop) + Send);
 
 impl OpsCmd {
     /// The document types of these commands, for `bigbrotr schema json`.
-    pub const DOCUMENTS: &[Document] = &[
-        Document {
-            name: "doctor",
-            major: 1,
-            schema: schema_of::<doctor::DoctorDoc>,
-        },
-        Document {
-            name: "prune",
-            major: 1,
-            schema: schema_of::<prune::PruneDoc>,
-        },
-    ];
+    pub const DOCUMENTS: &[Document] = &[Document {
+        name: "doctor",
+        major: 1,
+        schema: schema_of::<doctor::DoctorDoc>,
+    }];
 
     /// The command for a caller that prints no plan.
     pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
@@ -177,10 +166,6 @@ impl OpsCmd {
                 doc.stop = stop;
                 Ok(OpsReport::Doctor(Box::new(doc)))
             }
-            OpsCmd::Prune(args) => {
-                let doc = prune::run(store, args).await?;
-                Ok(OpsReport::Prune(Box::new(doc)))
-            }
         }
     }
 }
@@ -207,7 +192,6 @@ impl OpsReport {
     pub fn exit_code(&self) -> u8 {
         let ok = match self {
             OpsReport::Doctor(d) => d.ok,
-            OpsReport::Prune(p) => p.ok,
         };
         if ok { 0 } else { 3 }
     }
@@ -216,8 +200,8 @@ impl OpsReport {
 /// What a test changes in a run of an operations command: the bound of its wait, and a halt at a point `P` of its
 /// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
 pub struct Hooks<'a, P> {
-    /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, prune's wait for the writer
-    /// of collect to stop, compaction's wait for the parts that a rewrite replaced.
+    /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, compaction's wait for the parts that
+    /// a rewrite replaced.
     pub bound: Option<Duration>,
     pub halt: Option<Halt<'a, P>>,
 }
@@ -334,17 +318,9 @@ fn thousands(n: u64) -> String {
     out
 }
 
-const TENTH_OF_A_GB: u64 = 100_000_000;
-
-/// `3,190.0 GB`: bytes in GB of 10^9 with one decimal, as `doctor` and `prune` print a disk size.
-fn gigabytes(bytes: u64) -> String {
-    let tenths = bytes / TENTH_OF_A_GB;
-    format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{gigabytes, thousands};
+    use super::thousands;
 
     // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
     #[test]
@@ -353,7 +329,5 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(1_000), "1,000");
         assert_eq!(thousands(1_712_408_113), "1,712,408,113");
-        assert_eq!(gigabytes(3_190_000_000_000), "3,190.0 GB");
-        assert_eq!(gigabytes(99_999_999), "0.0 GB");
     }
 }

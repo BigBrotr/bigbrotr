@@ -17,7 +17,7 @@ pub(crate) const C_MAX: u64 = u64::MAX;
 pub(crate) const C5: u64 = 1_791_000_000;
 /// created_at of AHEAD: 2026-12-20, after every instant that a test asks.
 pub(crate) const C_AHEAD: u64 = 1_797_724_800;
-/// 2026-10-01 and 2026-11-01, 00:00 UTC: the removed month.
+/// 2026-10-01 and 2026-11-01, 00:00 UTC: the month that the record lost.
 pub(crate) const OCT: u64 = 1_790_812_800;
 pub(crate) const NOV: u64 = 1_793_491_200;
 /// Live arrival of E1 on `live`, ms: 100 s after created_at.
@@ -29,7 +29,7 @@ pub(crate) const AT: i64 = S0 + 9 * DAY;
 /// The insert days: of the events of 2026-11, and of E5.
 pub(crate) const INS: u16 = 20_758;
 pub(crate) const INS_OLD: u16 = 20_729;
-/// 2026-12-01, the day of the prune and of most readings.
+/// 2026-12-01, the day of most readings.
 pub(crate) const DEC: u16 = 20_788;
 
 /// `hour` hours and `minute` minutes after S0, ms.
@@ -142,13 +142,12 @@ const HEARD: u32 = 19;
 /// In the registry, and nothing more.
 const UNREAD: u32 = 20;
 
-/// One body row: id, pubkey, kind, created_at, level, insert_day, content, tags as SQL.
+/// One body row: id, pubkey, kind, created_at, insert_day, content, tags as SQL. One with no content has lost its text.
 pub(crate) struct Body {
     pub(crate) id: &'static str,
     pub(crate) pubkey: &'static str,
     pub(crate) kind: u16,
     pub(crate) created_at: u64,
-    pub(crate) level: &'static str,
     pub(crate) insert_day: u16,
     pub(crate) content: &'static str,
     pub(crate) tags: &'static str,
@@ -159,21 +158,19 @@ const OTHER: Body = Body {
     pubkey: P4,
     kind: 7,
     created_at: C2,
-    level: "full",
     insert_day: INS,
     content: "",
     tags: "[]",
 };
 
-/// The body rows. E2 has a lean and a full row of one epoch: full wins. E8 has two full rows with two insert days:
-/// the first day wins. E3 is meta: no sig, no tags, no content.
+/// The body rows. E2 has two rows of one epoch. E8 has two rows with two insert days: the first day wins. E3 is stored
+/// without its text.
 pub(crate) const BODIES: [Body; 21] = [
     Body {
         id: E1,
         pubkey: P1,
         kind: 1,
         created_at: C1,
-        level: "full",
         insert_day: INS,
         content: "hello",
         tags: "[['p', 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2'], ['t', 'nostr']]",
@@ -183,9 +180,8 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C1 + 20,
-        level: "lean",
         insert_day: INS,
-        content: "",
+        content: "two",
         tags: "[['t', 'nostr']]",
     },
     Body {
@@ -193,7 +189,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C1 + 20,
-        level: "full",
         insert_day: INS,
         content: "two",
         tags: "[['t', 'nostr']]",
@@ -203,7 +198,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P2,
         kind: 0,
         created_at: C1 + 30,
-        level: "meta",
         insert_day: INS,
         content: "",
         tags: "[]",
@@ -213,7 +207,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P2,
         kind: 4,
         created_at: C1 + 10,
-        level: "full",
         insert_day: INS,
         content: "dm",
         tags: "[]",
@@ -223,7 +216,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P2,
         kind: 1,
         created_at: C5,
-        level: "full",
         insert_day: INS_OLD,
         content: "old",
         tags: "[]",
@@ -233,7 +225,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C_MAX,
-        level: "full",
         insert_day: INS,
         content: "far",
         tags: "[]",
@@ -243,7 +234,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C1,
-        level: "full",
         insert_day: INS,
         content: "decoy",
         tags: "[['t', 'bitcoin']]",
@@ -253,7 +243,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C1 + 1,
-        level: "full",
         insert_day: INS + 2,
         content: "late",
         tags: "[]",
@@ -263,7 +252,6 @@ pub(crate) const BODIES: [Body; 21] = [
         pubkey: P1,
         kind: 1,
         created_at: C1 + 1,
-        level: "full",
         insert_day: INS,
         content: "late",
         tags: "[]",
@@ -394,8 +382,7 @@ fn changes() -> Vec<Change> {
         ours(E4, LIVE, 0, "live", F1 + 10_000),
         import(E4, IMPORT, 0, F1),
         import(E4, IMPORT, 1, h(6, 0)),
-        // Before the prune of its month, and on a later day.
-        ours(E5, LIVE, 0, "live", 1_791_000_050_000),
+        // On a day after the record lost its month.
         ours(E5, TWIN, 0, "live", h(50, 0)),
         ours(E6, LIVE, 0, "live", F1),
         ours(E7, MAIN_ALIAS, 0, "req", F1 + 7_000),
@@ -570,13 +557,9 @@ fn statements() -> Vec<String> {
         time(h(-24, 0))
     ));
     let bodies = BODIES.iter().map(|b| {
-        let sig = if b.level == "meta" {
-            "repeat('\\0', 64)".to_owned()
-        } else {
-            format!("unhex(repeat('{}', 2))", b.id)
-        };
+        let sig = format!("unhex(repeat('{}', 2))", b.id);
         format!(
-            "({}, unhex('{}'), {}, unhex('{}'), {sig}, {}, '{}', {}, '{}', {})",
+            "({}, unhex('{}'), {}, unhex('{}'), {sig}, {}, '{}', {}, {})",
             b.kind,
             b.pubkey,
             b.created_at,
@@ -584,12 +567,11 @@ fn statements() -> Vec<String> {
             b.tags,
             b.content,
             b.content.len() + 1,
-            b.level,
             b.insert_day
         )
     });
     out.push(format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) VALUES {}",
         list(bodies.collect())
     ));
     // As the chain writes it for every body row; `lists` fills itself.
@@ -679,10 +661,12 @@ fn statements() -> Vec<String> {
          ('current', {INS}, 1, 'ok', {0})",
         time(S0)
     ));
-    // The prune of 2026-10 still runs, which already marks the month removed.
+    // At 02:30 the rule took 2026-10, but for the kinds that have no age.
     out.push(format!(
-        "INSERT INTO prune_log VALUES (1, {0}, 'months', '[202610]', ['copy_changes', 'events'], 'running', 2, 2, {0})",
-        time(h(1, 0))
+        "INSERT INTO not_read (created_from, created_to, kinds, ended_from, ended_to, why, at) \
+         SELECT {OCT}, {NOV}, [(1, 2), (4, 4), (6, 61), (63, 10001), (10003, 65535)], toDateTime64(0, 3, 'UTC'), t, 'rule', t \
+         FROM (SELECT {} AS t)",
+        time(h(2, 30))
     ));
     out
 }
@@ -700,7 +684,7 @@ const TABLES: [&str; 12] = [
     "relay_latest",
     "relay_of_url",
     "derived_state",
-    "prune_log",
+    "not_read",
 ];
 
 async fn run(db: &TempDb, sql: &str) {

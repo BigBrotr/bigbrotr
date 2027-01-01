@@ -12,13 +12,10 @@
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{HashMap, HashSet};
-
 use bigbrotr_core::policy::{
-    ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RUNS_MAX, Removed,
-    Selector,
+    ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RUNS_MAX, Selector,
 };
-use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, PubKey};
+use bigbrotr_core::{Kind, KindPolicy, Level};
 
 use KindClass::{Addressable, Ephemeral, Regular, Replaceable};
 use Level::{Full, Lean, Meta, Skip};
@@ -371,40 +368,6 @@ fn content_max_limits_what_nobody_reads() {
     );
 }
 
-/// What a person removed by name (docs/spec/data.md#stays-removed) is stored at no level: the events of an author up to
-/// the second of the removal, and an id, whatever its author and its time. Every other event keeps its level, and the
-/// levels of the kinds do not change. Source of truth: the events written here.
-#[test]
-fn what_a_person_removed_is_skip() {
-    let event = |id: u8, author: u8, created_at: u64| Event {
-        id: EventId([id; 32]),
-        pubkey: PubKey([author; 32]),
-        created_at,
-        kind: Kind(1),
-        tags: Vec::new(),
-        content: String::new(),
-        sig: [0; 64],
-    };
-    let plain = KindPolicy::new(&[(k(7), Lean)], Full).unwrap();
-    assert!(!plain.leaves_out());
-    let p = plain.clone().with_removed(Removed {
-        authors: HashMap::from([(PubKey([1; 32]), 100)]),
-        ids: HashSet::from([EventId([9; 32])]),
-    });
-    assert!(p.leaves_out());
-    for (e, want) in [
-        (event(1, 1, 0), Skip),
-        (event(2, 1, 100), Skip),
-        (event(3, 1, 101), Full),
-        (event(4, 2, 50), Full),
-        (event(9, 2, u64::MAX), Skip),
-    ] {
-        assert_eq!(p.level_for(&e, 0), want, "{e:?}");
-        assert_eq!(plain.level_for(&e, 0), Full, "{e:?}");
-    }
-    assert_eq!(p.level(Kind(7)), Lean);
-}
-
 /// The kinds whose content is ciphertext by their NIP, written here by hand.
 const ENCRYPTED_TABLE: [u16; 12] = [
     4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234,
@@ -439,68 +402,6 @@ fn encrypted_group_is_storage_only() {
             };
             assert_eq!(p.level(Kind(n)), want, "{level:?}: kind {n}");
         }
-    }
-}
-
-/// The tags of data.md#levels: `full` and `lean` keep every tag as it is; `meta` keeps the first `d` of an addressable
-/// kind, then the first `expiration` of any kind, each cut to its name and value, whatever the value is; `skip` keeps
-/// none.
-#[test]
-fn tags_of_a_level() {
-    type Tags = Vec<Vec<String>>;
-    let tags = |list: &[&[&str]]| -> Tags {
-        list.iter()
-            .map(|t| t.iter().map(|s| (*s).to_owned()).collect())
-            .collect()
-    };
-    let all = tags(&[
-        &["e", "aa"],
-        &["expiration", "1796774400", "x"],
-        &[],
-        &["d", "a", "y", "z"],
-        &["d", "b"],
-        &["p", "bb"],
-        &["expiration", "9"],
-    ]);
-    for (kind, level, want) in [
-        (30023, Full, all.clone()),
-        (30023, Lean, all.clone()),
-        (
-            30023,
-            Meta,
-            tags(&[&["d", "a"], &["expiration", "1796774400"]]),
-        ),
-        (
-            39999,
-            Meta,
-            tags(&[&["d", "a"], &["expiration", "1796774400"]]),
-        ),
-        (1, Meta, tags(&[&["expiration", "1796774400"]])),
-        (10002, Meta, tags(&[&["expiration", "1796774400"]])),
-        (29999, Meta, tags(&[&["expiration", "1796774400"]])),
-        (40000, Meta, tags(&[&["expiration", "1796774400"]])),
-        (30023, Skip, tags(&[])),
-    ] {
-        assert_eq!(level.tags(Kind(kind), &all), want, "{kind} at {level:?}");
-    }
-    let long = "x".repeat(500_000);
-    for (what, list, want) in [
-        ("no tag", tags(&[]), tags(&[])),
-        ("neither", tags(&[&["e", "aa"], &["D", "a"]]), tags(&[])),
-        (
-            "a d with no value",
-            tags(&[&["d"], &["d", "b"]]),
-            tags(&[&["d"]]),
-        ),
-        ("an empty d", tags(&[&["d", ""]]), tags(&[&["d", ""]])),
-        ("a long d", tags(&[&["d", &long]]), tags(&[&["d", &long]])),
-        (
-            "an expiration that is no number",
-            tags(&[&["expiration", "soon"]]),
-            tags(&[&["expiration", "soon"]]),
-        ),
-    ] {
-        assert_eq!(Meta.tags(Kind(30000), &list), want, "{what}");
     }
 }
 

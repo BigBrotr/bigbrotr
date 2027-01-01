@@ -19,13 +19,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days, Limits};
-pub use day::{Day, closed_days, is_closed, last_closed, last_removal, put_checks, unread_folder};
+pub use day::{Day, closed_days, is_closed, last_closed, put_checks};
 pub use open::InvariantsPart;
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
 
 use super::APPLY;
 use super::progress::{self, Bar};
-use super::prune::Run;
 use super::stop::Stop;
 use super::{Facts, PER_PARTITION, rebuild, repair};
 use crate::applied::{self, Applied, File};
@@ -33,6 +32,7 @@ use crate::calendar;
 use crate::canon;
 use crate::client::Client;
 use crate::disk_sync::EpochSync;
+use crate::door;
 use crate::locator::Locator;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::Again;
@@ -102,9 +102,10 @@ pub struct DoctorDoc {
     /// The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrong_folders: Option<Vec<String>>,
-    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is.
+    /// The number of the removal that goes on, as `removed` lists it: while it does, `copies_without_event` and
+    /// `events_without_copy` keep their values and count as no problem. Absent when none does.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub prune: Option<PruneInProgress>,
+    pub removal: Option<i32>,
     /// One finding per problem or warning, with the commands to go on.
     pub findings: Vec<Finding>,
     pub summary: Summary,
@@ -227,26 +228,8 @@ pub struct Invariants {
     /// Relays that a `copy_changes` or `readings` row names and the ClickHouse table `relays` does not hold.
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
-    /// `relays.id`, `import_id` against `imports.id`, `copy_changes.import_id` and the runs that `prune --import`
-    /// removed, `rank_run` against `rank_runs.run`.
+    /// `relays.id`, `import_id` against `imports.id`, `copy_changes.import_id`, `rank_run` against `rank_runs.run`.
     pub identity_sequences_behind_data: u64,
-}
-
-// docs/spec/data.md#prune-restart.
-/// An action of `prune_log` that stopped in the middle or runs now. While it is there, `copies_without_event` and
-/// `events_without_copy` keep their values and count as no problem.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PruneInProgress {
-    /// The `prune_log` id.
-    pub id: u64,
-    /// The form: the `what` of its row, `months` (`--before`), `keep`, `kind`, `level`, `author`, `id` or
-    /// `import`.
-    pub what: String,
-    /// The months of a drop (`months`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the
-    /// other forms.
-    pub months: Vec<u32>,
-    /// The last step finished, 0 to 3.
-    pub step: u8,
 }
 
 // docs/spec/flow.md#disk.
@@ -456,12 +439,10 @@ struct Record {
     stored_days: [Vec<Day>; 2],
     /// The epochs that a stopped collect cut after their bodies.
     cuts: Vec<Cut>,
-    /// The import of a folder that did not end, whose events are in no count of `events_without_copy`, and its day.
-    unread: Option<(BodyWriter, Day)>,
     detached: u64,
     /// The error code with which the relay map did not load.
     map_failed: Option<String>,
-    prune: Option<Run>,
+    removal: Option<i32>,
     /// The locators that lack rows of stored events until their whole rebuild ends (`rebuild::due`).
     incomplete: Vec<Locator>,
     /// The open blocks of imports whose process ended: the run, how many, and the number of the first.
@@ -469,6 +450,12 @@ struct Record {
     /// Collect stopped without a clean stop and has not started since: the first insert day that it keeps open and
     /// the time of its last batch.
     unclean: Option<(Day, String)>,
+}
+
+/// The first removal that is not done.
+async fn goes_on(store: &Store) -> Result<Option<i32>, Error> {
+    let all = door::removals(store).await?;
+    Ok(all.into_iter().find(|r| r.done_at.is_none()).map(|r| r.id))
 }
 
 async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
@@ -485,9 +472,9 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
     let pending = migrations::migrate(store, Mode::Check).await?;
     let schema = Schemas::of(&pending);
     let record = if pending.is_empty() {
-        // The row is read before and after the counts: an action that ran at any time during them leaves the two
-        // invariants that it raises uncounted.
-        let before = Run::running(store).await?.into_iter().next();
+        // Read before and after the counts: a removal that went on at any time during them leaves the two invariants that
+        // it raises uncounted.
+        let before = goes_on(store).await?;
         let memory = day::memory(clickhouse_share);
         let limits = if full {
             Limits::full(memory)
@@ -504,7 +491,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         };
         let detached = repair::lost_parts(store).await?;
         let map_failed = canon::failure(store).await?;
-        let after = Run::running(store).await?.into_iter().next();
+        let after = goes_on(store).await?;
         let incomplete = rebuild::due(store.postgres()).await?;
         let cut_blocks = open_epoch::left_by_imports(store.postgres()).await?;
         let unclean = day::unclean_stop(store.postgres(), today).await?;
@@ -516,10 +503,9 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             not_checked,
             stored_days,
             cuts: found.cuts,
-            unread: found.unread,
             detached,
             map_failed,
-            prune: after.or(before),
+            removal: after.or(before),
             incomplete,
             cut_blocks,
             unclean,
@@ -653,47 +639,20 @@ impl DoctorDoc {
                 fix: vec![Service::Maintain.start(), "bigbrotr backup".to_owned()],
             });
         }
-        let running = record.as_ref().and_then(|r| r.prune.clone());
-        if let Some(run) = &running {
-            findings.push(Finding {
-                key: "prune".to_owned(),
-                severity: Severity::Warning,
-                detail: run.progress(),
-                fix: vec![
-                    "the next start of maintain finishes it; bigbrotr prune finishes it before its own action"
-                        .to_owned(),
-                ],
-            });
-        }
+        let removal = record.as_ref().and_then(|r| r.removal);
         if let Some(r) = &record {
             checks += 7 + u32::from(r.map_failed.is_some());
             for invariant in Invariant::ALL {
                 let n = r.invariants.get(invariant);
-                // A prune removes the rows that point to an event before the event: between its steps the two
-                // invariants of the write chain can be above 0 (docs/spec/data.md#prune-restart).
+                // A removal takes the copies before their events: between its steps the two can be above 0.
                 let check = invariant.record_check();
-                if n > 0 && !(running.is_some() && check.is_some()) {
+                if n > 0 && !(removal.is_some() && check.is_some()) {
                     let days = check.map_or(&[][..], |i| &r.stored_days[i][..]);
                     findings.push(invariant_finding(invariant, n, days));
                 }
             }
             for cut in &r.cuts {
                 findings.push(cut.finding());
-            }
-            if let Some((run @ BodyWriter::Import(n), day)) = r.unread {
-                findings.push(Finding {
-                    key: "invariants.events_without_copy".to_owned(),
-                    severity: Severity::Warning,
-                    detail: format!(
-                        "{run} has not ended, and a folder brings its copies after its last event: the events of the \
-                         insert days from {} on are checked for a copy when it has ended",
-                        day::date(day)
-                    ),
-                    fix: vec![
-                        "where it stopped, the same import command goes on".to_owned(),
-                        format!("bigbrotr prune --import {n}"),
-                    ],
-                });
             }
             for (run, blocks, first) in &r.cut_blocks {
                 findings.push(Finding {
@@ -826,12 +785,7 @@ impl DoctorDoc {
             probe: None,
             setup: None,
             wrong_folders: None,
-            prune: running.map(|r| PruneInProgress {
-                id: r.id,
-                what: r.form.what().to_owned(),
-                months: r.form.months().to_vec(),
-                step: r.step,
-            }),
+            removal,
             findings,
             summary: Summary {
                 ok: checks - fail.min(checks),
@@ -873,7 +827,7 @@ impl Invariant {
         }
     }
 
-    /// The place in `CHECKS` of the two that read the record, which a prune between its steps raises and doctor then
+    /// The place in `CHECKS` of the two that read the record, which a removal between its steps raises and doctor then
     /// does not count, and whose days `invariant_day` stores.
     fn record_check(self) -> Option<usize> {
         CHECKS.iter().position(|c| c.as_str() == self.key())
@@ -1118,8 +1072,6 @@ struct Found {
     counts: [u64; 2],
     cuts: Vec<Cut>,
     part: Option<InvariantsPart>,
-    /// `unread_folder`, whose events are in no count.
-    unread: Option<(BodyWriter, Day)>,
 }
 
 /// The six invariants, the two that read the record on the days `checked`; per check the stored days above 0, and what the
@@ -1148,7 +1100,6 @@ async fn invariants(
                 counts: found.counts,
                 cuts: found.cuts,
                 part: Some(found.part),
-                unread: found.unread,
             }
         }
         (read, _) => read?,
@@ -1215,17 +1166,15 @@ async fn invariants(
     Ok((invariants, [copies_days, events_days], found))
 }
 
-/// The highest number of an import that the record names, with or without the read of every copy. Of one that
-/// `prune --import` removed only the `prune_log` row is left.
+/// The highest number of an import that the record names, with or without the read of every copy. One that is undone keeps
+/// its row in `imports`.
 async fn import_max(ch: &Client, copies: bool, limits: Limits) -> Result<u16, Error> {
     let copies = match copies {
         true => "UNION ALL SELECT max(import_id) FROM copy_changes ",
         false => "",
     };
-    let highest = format!(
-        "SELECT assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {copies}\
-         UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) FROM prune_log WHERE what = 'import')))"
-    );
+    let highest =
+        format!("SELECT assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {copies})))");
     ch.query(&limits.on(&highest))
         .fetch_one()
         .await
@@ -1244,13 +1193,11 @@ async fn every_key(
     // `--full` reads every day, one `created_at` partition at a time; else the open days as one range. Each check reads
     // them in parts of the keys that fit its memory limit (`day::parts`).
     let full = after.is_none();
-    let unread = unread_folder(store).await?;
     let days = Days {
         after,
         to: None,
         partition: None,
         keys: None,
-        unread: unread.map(|(_, day)| day),
     };
     let partitions: Vec<Option<u32>> = if full {
         record_partitions(ch).await?.into_iter().map(Some).collect()
@@ -1318,20 +1265,11 @@ async fn every_key(
     }
     let mut without_event = 0;
     let mut events_again = HashSet::new();
-    // An import can have started since the first read.
-    let unread = match unread {
-        None => unread_folder(store).await?,
-        found => found,
-    };
     for (part, copies) in first_copies {
         let still = still(ch, copies, CHECKS[0], part, limits).await?;
         without_event += crate::count(still.iter().filter(|key| !again.contains(key)).count());
     }
     for (part, events) in first_events {
-        let part = Days {
-            unread: unread.map(|(_, day)| day),
-            ..part
-        };
         events_again.extend(still(ch, events, CHECKS[1], part, limits).await?);
     }
     let (events_cut, cuts) = cut(&events_again, &journal);
@@ -1339,7 +1277,6 @@ async fn every_key(
         counts: [without_event, events_cut],
         cuts,
         part: None,
-        unread,
     })
 }
 

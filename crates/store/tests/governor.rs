@@ -341,6 +341,7 @@ async fn history_waits_at_the_size_of_the_record() {
         events: Events::Size(1),
         ..Keep::ALL
     };
+    flood(&db).await;
     let (mut g, _told) = under(FREE, StoreMetrics::default());
     keep::take(db.store(), &one_byte, time(1_000))
         .await
@@ -450,13 +451,9 @@ async fn thresholds_of_row(db: &TempDb) -> (serde_json::Value, Option<serde_json
 
 // Property: every governor tick writes the `disk_free_min` it uses into `stages.store`, and with `"auto"` the partition
 // that value follows: the largest one of a partitioned table of the policy `record`, not a larger one of a derived or
-// an unpartitioned table. A tick that cannot read the engine writes the last value again. Race: a prune between two
-// ticks of collect, with the refusal that maintain wrote from the same `"auto"`, leaves the value as it is and names no
-// partition; the next tick of collect names it again. Restricted: on an engine where maintain never wrote the refusal
-// a prune reads 0, and its tick, which holds no guard, keeps the value of the row; with no row before it, or a row whose
-// value is no size, it writes 0, never no key. A 0 of collect's own governor (a file with "0GB") is written as it is.
-// On a disk under the value the row says that the engine refuses nothing, as after a removal that took the refusal off or
-// with a value that is new and above the free space, and has no key for it else.
+// an unpartitioned table. A tick that cannot read the engine writes the last value again, and a 0 ("0GB") is written as it
+// is. On a disk under the value the row says that the engine refuses nothing, as with a value that is new and above the free
+// space, and has no key for it else. Source of truth: the sizes that the engine gives by SQL.
 #[tokio::test]
 async fn row_carries_disk_free_min() {
     let db = TempDb::new().await;
@@ -498,28 +495,6 @@ async fn row_carries_disk_free_min() {
     let written = (floor.clone(), Some(largest));
     assert_eq!(thresholds_of_row(&db).await, written);
 
-    // The refusal as a prune reads it: the setting of a record table.
-    let refusal = async || -> u64 {
-        ch.query(
-            "SELECT toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')) \
-             FROM system.tables WHERE database = currentDatabase() AND name = 'events'",
-        )
-        .fetch_one()
-        .await
-        .unwrap()
-    };
-    assert_eq!(refusal().await, 0, "no maintain ran on this database");
-    disk::apply_engine_setting(db.store(), DiskFreeMin::Auto)
-        .await
-        .unwrap();
-    gov::go_ahead(db.store(), DiskFreeMin::Bytes(refusal().await)).await;
-    assert_eq!(thresholds_of_row(&db).await, (floor.clone(), None));
-    collect
-        .tick(db.store(), time(DEC_13_NOON + 10))
-        .await
-        .unwrap();
-    assert_eq!(thresholds_of_row(&db).await, written);
-
     // A value that no engine of this test has: every guard of it is above the free space.
     let high = 1_u64 << 60;
     let (mut sized, _w) = governor(DiskFreeMin::Bytes(high));
@@ -531,37 +506,9 @@ async fn row_carries_disk_free_min() {
         let store = &stages_by_sql(&db).await.unwrap()["store"];
         assert_eq!(store.get("refusal_off"), off.as_ref());
     }
-    gov::go_ahead(db.store(), FREE).await;
-    assert_eq!(thresholds_of_row(&db).await, (high.into(), None));
-    let r = read(&db).await.unwrap();
-    assert_eq!(r.guard, Guard::None, "a prune with no refusal has no guard");
     let (mut zero, _w) = governor(FREE);
     zero.tick(db.store(), time(DEC_13_NOON)).await.unwrap();
     assert_eq!(thresholds_of_row(&db).await, (0.into(), None));
-
-    db.postgres()
-        .execute("DELETE FROM governor", &[])
-        .await
-        .unwrap();
-    gov::go_ahead(db.store(), FREE).await;
-    assert_eq!(thresholds_of_row(&db).await, (0.into(), None), "no row");
-    for odd in [
-        r#"{"store": {"disk_free_min_bytes": "7"}}"#,
-        r#"{"store": {"disk_free_min_bytes": -7}}"#,
-        r#"{"store": {"disk_free_min_bytes": 7.5}}"#,
-        r#"{"store": {"disk_free_min_bytes": null}}"#,
-        r#"{"store": [7]}"#,
-        r#"{}"#,
-        r#"[7]"#,
-        "null",
-    ] {
-        db.postgres()
-            .execute("UPDATE governor SET stages = $1::text::jsonb", &[&odd])
-            .await
-            .unwrap();
-        gov::go_ahead(db.store(), FREE).await;
-        assert_eq!(thresholds_of_row(&db).await, (0.into(), None), "{odd}");
-    }
 
     no_engine(&db).await;
     collect
@@ -727,7 +674,7 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     }
-    ch.query("INSERT INTO events (kind, pubkey, created_at, id, level, insert_day) VALUES (1, repeat('a', 32), 1, repeat('b', 32), 'full', 1)")
+    ch.query("INSERT INTO events (kind, pubkey, created_at, id, insert_day) VALUES (1, repeat('a', 32), 1, repeat('b', 32), 1)")
         .execute()
         .await
         .unwrap();

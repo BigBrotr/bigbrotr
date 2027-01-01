@@ -22,7 +22,6 @@ fn event(kind: u16, tags: &[&[&str]]) -> Newest {
         created_at: 100,
         tags: tags.iter().map(tag).collect(),
         content: Some(" going ".to_owned()),
-        has_tags: true,
     }
 }
 

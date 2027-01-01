@@ -354,4 +354,4 @@ EOF
 
 # The tables that hold the rows of the last run of a job and no record and no statistic (docs/spec/statistics.md#working-new).
 # shellcheck disable=SC2034 # read by the scripts
-WORKING_TABLES='^(prune_keys|day_bodies|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)$|_(slice|next|part)$'
+WORKING_TABLES='^(day_bodies|day_pairs|day_events|day_new|day_tags|day_faults|list_versions|month_bodies|month_events|author_month_work|holder_groups|absence_pairs|rank_seeds|rank_targets|rank_follows|rank_nodes|rank_scores)$|_(slice|next|part)$'

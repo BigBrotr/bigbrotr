@@ -11,6 +11,7 @@ use bigbrotr_core::unix_ms;
 use sha2::{Digest, Sha256};
 
 use crate::disk::{self, DiskFreeMin, PartitionSize};
+use crate::door;
 use crate::ops::PER_PARTITION;
 use crate::partition::{FROM_2040, OF_STANDING, place};
 use crate::pg::Again;
@@ -128,7 +129,16 @@ pub async fn take(store: &Store, file: &Keep, now: SystemTime) -> Result<Taken, 
         if waits && !takes.is_nothing() {
             return Ok(Taken::Waits(wish, takes, floors));
         }
-        if waits && keep_rule::yes(pg, &wish.code, floors).await? {
+        if waits
+            && keep_rule::yes(
+                pg,
+                &wish.code,
+                floors,
+                &door::made_again(),
+                &door::indexes_again(),
+            )
+            .await?
+        {
             return Ok(Taken::InForce);
         }
         // Another role took the same file meanwhile.
@@ -178,7 +188,14 @@ pub async fn yes(store: &Store, code: &str, now: SystemTime) -> Result<bool, Err
     };
     let floors = floors_of(store, &wish.keep, &Sizes::read(store).await?, now).await?;
     // The code is compared where it counts: another role can have taken another file since.
-    keep_rule::yes(store.postgres(), code, floors).await
+    keep_rule::yes(
+        store.postgres(),
+        code,
+        floors,
+        &door::made_again(),
+        &door::indexes_again(),
+    )
+    .await
 }
 
 /// The floors that `keep` has when it comes into force at `now`: of a size what the record has to give up at once, as the
@@ -358,7 +375,7 @@ fn months(partitions: &[PartitionSize]) -> Vec<(Partition, u64)> {
     let all: u64 = events().map(|p| p.rows).sum();
     let indexes: u64 = partitions
         .iter()
-        .filter(|p| super::fit::INDEXES.contains(&p.table.as_str()))
+        .filter(|p| (super::fit::INDEXES.iter()).any(|(index, ..)| *index == p.table))
         .map(|p| p.bytes)
         .sum();
     let of_record = |value: &str| -> u64 {

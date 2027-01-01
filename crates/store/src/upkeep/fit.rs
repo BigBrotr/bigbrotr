@@ -9,17 +9,24 @@ use std::time::SystemTime;
 use bigbrotr_core::keep::Rule;
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{Kind, KindRuns, Level, Window};
 
 use crate::disk::{self, DiskFreeMin, PartitionSize};
 use crate::door::{self, NotRead};
 use crate::ops::bulk::Ids;
 use crate::partition::OF_STANDING;
+use crate::pg::Again;
+use crate::pg::rows::keep_rule;
 use crate::upkeep::{Turn, Waits};
 use crate::{Error, Store, ch_error};
 
-/// The tables that lead to an event, each with the kind and the time of it and with no partition by month.
-pub(crate) const INDEXES: [&str; 3] = ["ids", "lists", "by_arrival"];
+/// The tables that lead to an event, each with its column of the start of an id and the bytes of it. Each has the kind, the
+/// time and `pk4` of the event too, and no partition by month.
+pub(crate) const INDEXES: [(&str, &str, u8); 3] = [
+    ("ids", "id8", 8),
+    ("lists", "id4", 4),
+    ("by_arrival", "id8", 8),
+];
 /// The tables of a month, the copies first.
 const RECORD: [&str; 2] = ["copy_changes", "events"];
 /// The kind of the query ids of these statements, by which `bulk::cancel` finds them.
@@ -111,12 +118,12 @@ fn extend(runs: &mut Vec<Run>, kind: u16, most: u32) {
     }
 }
 
-/// One step that brings the record to `rule` at `now`: `More` after each month. What came in on the insert day `lacks` or
-/// later stays for now, as the counts do not hold it yet and nobody can count it once it is gone; `u16::MAX`: the disk is
-/// short, and nothing waits for them.
+/// One step that brings the record to `rule`, as `version` has it, at `now`: `More` after each month. What came in on the
+/// insert day `lacks` or later stays for now, as the counts do not hold it yet and nobody can count it once it is gone;
+/// `u16::MAX`: the disk is short, and nothing waits for them.
 pub async fn step(
     store: &Store,
-    rule: &Rule,
+    (rule, version): (&Rule, i64),
     lacks: u16,
     min: DiskFreeMin,
     now: SystemTime,
@@ -132,7 +139,9 @@ pub async fn step(
             waits = true;
             continue;
         }
-        lost(store, rule, now).await?;
+        if !goes(store, (rule, version), now).await? {
+            return Ok(Turn::More);
+        }
         for table in RECORD {
             let sql = format!("ALTER TABLE {table} DROP PARTITION ID '{of}' {NO_DROP_LIMIT}");
             run(store, &sql, "drop a month that is not kept").await?;
@@ -143,7 +152,9 @@ pub async fn step(
     if let Some(gone) = &misfit.gone {
         let has = newest(store, gone).await?;
         if let Some((month, _)) = has.iter().find(|(_, day)| *day < lacks) {
-            lost(store, rule, now).await?;
+            if !goes(store, (rule, version), now).await? {
+                return Ok(Turn::More);
+            }
             for table in RECORD {
                 delete(store, table, Some(month), gone).await?;
             }
@@ -151,12 +162,17 @@ pub async fn step(
         }
         waits |= !has.is_empty();
         // A row of an index goes after every event that gives it.
-        for index in INDEXES {
-            if !waits && has_rows(store, index, gone).await? {
+        for (index, ..) in INDEXES {
+            if !waits && first(store, index, gone).await?.is_some() {
                 delete(store, index, None, gone).await?;
                 return Ok(Turn::More);
             }
         }
+    }
+    if !waits {
+        store
+            .postgres_run(Again::Always, keep_rule::has_taken)
+            .await?;
     }
     if let Some(bare) = &misfit.bare {
         match take_text(store, bare, &partitions, min).await? {
@@ -200,50 +216,72 @@ fn old_months(rule: &Rule, partitions: &[PartitionSize]) -> Vec<Partition> {
     goes
 }
 
-/// The kinds that are not in `kinds`, as runs.
-fn between(kinds: &[u16]) -> Vec<(u16, u16)> {
-    let mut kinds = kinds.to_vec();
-    kinds.sort_unstable();
-    let (mut runs, mut next) = (Vec::new(), Some(0_u16));
-    for kind in kinds {
-        if let Some(first) = next.filter(|first| *first < kind) {
-            runs.push((first, kind - 1));
+/// Before events go by the rule of `version`: what was read until `now` of the times and kinds that lose one counts no more,
+/// so with a wider rule history reads there again, and the counts know that they have it. Before the first one it queues
+/// what is made of the versions that go, and says that the rule takes some. `false`: another rule is in force by now, and
+/// nothing may go by this one.
+async fn goes(
+    store: &Store,
+    (rule, version): (&Rule, i64),
+    now: SystemTime,
+) -> Result<bool, Error> {
+    let until = |t_to| Window { t_from: 0, t_to };
+    let aging = KindRuns::all().without(&STANDING.into_iter().collect());
+    let skipped = KindRuns::all().without(&KindRuns::all().within(rule.kinds().kept()));
+    let mut lost = Vec::new();
+    for (time, kinds) in [
+        (until(rule.events_from()), aging),
+        (until(u64::MAX), skipped),
+    ] {
+        if takes(store, time, &kinds).await? {
+            lost.push(NotRead::by_rule(time, kinds, now));
         }
-        next = kind.checked_add(1);
     }
-    runs.extend(next.map(|first| (first, u16::MAX)));
-    runs
+    door::not_read(store, &lost).await?;
+    if door::is_taking(store, version).await? {
+        return Ok(true);
+    }
+    door::lists_again(store).await?;
+    door::rule_takes(store, version).await
 }
 
-/// Says of the times and of the kinds that `rule` takes now that what was read of them until `now` counts no more: with a
-/// wider rule history reads there again, and the counts know that they have it.
-async fn lost(store: &Store, rule: &Rule, now: SystemTime) -> Result<(), Error> {
-    let policy = rule.kinds().runs();
-    let skipped = policy.filter(|(_, level)| *level == Level::Skip);
-    let skipped: Vec<_> = skipped.map(|(run, _)| (*run.start(), *run.end())).collect();
-    let others = between(&STANDING.map(|k| k.0));
-    let mut lost = Vec::new();
-    for (created, kinds) in [((0, rule.events_from()), others), ((0, u64::MAX), skipped)] {
-        let of: Vec<String> = (kinds.iter())
-            .map(|(first, last)| format!("kind BETWEEN {first} AND {last}"))
-            .collect();
-        if of.is_empty() || created.1 == 0 {
-            continue;
-        }
-        let taken = format!("created_at < {} AND ({})", created.1, of.join(" OR "));
-        for table in RECORD {
-            if has_rows(store, table, &taken).await? {
-                lost.push(NotRead {
-                    created,
-                    kinds,
-                    ended: (SystemTime::UNIX_EPOCH, now),
-                    why: "rule",
-                });
-                break;
-            }
+/// Whether the record has a row of `kinds` in `time`.
+async fn takes(store: &Store, time: Window, kinds: &KindRuns) -> Result<bool, Error> {
+    if time.is_empty() || kinds.is_empty() {
+        return Ok(false);
+    }
+    let kinds: Vec<String> = (kinds.runs().iter())
+        .map(|[a, b]| format!("kind BETWEEN {a} AND {b}"))
+        .collect();
+    let of = format!(
+        "created_at >= {} AND created_at < {} AND ({})",
+        time.t_from,
+        time.t_to,
+        kinds.join(" OR ")
+    );
+    for table in RECORD {
+        if first(store, table, &of).await?.is_some() {
+            return Ok(true);
         }
     }
-    door::not_read(store, &lost).await
+    Ok(false)
+}
+
+/// The partition of a row of `table` that `misfit` names.
+pub(crate) async fn first(
+    store: &Store,
+    table: &str,
+    misfit: &str,
+) -> Result<Option<String>, Error> {
+    let sql = format!("SELECT _partition_id FROM {table} WHERE {misfit} LIMIT 1");
+    let found = store
+        .clickhouse()
+        .query(&sql)
+        .fetch_optional::<String>()
+        .await;
+    found.map_err(ch_error(format!(
+        "look for rows of {table} that are not kept"
+    )))
 }
 
 /// The partitions of `events` with rows that `misfit` names, each with the newest insert day of them.
@@ -255,17 +293,8 @@ async fn newest(store: &Store, misfit: &str) -> Result<Vec<(String, u16)>, Error
     rows.map_err(ch_error("look for events that are not kept"))
 }
 
-async fn has_rows(store: &Store, index: &str, misfit: &str) -> Result<bool, Error> {
-    let sql = format!("SELECT 1 FROM {index} WHERE {misfit} LIMIT 1");
-    let found = store.clickhouse().query(&sql).fetch_optional::<u8>().await;
-    let found = found.map_err(ch_error(format!(
-        "look for rows of {index} that are not kept"
-    )))?;
-    Ok(found.is_some())
-}
-
 /// Marks the rows as deleted: the engine writes a small file beside each part, and no reader sees them any more.
-async fn delete(
+pub(crate) async fn delete(
     store: &Store,
     table: &str,
     partition: Option<&str>,
@@ -336,7 +365,7 @@ pub async fn free(store: &Store, min: DiskFreeMin) -> Result<Turn, Error> {
     let sql = "SELECT table, partition_id, sum(bytes_on_disk) AS bytes FROM system.parts \
                WHERE database = currentDatabase() AND active AND has(?, table) \
                GROUP BY table, partition_id HAVING max(has_lightweight_delete) = 1 ORDER BY bytes LIMIT 1";
-    let tables = [&RECORD[..], &INDEXES].concat();
+    let tables = [&RECORD[..], &INDEXES.map(|(index, ..)| index)].concat();
     let found: Option<(String, String, u64)> = store
         .clickhouse()
         .query(sql)

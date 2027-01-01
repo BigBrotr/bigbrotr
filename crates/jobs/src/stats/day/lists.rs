@@ -100,8 +100,7 @@ impl Spans {
 /// The lists that one fill reads: those of the kinds `kinds` up to the insert day `d2`, of the authors with a new
 /// version in `day_new`, or from the insert day 0 on of every author.
 ///
-/// The day of `write_relay_span` reads only its new versions in the record: those before are in the table itself, also
-/// the ones of a removed month. So its rebuild finds these in `write_relay_span_next`, where it put them first.
+/// The day of `write_relay_span` reads only its new versions in the record: those before are in the table itself.
 struct Lists<'a> {
     job: Job<'a>,
     session: &'a Session,
@@ -114,19 +113,12 @@ impl<'a> Lists<'a> {
     fn new(job: Job<'a>, session: &'a Session, kinds: &[u16], (d1, d2): (u16, u16)) -> Lists<'a> {
         let every = d1 == 0;
         let since = if kinds == RELAYS { d1 } else { 0 };
-        // A rebuild of the other lists alone has no such table.
-        let from = if every && kinds == RELAYS {
-            "write_relay_span_next"
-        } else {
-            "write_relay_span"
-        };
         let params = vec![
             ("kinds", kinds.into()),
             ("d1", d1.into()),
             ("d2", d2.into()),
             ("every", every.into()),
             ("since", since.into()),
-            ("from", from.into()),
         ];
         Lists {
             job,

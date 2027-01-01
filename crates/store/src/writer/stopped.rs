@@ -1,19 +1,15 @@
 //! The rule that a writer of bodies has stopped (docs/spec/data.md#writer-stopped), and what it allows: the release of
 //! the epoch numbers that a stopped writer left open (docs/spec/flow.md#epoch-number, rule 3).
 
-use std::collections::HashMap;
 use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::doubt::Blocks;
-use super::{ChainIds, CopyDoor, Form, ImportIds, Lane};
-use crate::disk_sync::{Ended, Rows, Since};
+use super::{ChainIds, Form, ImportIds, Lane, left};
 use crate::ops::bulk;
 use crate::pg::Again;
-use crate::pg::lock::{self, Key};
+use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{collect_fence, job};
 use crate::{Error, Store, pg_error};
@@ -24,33 +20,6 @@ const COLLECT_SILENT: Duration = Duration::from_secs(600);
 /// The longest read of the inserts that run, while the transaction of a release holds the lock of the writer: a start
 /// of that writer waits behind it or fails.
 const RUNNING_WAIT: Duration = Duration::from_secs(2);
-
-/// The first and the longest wait between two writes of the bodies of a stopped import: each one adds a copy, and a disk
-/// that refuses them can refuse for days.
-const AGAIN_FIRST: Duration = Duration::from_secs(10);
-const AGAIN_MOST: Duration = Duration::from_secs(3_600);
-
-/// The slices of the blocks of a stopped import (`doubt::Blocks`) that one release writes (start value): a `migrate` and
-/// the stop of `maintain` wait for its end.
-const SLICES: usize = 5;
-
-/// By import, how far the release of its numbers is.
-#[derive(Default)]
-pub(crate) struct Leaving {
-    left: tokio::sync::Mutex<HashMap<BodyWriter, Left>>,
-    /// Whether the last release waited for a prune: the log says so once for a wait of many ticks.
-    waits: AtomicBool,
-}
-
-struct Left {
-    blocks: Blocks,
-    /// Before the first write.
-    since: Since,
-    /// Once every slice of a go is written: the end of the writes, and when all goes again if the call fails.
-    ended: Option<(Ended, SystemTime)>,
-    /// The wait up to then.
-    wait: Duration,
-}
 
 /// What still runs of a writer of bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,13 +44,8 @@ impl Store {
         Ok(self.what_runs(writer).await? == Runs::Nothing)
     }
 
-    /// What still runs of collect, of either lane.
-    pub(crate) async fn collect_writer_runs(&self) -> Result<Runs, Error> {
-        self.what_runs(BodyWriter::Collect(Lane::Live)).await
-    }
-
     /// What still runs of `writer`; for a lane of collect of both lanes, as one process has them, one lock and the
-    /// chain ids. The lock first: a process that takes it after this read reads `prune_pause` before it
+    /// chain ids. The lock first: a process that takes it after this read reads the rules before it
     /// writes, and waits for the inserts that run.
     pub(crate) async fn what_runs(&self, writer: BodyWriter) -> Result<Runs, Error> {
         let key = &match writer {
@@ -96,7 +60,7 @@ impl Store {
     }
 
     /// What still runs of `writer` when no process of it holds its lock: the inserts of one that went before its end.
-    async fn inserts_of(&self, writer: BodyWriter) -> Result<Runs, Error> {
+    pub(crate) async fn inserts_of(&self, writer: BodyWriter) -> Result<Runs, Error> {
         let inserts = match writer {
             BodyWriter::Collect(_) => self.chain_inserts_running().await?,
             BodyWriter::Import(run) => {
@@ -116,7 +80,7 @@ impl Store {
 
     /// The import runs with a `running` job row that can still write a body, in the order of their ids: a session holds
     /// the job lock of the run, or an epoch number of it is open, whose insert can land after its process died. It asks
-    /// PostgreSQL alone: `census` and the readers may not read `system.processes`, as `live_imports` does. The locks
+    /// PostgreSQL alone: `census` and the readers may not read `system.processes`. The locks
     /// before the numbers: a process that went between the two reads left its number open.
     pub(crate) async fn writing_imports(&self) -> Result<Vec<NonZeroU16>, Error> {
         self.postgres_run(Again::Always, |pg| async move {
@@ -134,41 +98,12 @@ impl Store {
         .await
     }
 
-    /// The import runs with a `running` job row that have not stopped, each with what still runs of it, in the order of
-    /// their ids. It reads `system.processes`, as `admin`, only for a run whose process went before its end. The caller
-    /// holds the job lock of the run `held`, so no process of that one does.
-    pub(crate) async fn live_imports(
-        &self,
-        held: Option<NonZeroU16>,
-    ) -> Result<Vec<(NonZeroU16, Runs)>, Error> {
-        let mut live = Vec::new();
-        for run in self
-            .postgres_run(Again::Always, job::running_imports)
-            .await?
-        {
-            let writer = BodyWriter::Import(run);
-            let runs = if held == Some(run) {
-                self.inserts_of(writer).await?
-            } else {
-                self.what_runs(writer).await?
-            };
-            if runs != Runs::Nothing {
-                live.push((run, runs));
-            }
-        }
-        Ok(live)
-    }
-
     /// Releases the open epoch numbers of every writer that has stopped, so that a killed import, or a collect that
-    /// nobody starts again, does not hold the walk by arrival. One transaction for each writer: it takes the lock of
-    /// the writer with no wait, so no process of that writer starts between the check and the delete. For `collect` it
-    /// runs only when the heartbeat of collect at `now` is absent or older than 10 min, and it replaces the token of
-    /// the collect fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer with
-    /// how many numbers it held, and each writer whose check or release failed with its error: the others are freed all
-    /// the same.
-    ///
-    /// The bodies of an import go onto the disk before its numbers go (`doubt::Blocks`), and nobody waits here for a disk
-    /// that is slow: the numbers of an import can take more calls of this, for its slices and for the disk.
+    /// nobody starts again, does not hold the walk by arrival. For `collect` one transaction, which takes its lock with no
+    /// wait, so no process of it starts between the check and the delete; only when its heartbeat at `now` is absent or older
+    /// than 10 min, and with a new token of the collect fence, so a writer that comes back ends at its next take of the lock.
+    /// The blocks of an import are finished from the tray first. Returns each freed writer with how many numbers it held, and
+    /// each one whose check or release failed with its error: the others are freed all the same.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
@@ -179,8 +114,8 @@ impl Store {
         let mut freed = Vec::new();
         for writer in writers {
             let numbers = match writer {
-                BodyWriter::Collect(_) => self.free(writer, now, None).await,
-                BodyWriter::Import(run) => self.free_import(run, now).await,
+                BodyWriter::Collect(_) => self.free(writer, now).await,
+                BodyWriter::Import(run) => self.finish_import(run).await,
             };
             if !matches!(numbers, Ok(0)) {
                 freed.push((writer, numbers));
@@ -189,109 +124,47 @@ impl Store {
         Ok(freed)
     }
 
-    /// The slices of one release, then the numbers go once a call covers them all. It asks for no go-ahead of the
-    /// governor: every walk by arrival ends below the number of the block until this is done, so it goes on in small
-    /// steps, under the limits of a job, also while bulk work waits.
-    async fn free_import(&self, run: NonZeroU16, now: SystemTime) -> Result<u64, Error> {
-        let writer = BodyWriter::Import(run);
-        let mut leaving = self.leaving.left.lock().await;
-        let mut wait = AGAIN_FIRST;
-        if let Some(left) = leaving.get_mut(&writer)
-            && let Some((ended, next)) = left.ended
-        {
-            match self.disk.rows(ended) {
-                Rows::Waiting => return Ok(0),
-                Rows::OnDisk if !left.blocks.on_disk() => left.ended = None,
-                Rows::OnDisk => {
-                    let freed = self.free(writer, now, Some(&left.blocks.numbers())).await?;
-                    leaving.remove(&writer);
-                    return Ok(freed);
-                }
-                Rows::Lost if now < next => return Ok(0),
-                Rows::Lost => wait = AGAIN_MOST.min(left.wait * 2),
-            }
-        }
-        if !self.writer_stopped(writer).await? {
-            return Ok(0);
-        }
-        let ch = bulk::limited(self.clickhouse());
-        let Some(door) = CopyDoor::try_hold(self, &ch).await? else {
-            if !self.leaving.waits.swap(true, Ordering::Relaxed) {
-                tracing::info!(%writer, "the release of a stopped import waits for a prune");
-            }
+    /// 0 while the import `run` runs, or an insert of it.
+    async fn finish_import(&self, run: NonZeroU16) -> Result<u64, Error> {
+        let Some(mut lock) = JobLock::try_take(self, Key::import(run)).await? else {
             return Ok(0);
         };
-        self.leaving.waits.store(false, Ordering::Relaxed);
-        let blocks = Blocks::of(door.pg(), run).await?;
-        let mut left = match leaving.remove(&writer) {
-            // Not those of a run that went on since the last tick and has stopped again.
-            Some(left) if left.ended.is_none() && left.blocks.is_of(&blocks) => left,
-            _ => Left {
-                blocks,
-                since: self.disk.since(),
-                ended: None,
-                wait,
-            },
-        };
-        let mut written = Ok(());
-        for _ in 0..SLICES {
-            written = left.blocks.next(&door).await;
-            if written.is_err() {
-                break;
-            }
-            if left.blocks.is_done() {
-                let ended = self.disk.ended(left.since);
-                if self.disk.rows(ended) != Rows::OnDisk {
-                    left.ended = Some((ended, now + left.wait));
-                    break;
-                }
-                if left.blocks.on_disk() {
-                    drop(door);
-                    return self.free(writer, now, Some(&left.blocks.numbers())).await;
-                }
-            }
-        }
-        drop(door);
-        leaving.insert(writer, left);
-        written.map(|()| 0)
+        let closed = self.finish_blocks(run, &mut lock).await?;
+        lock.release("let go of an import that stopped").await?;
+        Ok(closed.unwrap_or(0))
     }
 
-    /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped, or when it has other numbers than
-    /// `blocks`.
-    async fn free(
+    /// Finishes what the import `run`, whose lock the caller has, left open, and returns how many blocks it was. `None`: an
+    /// insert of it still runs.
+    pub(crate) async fn finish_blocks(
         &self,
-        writer: BodyWriter,
-        now: SystemTime,
-        blocks: Option<&[i64]>,
-    ) -> Result<u64, Error> {
+        run: NonZeroU16,
+        lock: &mut JobLock,
+    ) -> Result<Option<u64>, Error> {
+        let ch = bulk::limited(self.clickhouse());
+        let ids = ImportIds::read(&ch, &lock.pg, run).await?;
+        if ids.running(&ch).await? > 0 {
+            return Ok(None);
+        }
+        let closed = left::finish(&ch, &ids, &mut lock.pg, &self.disk).await?;
+        Ok(Some(closed))
+    }
+
+    /// The transaction of `free_stopped_writers` for `writer`, a lane of collect; 0 when it has not stopped.
+    async fn free(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
         let at = "release the numbers of a stopped writer";
         let (mut slot, seen) = self.pg_tx.lock().await;
         // A first run that committed left no row: the second one releases none.
         slot.run(Again::Always, seen, |mut c| async move {
             let freed = async {
                 let tx = c.transaction().await.map_err(pg_error(at))?;
-                let of_collect = matches!(writer, BodyWriter::Collect(_));
-                if of_collect && !collect_silent(&tx, now).await? {
-                    return Ok(0);
-                }
-                let key = match writer {
-                    BodyWriter::Collect(_) => Key::COLLECT,
-                    BodyWriter::Import(run) => Key::import(run),
-                };
-                if !lock::try_in_transaction(&tx, &key).await?
+                if !collect_silent(&tx, now).await?
+                    || !lock::try_in_transaction(&tx, &Key::COLLECT).await?
                     || self.inserts_run(&tx, writer).await?
                 {
                     return Ok(0);
                 }
-                if let Some(blocks) = blocks {
-                    let open = open_epoch::of_writer(&tx, writer).await?;
-                    if open != blocks {
-                        return Ok(0);
-                    }
-                }
-                if of_collect {
-                    collect_fence::replace(&tx).await?;
-                }
+                collect_fence::replace(&tx).await?;
                 let numbers = open_epoch::release(&tx, writer).await?;
                 tx.commit().await.map_err(pg_error(at))?;
                 Ok(numbers)

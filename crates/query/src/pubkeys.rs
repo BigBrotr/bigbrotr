@@ -175,7 +175,7 @@ impl OfPage {
         let Some(list) = self.said.as_ref()?.get(&(key.hex.clone(), RELAY_LIST)) else {
             return Some((0, 0));
         };
-        let (relays, named) = (self.relays.as_ref()?, list.has_tags.then(|| named(list))?);
+        let (relays, named) = (self.relays.as_ref()?, named(list));
         let silent = named
             .iter()
             .filter(|(url, ..)| relays.state(url) == Some(RelayState::NoAnswer));

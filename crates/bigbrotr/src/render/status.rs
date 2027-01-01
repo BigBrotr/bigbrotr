@@ -34,9 +34,9 @@ use crate::alerts;
 use crate::cli::Style;
 use crate::settings::size;
 use crate::site::docs;
+use crate::status::index_stopped;
 use crate::status::parts::Fires;
 use crate::status::stages::{LIVE_LAG_S, shared_limit};
-use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -63,8 +63,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
             .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
     verdict(&mut s, doc, first);
     let collect = doc.roles.collect.as_ref();
-    if collect.is_some_and(|c| c.state == RoleState::Paused && c.held_by.as_deref() != Some(PRUNE))
-    {
+    if collect.is_some_and(|c| c.state == RoleState::Paused) {
         s.line(NOTHING_LOST);
     }
     config(&mut s, style, doc);
@@ -76,7 +75,6 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     roles(&mut s, style, doc);
     stored(&mut s, style, doc, first);
     imported(&mut s, style, doc);
-    open_prune(&mut s, style, doc);
     if let Some(c) = &doc.roles.collect {
         s.row("history", &[history_left(style, doc, c)]);
     }
@@ -358,12 +356,8 @@ pub(super) fn late(
     })
 }
 
-/// A collect that a prune has wait (docs/spec/collect.md#prune-pause).
-pub(super) const WAITS_FOR_PRUNE: &str = "Collect waits for a prune: no relay is read until it ends, and then collect \
-                                          goes on by itself.";
-
-/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, a prune has it wait, or
-/// the disk is almost full.
+/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, or the
+/// disk is almost full.
 pub(super) fn reads_nothing(
     state: RoleState,
     tick_age_s: u64,
@@ -372,13 +366,10 @@ pub(super) fn reads_nothing(
     if state != RoleState::Paused {
         return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Next::Run(vec![fix])));
     }
-    Some(match held_by {
-        Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), Next::Nothing),
-        _ => (
-            format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
-            Next::Run(vec![DISK.to_owned()]),
-        ),
-    })
+    Some((
+        format!("Collect waits: the disk is almost full. {NOTHING_LOST}"),
+        Next::Run(vec![DISK.to_owned()]),
+    ))
 }
 
 /// `last tick 31 s ago`.
@@ -479,12 +470,8 @@ fn role(
 /// The relays, that none answers until its alert fires, then the new events and the live lag.
 pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<Vec<String>> {
     if c.state == RoleState::Paused {
-        let why = match c.held_by.as_deref() {
-            Some(PRUNE) => "waits for a prune",
-            _ => "live subscriptions closed",
-        };
         return vec![
-            vec![why.to_owned()],
+            vec!["live subscriptions closed".to_owned()],
             vec!["what live misses now is fetched again when it goes on".to_owned()],
         ];
     }
@@ -922,29 +909,6 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         run.push(format!("rows were left out {}", style.attention()));
     }
     s.row("import", &[run, vec![when]]);
-}
-
-/// `author · not ended, started 3 min ago !`: a removal that runs or stopped in the middle, and what goes on with it.
-/// `what` is a word of the program, never the key or the ids.
-fn open_prune(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let Some(p) = &doc.prune else { return };
-    let ago = age_between(p.started_ms, doc.as_of_ms);
-    let since = format!("not ended, started {ago} ago {}", style.attention());
-    let left = "an answer can still hold what it removes".to_owned();
-    let maintain = doc.roles.maintain.as_ref();
-    let ends = if maintain.is_some_and(|m| runs(m.state)) {
-        "if it stopped, maintain ends it in minutes when nothing holds it up"
-    } else {
-        "if it stopped, a start of maintain or the next prune ends it"
-    };
-    s.row(
-        "prune",
-        &[
-            vec![inert(&p.what), since],
-            vec![left],
-            vec![ends.to_owned()],
-        ],
-    );
 }
 
 /// `1,211 of 1,812 relays done · at least 9 days left`, or that the disk stops it. Once no more than the present state

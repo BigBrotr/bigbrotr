@@ -8,13 +8,12 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::reading::End;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{
-    Access, Event, KindPolicy, KindRuns, Level, Method, Received, RelayId, Window,
-};
+use bigbrotr_core::{Access, Event, KindRuns, Method, Received, RelayId, Window};
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::{LOCATORS, doctor};
@@ -42,9 +41,9 @@ pub(crate) const STEPS: [&str; 7] = [
     "batch",
 ];
 
-pub(crate) fn policy() -> &'static KindPolicy {
-    static POLICY: OnceLock<KindPolicy> = OnceLock::new();
-    POLICY.get_or_init(|| KindPolicy::all(Level::Full))
+pub(crate) fn rule() -> &'static Rule {
+    static RULE: OnceLock<Rule> = OnceLock::new();
+    RULE.get_or_init(Rule::all)
 }
 
 /// The copy of `e` that `relay` served, through the one door to the writer.
@@ -59,7 +58,7 @@ pub(crate) fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, policy(), 1 << 20, |_| None).unwrap()
+    admit(&r, rule(), 1 << 20, |_| None).unwrap()
 }
 
 /// The permit of a copy that the test sends to the chain, from a pool of its own: the test counts no pool. The chain
@@ -90,11 +89,6 @@ pub(crate) async fn relays_of(db: &TempDb, domain: &str, n: usize) -> Vec<RelayI
 /// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
 /// other content. The store tests have no signer, and the writer stores what `admit` passed.
 pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
-    known_copy_at(e, relay, recv_ms, Level::Full)
-}
-
-/// `known_copy` with every kind at `level`.
-pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Level) -> Admitted {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -106,8 +100,7 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let digest: [u8; 32] = Sha256::digest(e.sig).into();
-    let policy = KindPolicy::all(level);
-    admit(&r, &policy, 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
+    admit(&r, rule(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
 }
 
 /// One epoch of the pages of a time: every event served by every relay, and the complete reading of each relay over
@@ -317,21 +310,6 @@ pub(crate) async fn broken(db: &TempDb) -> Vec<(&'static str, u64)> {
         .into_iter()
         .filter(|(_, n)| *n > 0)
         .collect()
-}
-
-/// The copy of `e` that `relay` served, admitted at `level`.
-pub(crate) fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
-    let raw = e.to_json();
-    let len = u64::try_from(raw.len()).unwrap();
-    let r = Received {
-        relay,
-        method: Method::Req,
-        access: bigbrotr_core::Access::Anon,
-        raw: raw.into(),
-        recv_ms: 1_796_860_000_000,
-        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-    };
-    admit(&r, &KindPolicy::all(level), 1 << 20, |_| None).unwrap()
 }
 
 /// The backend of this database that waits on a lock.
@@ -622,9 +600,9 @@ pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 2] {
 
 /// 240,000 events of 5,000 authors in 12 months, the last of them the month of second 1,790,000,000, in one part a month.
 pub(crate) async fn a_year_of_others(db: &TempDb) {
-    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                SELECT 1, SHA256(toString(number % 5000)), 1760000000 + number % 12 * 2678400, SHA256(toString(number)), \
-                 toFixedString('', 64), [['t', 'other']], '', 0, 'full', 1 FROM numbers(240000)";
+                 toFixedString('', 64), [['t', 'other']], '', 0, 1 FROM numbers(240000)";
     db.clickhouse().query(sql).execute().await.unwrap();
 }
 
@@ -674,10 +652,10 @@ pub(crate) fn small_events() -> Vec<Event> {
 /// 20 events of others beside `e` in the order of the key of `events`, each with more than 1 MB of tags.
 pub(crate) async fn large_neighbours(db: &TempDb, e: &Event) {
     let sql = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, insert_day) \
          SELECT {}, unhex('{}'), {} - 10 + number, toFixedString(unhex(hex(sipHash128(number))), 32), \
                 arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 1))) || lower(hex(sipHash128(number, i, 2)))], \
-                         range(16000)), 0, 'full', {SEAL_DAY} FROM numbers(20)",
+                         range(16000)), 0, {SEAL_DAY} FROM numbers(20)",
         e.kind.0,
         hex::encode(e.pubkey.0),
         e.created_at,

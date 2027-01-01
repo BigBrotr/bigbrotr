@@ -9,6 +9,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::path::Path;
 use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::reading::{End, LooksAt, Reason};
@@ -658,7 +659,7 @@ async fn a_start_keeps_the_wait() {
 async fn no_kind_to_keep() {
     let net = relay(None).await;
     let mut spawn = Spawn::of(&net, 0);
-    spawn.policy = KindPolicy::all(Level::Skip);
+    spawn.rule = Rule::of_kinds(KindPolicy::all(Level::Skip));
     let _run = spawn.start();
     sleep(secs(3_600)).await;
     assert_eq!(net.counters(0).upgrades.len(), 0);

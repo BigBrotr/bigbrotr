@@ -172,7 +172,7 @@ pub async fn readings(c: &impl GenericClient, now: SystemTime) -> Result<Vec<Rea
 
 /// The growth in bytes a day at `now`, from `readings` in time order (docs/spec/flow.md#growth): from the newest reading
 /// that is at least 7 days before the last one, the bytes added between each two readings in a row over the time
-/// between them. Two readings between which the tables shrank are left out: a prune, `keep` or a compaction ran, and
+/// between them. Two readings between which the tables shrank are left out: something left the record or a compaction ran, and
 /// what it freed does not say what comes in. `None` while the readings do not span 7 days, and when the last one is
 /// older than 2 days.
 pub fn growth(readings: &[Reading], now: SystemTime) -> Option<u64> {

@@ -51,7 +51,7 @@ pub async fn read(store: &Store, most: u32) -> Result<Option<Large>, Error> {
         .query(
             "SELECT countIf(large), sumIf(content_len, large), sum(content_len) FROM ( \
                SELECT content_len, content_len > ? AND NOT has(?, kind) AS large FROM events \
-               WHERE has(?, _partition_id) AND level = 'full')",
+               WHERE has(?, _partition_id) AND NOT (content = '' AND content_len > 0))",
         )
         .bind(most)
         .bind(readable)

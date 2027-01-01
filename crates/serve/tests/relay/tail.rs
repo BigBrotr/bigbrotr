@@ -21,13 +21,13 @@ pub(crate) fn epoch(after_ms: u64) -> u64 {
     u64::try_from(now.as_millis()).unwrap() + after_ms
 }
 
-fn event(n: u8, kind: u16, created_at: u64, level: &'static str) -> Ev {
+fn event(n: u8, kind: u16, created_at: u64) -> Ev {
     Ev {
         id: format!("{n:02x}").repeat(32),
         pubkey: A1,
         kind,
         created_at,
-        level,
+        has_text: true,
         tags: vec![tag(&["t", "nostr"])],
     }
 }
@@ -78,7 +78,7 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 async fn live_tail_by_arrival() {
     let db = database().await;
     let base = epoch(0);
-    let of = |n: u8| event(n, 1, T0 + u64::from(n), "full");
+    let of = |n: u8| event(n, 1, T0 + u64::from(n));
     write(&db, base, &[of(1)]).await;
     acknowledge(&db, &[base]).await;
     // in the store, and not acknowledged
@@ -97,8 +97,14 @@ async fn live_tail_by_arrival() {
     assert_eq!(end[1], "gone");
     client.send(&json!(["CLOSE", "gone"])).await;
 
-    let old = event(3, 1, T0 - 365 * 86_400, "full");
-    let others = [event(4, 1, T0, "lean"), event(5, 7, T0, "full")];
+    let old = event(3, 1, T0 - 365 * 86_400);
+    let others = [
+        Ev {
+            has_text: false,
+            ..event(4, 1, T0)
+        },
+        event(5, 7, T0),
+    ];
     write(
         &db,
         base + 20,
@@ -123,12 +129,9 @@ async fn live_tail_by_arrival() {
     ];
     client.ask("REQ", &two).await;
     assert_eq!(client.next().await, json!(["EOSE", "s"]));
-    write(&db, base + 50, &[event(8, 7, T0, "full")]).await;
+    write(&db, base + 50, &[event(8, 7, T0)]).await;
     acknowledge(&db, &[base + 50]).await;
-    assert_eq!(
-        next_of(&mut client, "s", 1).await,
-        [event(8, 7, T0, "full").id]
-    );
+    assert_eq!(next_of(&mut client, "s", 1).await, [event(8, 7, T0).id]);
     // of the kinds that the text index holds
     let index = json!({ "state": "ready", "progress": 100, "kinds": [[1, 1]], "stop": null });
     let says = format!(
@@ -141,7 +144,7 @@ async fn live_tail_by_arrival() {
         .ask("REQ", &[json!({ "search": "text", "limit": 0 })])
         .await;
     assert_eq!(client.next().await, json!(["EOSE", "s"]));
-    let both = [event(9, 7, T0, "full"), event(10, 1, T0, "full")];
+    let both = [event(9, 7, T0), event(10, 1, T0)];
     write(&db, base + 60, &both).await;
     acknowledge(&db, &[base + 60]).await;
     assert_eq!(next_of(&mut client, "s", 1).await, [both[1].id.clone()]);
@@ -167,8 +170,8 @@ async fn new_events_of_history() {
     assert_eq!(client.next().await, json!(["EOSE", "s"]));
     // created while the test runs, or 50 hours before the subscription
     let now = base / 1_000;
-    let new = |n: u8| event(n, 1, now + 3_600 + u64::from(n), "full");
-    let old = event(9, 1, now - 50 * 3_600, "full");
+    let new = |n: u8| event(n, 1, now + 3_600 + u64::from(n));
+    let old = event(9, 1, now - 50 * 3_600);
 
     write_of(&db, "bulk", base + 10, &[new(1), old.clone()]).await;
     write_of(&db, "import:7", base + 11, &[new(2)]).await;
@@ -236,8 +239,8 @@ async fn late_events_of_history() {
         assert_eq!(client.next().await, json!(["EOSE", sub]));
     }
     // the id says the kind and the hours before the start
-    let ago = |id: u8, kind: u16, hours: u64| event(id, kind, now - hours * HOUR, "full");
-    let last = event(99, 1, now + HOUR, "full");
+    let ago = |id: u8, kind: u16, hours: u64| event(id, kind, now - hours * HOUR);
+    let last = event(99, 1, now + HOUR);
     let events = [
         ago(11, 1, 1),
         ago(13, 1, 3),
@@ -298,7 +301,7 @@ async fn history_is_read_for_who_is_there() {
     let mut next = async || -> u64 {
         epochs += 1;
         let number = base + u64::from(epochs) * 10;
-        let new = event(epochs, 1, now + HOUR, "full");
+        let new = event(epochs, 1, now + HOUR);
         write_of(&db, "bulk", number, std::slice::from_ref(&new)).await;
         acknowledge_of(&db, "bulk", &[number]).await;
         assert_eq!(next_of(&mut stays, "s", 1).await, [new.id]);
@@ -386,9 +389,9 @@ async fn slow_consumer() {
     acknowledge(&db, &[base]).await;
     // the bodies are there before the clients: the tail finds them at their arrival
     let large = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
          SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
-         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
+         repeat('x', 100000), 100000, {INS} FROM numbers({EVENTS})"
     );
     run(&db, &large).await;
     let addr = start(common::app(&db).await).await;
@@ -435,9 +438,9 @@ async fn many_subscriptions_are_no_slow_client() {
         assert_eq!(client.next().await, json!(["EOSE", sub]));
     }
     let large = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
          SELECT 1, unhex('{A1}'), {T0} + number, SHA256(toString(number)), unhex(repeat('00', 64)), [], \
-         repeat('x', 100000), 100000, 'full', {INS} FROM numbers({EVENTS})"
+         repeat('x', 100000), 100000, {INS} FROM numbers({EVENTS})"
     );
     run(&db, &large).await;
     arrive(&db, &(base + 10).to_string(), "1").await;
@@ -463,7 +466,7 @@ async fn a_refused_req_ends_the_open_one() {
     }
     client.ask("REQ", &[json!({ "kinds": [] })]).await;
     assert_eq!(client.next().await[0], "CLOSED");
-    let one = event(1, 1, T0, "full");
+    let one = event(1, 1, T0);
     write(&db, base + 10, std::slice::from_ref(&one)).await;
     acknowledge(&db, &[base + 10]).await;
     assert_eq!(next_of(&mut client, "other", 1).await, [one.id]);
@@ -484,7 +487,7 @@ async fn a_token_that_ends() {
     assert_eq!(client.next().await[0], "EOSE");
     let left = "alice bbt_a11ce unlimited read\n";
     app.access.replace(tokens::parse(left).unwrap());
-    write(&db, base + 10, &[event(1, 1, T0, "full")]).await;
+    write(&db, base + 10, &[event(1, 1, T0)]).await;
     acknowledge(&db, &[base + 10]).await;
     let end: Value = client.next().await;
     assert_eq!((&end[0], &end[1]), (&json!("CLOSED"), &json!("s")));

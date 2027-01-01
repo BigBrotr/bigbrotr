@@ -31,11 +31,6 @@ pub fn partition(kind: Kind, created_at: u64) -> u32 {
     }
 }
 
-/// The month whose events the partition `p` has; `None` for the three that are no month.
-pub(crate) fn month(p: u32) -> Option<Month> {
-    (p > OF_STANDING).then(|| Month::of_value(p))
-}
-
 /// The place of the partition `p` in a list: by time, and after every time the one that has all.
 pub fn place(p: u32) -> u32 {
     match p {

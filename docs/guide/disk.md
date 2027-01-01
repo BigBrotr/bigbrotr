@@ -32,8 +32,6 @@ nothing is lost.
 From the least loss to the most:
 
 - [Move the data](#move) to a larger disk.
-- Take out what its authors no longer want: `./bigbrotr prune --marked --to lean` removes the content of the events that were
-  deleted or that are expired.
 - Keep less, in `[keep]` of `bigbrotr.toml`. `text_max = "16KiB"` leaves out the large texts that people do not read, `kinds`
   says for a kind that it is stored without its text or not at all, and `events = "18mo"` or `events = "400GB"` keeps the newest
   events, by age or by size.
@@ -49,7 +47,7 @@ After your yes it is removed, one month after the other, for good, and a time or
 statistics keep what they counted, and every profile, contact list and relay list stays, however old it is, with every request
 to delete or to vanish.
 
-What you delete stays in the [backups](backup.md) for some time.
+What you take out stays in the [backups](backup.md) for some time.
 
 ## Move the data to another disk { #move }
 

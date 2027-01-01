@@ -19,10 +19,10 @@
 //! publishes chooses `created_at`. The keys of a read therefore go in groups by month (`in_groups`), each with a set of
 //! its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
-use serde::{Deserialize, Serialize};
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use serde::Deserialize;
 
 use crate::client::{Client, Query};
 use crate::partition::partition;
@@ -69,7 +69,7 @@ pub struct Found {
 }
 
 #[derive(clickhouse::Row, Deserialize)]
-struct Row {
+pub(crate) struct Row {
     kind: u16,
     pubkey: [u8; 32],
     created_at: u64,
@@ -78,46 +78,13 @@ struct Row {
 }
 
 impl Row {
-    fn key(&self) -> Key {
+    pub(crate) fn key(&self) -> Key {
         Key {
             kind: Kind(self.kind),
             pubkey: PubKey(self.pubkey),
             created_at: self.created_at,
             id: EventId(self.id),
         }
-    }
-}
-
-/// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
-/// rows is lowered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
-pub struct Stored {
-    pub id: [u8; 32],
-    level: i8,
-    pub(crate) insert_day: u16,
-    lowered: u8,
-}
-
-impl Stored {
-    /// A prune lowered the event for good (docs/spec/data.md#marked-level): no copy of it changes its row.
-    pub(crate) fn is_lowered(&self) -> bool {
-        self.lowered == 1
-    }
-
-    /// The insert day that a body at `level` keeps when it makes the stored row richer; `None`: the row stays as it is,
-    /// at this level or above it, or lowered for good (docs/spec/data.md#marked-level).
-    pub fn raised_by(&self, level: Level) -> Option<u16> {
-        self.raised_by_value(crate::writer::level_value(level)?)
-    }
-
-    /// Whether the row is at `level`, as `events.level`, or a richer one.
-    pub(crate) fn holds(&self, level: i8) -> bool {
-        self.level >= level
-    }
-
-    /// `raised_by` a body whose level is `level` as `events.level`.
-    pub(crate) fn raised_by_value(&self, level: i8) -> Option<u16> {
-        (level > self.level && !self.is_lowered()).then_some(self.insert_day)
     }
 }
 
@@ -143,24 +110,28 @@ pub(crate) async fn read(ch: &Client, keys: &[Key]) -> Result<Vec<Found>, Error>
         .collect())
 }
 
-/// `read` with the stored level of each key: an import writes a body again only at a richer level
-/// (docs/spec/data.md#import).
-pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    rows(ch, keys, STORED).await
+/// A column of 32 bytes alone: the client reads bytes of one length only as a field.
+#[derive(clickhouse::Row, Deserialize)]
+pub(crate) struct IdRow {
+    pub(crate) id: [u8; 32],
+}
+
+/// The ids of `keys` that `events` holds.
+pub(crate) async fn stored(ch: &Client, keys: &[Key]) -> Result<HashSet<[u8; 32]>, Error> {
+    let rows: Vec<IdRow> = rows(ch, keys, "id").await?;
+    Ok(rows.into_iter().map(|r| r.id).collect())
 }
 
 /// `stored` with a statement for each month, for what a stop left: its cost follows the keys, also in a large record.
-pub(crate) async fn stored_by_month(ch: &Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
-    let mut found = Vec::new();
+pub(crate) async fn stored_by_month(ch: &Client, keys: &[Key]) -> Result<HashSet<[u8; 32]>, Error> {
+    let mut found = HashSet::new();
     for of in by_month(keys) {
         let (filter, fields) = of.filter();
-        found.extend(fetched::<Stored>(ch, &of_filter(STORED, &filter), &fields).await?);
+        let rows = fetched::<IdRow>(ch, &of_filter("id", &filter), &fields).await?;
+        found.extend(rows.into_iter().map(|r| r.id));
     }
     Ok(found)
 }
-
-const STORED: &str =
-    "id, max(level) AS level, min(insert_day) AS insert_day, max(lowered) AS lowered";
 
 /// `columns` of each key of `keys` that `events` holds, one row a key.
 async fn rows<R>(ch: &Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>

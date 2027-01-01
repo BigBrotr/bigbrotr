@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::num::NonZeroU16;
+use std::path::Path;
 use std::pin::pin;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, KindPolicy, Level, Method, verify};
+use bigbrotr_core::{Access, Method, verify};
 use bigbrotr_replay::fixtures::{received, synthetic_at};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -54,8 +56,7 @@ async fn import(db: &TempDb, n: usize, at_ms: i64) {
         let mut block = Block::default();
         for event in synthetic_at(n, month) {
             let copy = received(event.to_json()).unwrap();
-            let policy = KindPolicy::all(Level::Full);
-            let event = verify::admit(&copy, &policy, 512 << 10, |_| None).unwrap();
+            let event = verify::admit(&copy, &Rule::all(), 512 << 10, |_| None).unwrap();
             block.push_body(&event);
             let e = event.event();
             let change = PresenceChange {
@@ -69,7 +70,10 @@ async fn import(db: &TempDb, n: usize, at_ms: i64) {
             };
             block.push_change(change, relay, Access::Anon);
         }
-        writer.block(block, |_| Checkpoint::new()).await.unwrap();
+        writer
+            .block(block, |_| Checkpoint::new(), |_| ())
+            .await
+            .unwrap();
     }
     writer.finish().await.unwrap();
 }
@@ -144,6 +148,83 @@ async fn a_night_brings_all_up_to_date_once() {
     assert_eq!(of_night(&acts), ["relay_map", "keep", "free", "join"]);
     assert!(acts.contains(&"days"), "{acts:?}");
     assert_eq!(is_due(next + MINUTE).await, [false; 3]);
+}
+
+/// The days of the tray that are over, and how many copies each day and month has at the target.
+async fn saved(db: &TempDb, target: &Path) -> (Vec<Date>, BTreeMap<String, usize>) {
+    let installation = std::fs::read_dir(target).into_iter().flatten().next();
+    let root = installation.map(|of| of.unwrap().path());
+    let mut copies = BTreeMap::new();
+    for of in ["days", "months"] {
+        let all = root
+            .iter()
+            .flat_map(|root| std::fs::read_dir(root.join(of)));
+        for what in all.flatten() {
+            let what = what.unwrap();
+            let name = format!("{of}/{}", what.file_name().display());
+            copies.insert(name, std::fs::read_dir(what.path()).unwrap().count());
+        }
+    }
+    (door::days(db.store()).await.unwrap(), copies)
+}
+
+// Property: a day that is over leaves the tray once the target has it and not before, and a month is not saved again for the
+// rows that a day brought. Source of truth: the files at the target.
+#[tokio::test]
+async fn a_day_leaves_the_tray_when_it_is_saved() {
+    static SAVES: [Act; 2] = [Act::SaveDays, Act::SaveMonths];
+    let db = TempDb::new().await;
+    let midnight = clock::now_ms() / DAY_MS * DAY_MS;
+    let root = std::env::temp_dir().join(format!("bigbrotr-worker-{}", db.name()));
+    let config = work(&db, admin(&db).await, &SAVES, 1);
+    let mut worker = Arc::into_inner(config.worker).unwrap();
+    worker.target = Some(Target::folder(root.clone()));
+    let session = worker.begins(&SAVES).await.unwrap().unwrap();
+    // The engine says of a row of the tray on which day it came, and it has no clock but its own.
+    let brings = async |n: usize, day: Date| {
+        import(&db, n, day.start_ms() + HOUR).await;
+        for table in ["tray_events", "tray_copy_changes"] {
+            let (now, then) = (midnight / DAY_MS, day.days());
+            for sql in [
+                format!(
+                    "INSERT INTO {table} SELECT * REPLACE (toUInt16({then}) AS written) FROM {table} WHERE _partition_id = '{now}'"
+                ),
+                format!("ALTER TABLE {table} DROP PARTITION {now}"),
+            ] {
+                db.clickhouse().query(&sql).execute().await.unwrap();
+            }
+        }
+    };
+    let days = [2, 1].map(|ago| today(at(midnight)).days_ago(ago));
+    let target_is_wrong = async |is_wrong: bool| {
+        let sql = "UPDATE installation SET saved_at = CASE WHEN $1 THEN now() END";
+        db.postgres().execute(sql, &[&is_wrong]).await.unwrap();
+    };
+
+    brings(20, days[0]).await;
+    target_is_wrong(true).await;
+    night_of(&worker, &session, &SAVES, midnight - DAY_MS + 3 * HOUR).await;
+    assert_eq!(saved(&db, &root).await, (vec![days[0]], BTreeMap::new()));
+
+    target_is_wrong(false).await;
+    night_of(&worker, &session, &SAVES, midnight - DAY_MS + 5 * HOUR).await;
+    let (stay, first) = saved(&db, &root).await;
+    let day = |n: usize| format!("days/{}", days[n]);
+    assert!(
+        stay.is_empty() && first.contains_key(&day(0)),
+        "{stay:?} {first:?}"
+    );
+    for month in ["events-202501", "events-202502", "copy_changes-202501"] {
+        assert_eq!(first[&format!("months/{month}")], 1, "{first:?}");
+    }
+
+    brings(30, days[1]).await;
+    night_of(&worker, &session, &SAVES, midnight + 3 * HOUR).await;
+    let (stay, second) = saved(&db, &root).await;
+    let mut all = first;
+    all.insert(day(1), 1);
+    assert_eq!((stay, second), (Vec::new(), all));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 // Property: while no day is closed the first events are found within a minute, and the count of the open day comes again when it

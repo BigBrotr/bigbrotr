@@ -17,7 +17,7 @@ use bigbrotr_store::{Error, Store};
 use serde::Deserialize;
 
 use crate::search::Question;
-use crate::stored::hexes;
+use crate::stored::{WITH_TEXT, hexes};
 use crate::{Budget, Conditions, Kept, Query, ReadError};
 
 /// The tables that are read by partition: the events and their copies by `created_at`, and what this installation did by
@@ -266,7 +266,7 @@ impl Export<'_> {
     pub fn lines(&self, part: &Part, with_relays: bool) -> Statement {
         let events = format!(
             "SELECT id, pubkey, created_at, kind, tags, content, sig FROM bigbrotr.events FINAL \
-             WHERE {} AND level = 'full'",
+             WHERE {} AND {WITH_TEXT}",
             self.events(part.partition)
         );
         let tables: &[&str] = match with_relays || self.relay.is_some() {
@@ -317,7 +317,7 @@ impl Export<'_> {
     pub async fn without_text(&self, part: &Part) -> Result<u64, Error> {
         let kind = "export.without_text";
         let sql = format!(
-            "SELECT count() FROM bigbrotr.events FINAL WHERE {} AND level != 'full'",
+            "SELECT count() FROM bigbrotr.events FINAL WHERE {} AND NOT {WITH_TEXT}",
             self.events(part.partition)
         );
         let count = self.statement(&sql, kind)?;

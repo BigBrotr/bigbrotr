@@ -2,11 +2,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Class, Event, KindPolicy, Level, RelayId, unix_ms};
+use bigbrotr_core::{Access, Class, Event, RelayId, unix_ms};
 use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -72,7 +73,7 @@ async fn relay(
 /// The defaults of a file with no list of kinds of the record.
 fn asking() -> Asking {
     Asking {
-        policy: Arc::new(KindPolicy::all(Level::Full)),
+        rule: Arc::new(Rule::all()),
         lists: None,
         auth: None,
     }

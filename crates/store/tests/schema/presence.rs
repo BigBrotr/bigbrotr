@@ -1,17 +1,19 @@
 //! What the views say of an event and a relay: where it is and was, what vanished and why, and what was looked at. One
 //! made record (`fixture`) is asked everything in each state that a reader can meet.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-use bigbrotr_core::{EventId, Level, PubKey};
+use bigbrotr_core::{Kind, KindRuns, Window};
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer};
+use bigbrotr_store::door::{self, NotRead};
+use bigbrotr_store::presence;
 use bigbrotr_store::testkit::TempDb;
-use futures_util::stream::{self, StreamExt as _};
+use bigbrotr_store::writer::LookedAt;
+use futures_util::stream::{self, StreamExt as _, TryStreamExt as _};
 
 use crate::fixture::{
-    self, AHEAD, AT, C1, C5, DEC, DELETED, E1, E2, E3, E4, E5, E6, E7, E8, EXPIRED, F1, FROM, HOUR,
-    LEFT, LIST_NEW, LIST_OLD, NOTE_ALONE, NOTE_NEW, NOTE_OLD, NOTE_OTHER, NOV, OCT, S0, TO, h,
+    self, AHEAD, AT, C1, DEC, DELETED, E1, E2, E3, E4, E5, E6, E7, E8, EXPIRED, F1, FROM, HOUR,
+    LEFT, LIST_NEW, LIST_OLD, NOTE_ALONE, NOTE_NEW, NOTE_OLD, NOTE_OTHER, NOV, OCT, P1, S0, TO, h,
     rows,
 };
 
@@ -101,25 +103,14 @@ const CASES: &[Case] = &[
             "never not_found - 3",
         ],
     ),
-    // The month that a prune removes still, and a copy that came on a later day.
+    // The month that the record lost at 02:30, and a copy that came on a later day.
+    (E5, h(3, 0), &["never not_checked lost -"]),
     (
         E5,
         h(50, 0) - 1,
-        &[
-            "live not_checked removed -",
-            "never not_checked removed -",
-            "twin not_checked removed -",
-        ],
+        &["never not_found - 3", "twin not_checked not_asked -"],
     ),
-    (
-        E5,
-        h(50, 0),
-        &[
-            "live not_checked removed -",
-            "never not_checked removed -",
-            "twin found - -",
-        ],
-    ),
+    (E5, h(50, 0), &["never not_found - 3", "twin found - -"]),
     (E6, AT, &["live found - -", "never not_checked not_asked -"]),
     // Through the alias address, until the relay was read by its other one.
     (E7, h(2, 0), &["main found - -"]),
@@ -246,8 +237,8 @@ fn change(method: &str, with_auth: bool, import_id: &str, noticed_ms: i64) -> St
     )
 }
 
-/// The other questions, each with its whole answer: while the prune of 2026-10 runs, or once it ended.
-fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
+/// The other questions, each with its whole answer: each of a fixed record.
+fn questions() -> Vec<(String, Vec<String>)> {
     let lines = |rows: &[&str]| rows.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
     let proofs = [
         ("cut", "{}".to_owned()),
@@ -357,10 +348,10 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
             format!("SELECT ifNull(toString(delay_ms), 'none') FROM bb.copy_changes_of(id = '{E6}')"),
             lines(&["none"]),
         ),
-        // The scan view has each change once, with its first day. The prune took one of E5.
+        // The scan view has each change once, with its first day.
         (
             "SELECT concat(toString(count()), ' ', toString(countIf(state = 'not_found'))) FROM bb.copy_changes".to_owned(),
-            lines(if is_pruned { &["41 13"] } else { &["42 13"] }),
+            lines(&["41 13"]),
         ),
         (
             format!(
@@ -400,27 +391,19 @@ fn questions(is_pruned: bool) -> Vec<(String, Vec<String>)> {
         (coverage("wss://unserved.example", false), around),
         (coverage("wss://login.example", true), Vec::new()),
         (coverage("wss://nowhere.example", false), Vec::new()),
-        // A removal of a month takes none of the kinds of `STANDING`, so both readings say that month of these alone. The one
-        // of `pruned` ended before the second reading began, which so says all again.
+        // The rule that took a month left the kinds with no age, so the first reading has a stretch of that month for them
+        // alone. The second one began after it, and says all again.
         (
             "SELECT concat(toString(created_from), ' ', toString(created_to), ' ', toString(readings)) \
              FROM bb.coverage(relay = 'wss://never.example', with_auth = false) ORDER BY created_from, created_to"
                 .to_owned(),
-            if is_pruned {
-                vec![format!("0 {second} 2"), format!("{OCT} {NOV} 1")]
-            } else {
-                vec![
-                    format!("0 {OCT} 2"),
-                    format!("{OCT} {NOV} 2"),
-                    format!("{NOV} {second} 2"),
-                ]
-            },
+            vec![format!("0 {second} 2"), format!("{OCT} {NOV} 1")],
         ),
     ]
 }
 
 // Property: each view says of an event and a relay what the script of the made record says, at each instant: with every row
-// written three times in parts that no merge joined, merged, and after the prune of a month ended. Source of truth: `fixture::changes` and `fixture::readings`, answered by hand here.
+// written three times in parts that no merge joined, and merged. Source of truth: `fixture::changes` and `fixture::readings`, answered by hand here.
 #[tokio::test]
 async fn each_question_has_its_answer_in_every_state() {
     let db = TempDb::without_fsync().await;
@@ -428,26 +411,9 @@ async fn each_question_has_its_answer_in_every_state() {
     fixture::write(&db).await;
     fixture::again(&db).await;
     fixture::again(&db).await;
-    for state in ["not merged", "merged", "pruned"] {
-        match state {
-            "merged" => fixture::merge(&db).await,
-            // The rows that it removes, and its end at 02:30, before `never` was read again.
-            "pruned" => {
-                for sql in [
-                    format!(
-                        "DELETE FROM copy_changes WHERE created_at = {C5} AND insert_day <= {DEC}"
-                    ),
-                    format!("DELETE FROM events WHERE created_at = {C5}"),
-                    format!(
-                        "INSERT INTO prune_log SELECT * REPLACE ('done' AS state, 3 AS step, \
-                         fromUnixTimestamp64Milli({}, 'UTC') AS updated) FROM prune_log FINAL",
-                        h(2, 30)
-                    ),
-                ] {
-                    db.clickhouse().query(&sql).execute().await.unwrap();
-                }
-            }
-            _ => {}
+    for state in ["not merged", "merged"] {
+        if state == "merged" {
+            fixture::merge(&db).await;
         }
         t.case(format!("{state}: every relay"));
         t.eq(everywhere(&db, E1, AT).await, LAST);
@@ -461,22 +427,8 @@ async fn each_question_has_its_answer_in_every_state() {
             ["unread not_checked not_asked -"],
         );
         t.eq(on(&db, "nowhere", E1, AT).await, [""; 0]);
-        let is_pruned = state == "pruned";
-        let mut cases = CASES.to_vec();
-        if is_pruned {
-            cases.retain(|(id, ..)| *id != E5);
-            cases.push((
-                E5,
-                AT,
-                &[
-                    "live not_checked removed -",
-                    "never not_found - 3",
-                    "twin found - -",
-                ],
-            ));
-        }
-        judge(&db, &mut t, state, &cases).await;
-        let questions = questions(is_pruned);
+        judge(&db, &mut t, state, CASES).await;
+        let questions = questions();
         let got = some_at_a_time(questions.iter().map(|(sql, _)| rows(&db, sql))).await;
         for ((sql, want), got) in questions.iter().zip(got) {
             t.case(format!("{state}: {sql}"));
@@ -497,235 +449,145 @@ async fn each_question_has_its_answer_in_every_state() {
     }
 }
 
-/// The authors of the prune test. PC has the first 4 bytes of PA, which the locators hold.
-const PA: &str = "aaaaaaaa11111111111111111111111111111111111111111111111111111111";
-const PB: &str = "bbbbbbbb22222222222222222222222222222222222222222222222222222222";
-const PC: &str = "aaaaaaaa33333333333333333333333333333333333333333333333333333333";
+/// The seconds of `created_at` and the kinds of the random readings, and within how many milliseconds they end.
+const SECONDS: u64 = 24;
+const KINDS: u16 = 8;
+const ENDS: i64 = 10;
+const AT_S: u64 = 1_700_000_000;
 
-/// One event of the prune test: its name, whose bytes make the id, its author, kind and created_at.
-type Pruned = (&'static str, &'static str, u16, u64);
-
-fn id_of(name: &str) -> String {
-    hex::encode(format!("{name:_<32}"))
-}
-
-fn bytes(hex_text: &str) -> [u8; 32] {
-    hex::decode(hex_text).unwrap().try_into().unwrap()
-}
-
-async fn write(db: &TempDb, sql: &str) {
-    let done = db.clickhouse().query_raw(sql).execute().await;
-    done.unwrap_or_else(|e| panic!("{sql:.300}: {e}"));
-}
-
-/// The events as collect writes them at `seen` ms, served by relay 1: the bodies, their locators and their changes.
-async fn arrive(db: &TempDb, events: &[Pruned], seen: i64) {
-    let day = seen / 86_400_000;
-    let rows = |row: &dyn Fn(String, &Pruned) -> String| {
-        let rows: Vec<String> = events.iter().map(|e| row(id_of(e.0), e)).collect();
-        rows.join(", ")
-    };
-    let bodies = rows(&|id, (_, author, kind, at)| {
-        format!("({kind}, unhex('{author}'), {at}, unhex('{id}'), 'x', 1, 'full', {day})")
-    });
-    let locators = rows(&|id, (_, author, kind, at)| {
-        format!(
-            "(substring(unhex('{id}'), 1, 8), {at}, {kind}, substring(unhex('{author}'), 1, 4))"
-        )
-    });
-    let changes = rows(&|id, (_, _, kind, at)| {
-        format!(
-            "({at}, unhex('{id}'), 1, 'req', ({day}, fromUnixTimestamp64Milli({seen}), ''), {kind})"
-        )
-    });
-    for sql in [
-        format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, content, content_len, level, insert_day) VALUES {bodies}"
-        ),
-        format!("INSERT INTO ids VALUES {locators}"),
-        format!(
-            "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) VALUES {changes}"
-        ),
-    ] {
-        write(db, &sql).await;
+/// A random number below `n` at each call, the same in each run.
+fn dice() -> impl FnMut(u64) -> u64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    move |n| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
     }
 }
 
-/// A complete reading of every kind and second by `relay`, that began at `at` ms and took a minute.
-fn read_all(relay: u32, at: i64) -> String {
-    format!(
-        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, ended_at, outcome, insert_day) \
-         SELECT {relay}, fromUnixTimestamp64Milli({at}), 'past', false, [(0, 65535)], 0, {}, 0, \
-           fromUnixTimestamp64Milli({at} + 60000), 'complete', {}",
-        u64::MAX,
-        at / 86_400_000
-    )
+/// Some time and some kinds: what a reading asked, or what the record lost.
+fn some(dice: &mut impl FnMut(u64) -> u64) -> (Window, KindRuns) {
+    let t_from = dice(SECONDS);
+    let t_to = t_from + 1 + dice(SECONDS - t_from);
+    let kinds: u64 = 1 + dice((1 << KINDS) - 1);
+    let kinds = (0..KINDS).filter(|k| kinds >> k & 1 == 1).map(Kind);
+    let time = Window {
+        t_from: AT_S + t_from,
+        t_to: AT_S + t_to,
+    };
+    (time, kinds.collect())
 }
 
-/// The word or the reason of each event on the two relays, with the number and the form of the prune that is the proof.
-async fn words(db: &TempDb, events: &[Pruned]) -> BTreeMap<&'static str, Vec<String>> {
-    let asked = events.iter().map(|&(name, ..)| async move {
-        // 2100-01-01: after all
-        let sql = format!(
-            "SELECT trim(concat(ifNull(reason, state), ' ', JSONExtractRaw(proof, 'prune', 'id'), ' ', \
-             JSONExtractString(proof, 'prune', 'what'))) \
-             FROM {} ORDER BY relay",
-            copies("", &id_of(name), "'2100-01-01 00:00:00.000'")
-        );
-        (name, rows(db, &sql).await)
-    });
-    some_at_a_time(asked).await.into_iter().collect()
+/// What each reading says: its start, the second and the kind.
+type Says = BTreeSet<(i64, u64, u16)>;
+
+fn says(started_ms: i64, time: Window, kinds: &KindRuns) -> Says {
+    let of_kind = |s| {
+        (0..KINDS)
+            .filter(|k| kinds.contains(Kind(*k)))
+            .map(move |k| (s, k))
+    };
+    let all = (time.t_from..time.t_to).flat_map(of_kind);
+    all.map(|(s, k)| (started_ms, s, k)).collect()
 }
 
-// Property: after each form of prune, an event whose copies it took is unknown with that prune as its proof, on the relay
-// that had it and on the one that was read and did not have it, or has no answer where nothing in the record names its time
-// and its kind any more, until it comes again; and every other event keeps its answers: the first second
-// after the month, an author with the same first 4 bytes, one that only lost its body. What a relay sends again after the
-// prune is there; `--kinds` with no month and `--author` take nothing that is dated after them. A reading that begins after
-// the prunes says again what is not there. Source of truth: what each form deletes, and the events written here.
+// Property: a start of collect, which plans what is read again, and the views say the same of each reading: the seconds and
+// the kinds that it read, less what the record lost while it was under way. Source of truth: a plain count of each second
+// and kind of random readings and losses.
 #[tokio::test]
-async fn what_a_prune_took_is_unknown_until_it_is_read_again() {
+async fn what_the_record_lost_is_read_by_nobody() {
     let db = TempDb::without_fsync().await;
-    crate::canon_loader(&db).await;
-    let start = |month: &str| Month::parse(month).unwrap().start_s();
-    let jan = start("2025-01");
-    let mut events: Vec<Pruned> = vec![
-        ("before_2020", PB, 1, 1_500_000_000),
-        ("october", PB, 1, start("2024-10") + 86_400),
-        ("kind_7_december", PB, 7, jan - 1),
-        ("kind_7_january", PB, 7, jan),
-        ("kind_7_from_2040", PB, 7, 4_000_000_000),
-        ("kind_9", PB, 9, jan + 10),
-        ("author", PA, 1, jan + 20),
-        ("author_future", PA, 1, 4_000_000_001),
-        ("author_prefix", PC, 1, jan + 30),
-        ("id", PB, 1, jan + 40),
-        ("id_again", PB, 1, jan + 50),
-        ("level", PB, 30, jan + 60),
-        ("kept", PB, 1, jan + 70),
-    ];
-    write(
-        &db,
-        "INSERT INTO relay_urls (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), (2, 'wss://b.example', 'clearnet', 2)",
-    )
-    .await;
-    arrive(&db, &events, F1).await;
-    for relay in [1, 2] {
-        write(&db, &read_all(relay, S0)).await;
+    let mut dice = dice();
+    let mut losses = Vec::new();
+    for why in ["rule", "part lost", "copy damaged"]
+        .into_iter()
+        .cycle()
+        .take(9)
+    {
+        let (created, kinds) = some(&mut dice);
+        let from = i64::try_from(dice(6)).unwrap();
+        let to = from + 1 + i64::try_from(dice(4)).unwrap();
+        let ended_ms = (S0 + from, S0 + to);
+        losses.push(NotRead {
+            created,
+            kinds,
+            ended_ms,
+            why,
+        });
     }
-    let both = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
-    let mut want: BTreeMap<_, _> = events
-        .iter()
-        .map(|e| (e.0, both("found", "not_found")))
-        .collect();
-    assert_eq!(words(&db, &events).await, want);
+    door::not_read(db.store(), &losses).await.unwrap();
+    let mut want = Says::new();
+    let mut rows = Vec::new();
+    for n in 0..200 {
+        let (time, kinds) = some(&mut dice);
+        // The first ones begin after the end of some losses.
+        let started = S0 + ENDS - 1 - n;
+        let ended = started.max(S0 + i64::try_from(dice(u64::try_from(ENDS).unwrap())).unwrap());
+        let is_lost = |(_, second, kind): &(i64, u64, u16)| {
+            losses.iter().any(|lost| {
+                (lost.created.t_from..lost.created.t_to).contains(second)
+                    && lost.kinds.contains(Kind(*kind))
+                    && lost.ended_ms.0 <= ended
+                    && started <= lost.ended_ms.1
+            })
+        };
+        let mut all = says(started, time, &kinds);
+        all.retain(|said| !is_lost(said));
+        want.extend(all);
+        let kinds: Vec<(u16, u16)> = kinds.runs().iter().map(|[a, b]| (*a, *b)).collect();
+        rows.push(format!(
+            "(1, fromUnixTimestamp64Milli({started}), 'past', false, {kinds:?}, {0}, {1}, {0}, \
+             fromUnixTimestamp64Milli({ended}), 'complete', 1)",
+            time.t_from, time.t_to
+        ));
+    }
+    let readings = format!(
+        "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, \
+         ended_at, outcome, insert_day) VALUES {}",
+        rows.join(", ")
+    );
+    db.clickhouse()
+        .query_raw(&readings)
+        .execute()
+        .await
+        .unwrap();
 
-    let kind = |kind: u16, before: Option<&str>, to: Option<Poorer>| Action::Kinds {
-        list: KindList::parse(&kind.to_string()).unwrap(),
-        to,
-        before: before.map(|m| Month::parse(m).unwrap()),
-        stores: vec![if to.is_some() {
-            Level::Lean
-        } else {
-            Level::Skip
-        }],
-    };
-    let november = Action::Before {
-        month: Month::parse("2024-11").unwrap(),
-        since: History::LiveOnly,
-    };
-    let id = |name| Action::Id(EventId(bytes(&id_of(name))));
-    let forms: [(Action, &str, &[&str]); 7] = [
-        (november, "months", &["before_2020", "october"]),
-        (kind(7, Some("2025-01"), None), "kind", &["kind_7_december"]),
-        (kind(9, None, None), "kind", &["kind_9"]),
-        (
-            Action::Author(PubKey(bytes(PA))),
-            "author",
-            &["author", "author_future"],
-        ),
-        (id("id"), "id", &["id"]),
-        (id("id_again"), "id", &["id_again"]),
-        (kind(30, None, Some(Poorer::Lean)), "level", &[]),
-    ];
-    for (n, (action, what, gone)) in (1..).zip(forms) {
-        let name = action.name();
-        let doc = prune::apply(db.store(), action, Some(&name), false)
-            .await
-            .unwrap();
-        // Each kind of a list has a number of its own.
-        assert_eq!(
-            (
-                doc.id.or(doc.kinds.first().and_then(|k| k.id)),
-                doc.what.as_str()
-            ),
-            (Some(n), what)
-        );
-        for name in gone {
-            let removed = format!("removed {n} {what}");
-            want.insert(name, both(&removed, &removed));
+    let lost = presence::lost(db.store()).await.unwrap();
+    let looked = presence::looked(db.store()).try_collect::<Vec<_>>();
+    let mut plan = Says::new();
+    for looked in (looked.await.unwrap().into_iter()).flat_map(|look| look.left(&lost)) {
+        if let LookedAt::Read {
+            window, started_ms, ..
+        } = looked.at
+        {
+            plan.extend(says(started_ms, window, &looked.kinds));
         }
     }
-    let mut first = want.clone();
-    for name in [
-        "before_2020",
-        "october",
-        "kind_7_december",
-        "kind_9",
-        "author",
-        "author_future",
-    ] {
-        first.insert(name, Vec::new());
-    }
-    assert_eq!(words(&db, &events).await, first);
-    // These do not come again.
-    for name in ["before_2020", "author_future"] {
-        want.insert(name, Vec::new());
-    }
-
-    // The relay sends five of them again after the last prune, and events that are new here: of the second in which
-    // `--kinds 9` and `--author` started, and of the next one.
-    let started: Vec<i64> = db
-        .clickhouse()
-        .query("SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL ORDER BY id")
-        .fetch_all()
-        .await
-        .unwrap();
-    let ended: i64 = db
-        .clickhouse()
-        .query("SELECT toUnixTimestamp64Milli(max(updated)) FROM prune_log")
-        .fetch_one()
-        .await
-        .unwrap();
-    let second = |prune: usize| u64::try_from(started[prune - 1] / 1_000).unwrap();
-    let mut sent = events.clone();
-    sent.retain(|e| ["october", "kind_7_december", "kind_9", "author", "id_again"].contains(&e.0));
-    for (event, elsewhere) in [
-        (("kind_9_at", PB, 9, second(3)), "removed 3 kind"),
-        (("kind_9_after", PB, 9, second(3) + 1), "not_asked"),
-        (("author_at", PA, 1, second(4)), "removed 4 author"),
-        (("author_after", PA, 1, second(4) + 1), "not_asked"),
-    ] {
-        want.insert(event.0, both("found", elsewhere));
-        events.push(event);
-        sent.push(event);
-    }
-    arrive(&db, &sent, ended + 1).await;
-    for (name, ..) in &sent {
-        want.get_mut(name).unwrap()[0] = "found".to_owned();
-    }
-    assert_eq!(words(&db, &events).await, want);
-
-    // Read again, by the relay that never had one.
-    write(&db, &read_all(2, ended + 5_000)).await;
-    // `id` is named by its removal alone: with its time and its kind gone, no reading says anything of it.
-    for (_, on) in want
-        .iter_mut()
-        .filter(|(name, on)| **name != "id" && !on.is_empty())
-    {
-        on[1] = "not_found".to_owned();
-    }
-    assert_eq!(words(&db, &events).await, want);
+    let sql = "SELECT toUnixTimestamp64Milli(started_at), created_from, created_to, run.1, run.2 \
+               FROM bigbrotr.read_pieces ARRAY JOIN kinds AS run"
+        .replace("bigbrotr.", &format!("{}.", db.name()));
+    let pieces: Vec<(i64, u64, u64, u16, u16)> =
+        db.clickhouse().query(&sql).fetch_all().await.unwrap();
+    let of_view = |(started, t_from, t_to, first, last): &(i64, u64, u64, u16, u16)| {
+        let time = Window {
+            t_from: *t_from,
+            t_to: *t_to,
+        };
+        says(*started, time, &(*first..=*last).map(Kind).collect())
+    };
+    let view: Says = pieces.iter().flat_map(of_view).collect();
+    assert!(want.len() > 1_000);
+    assert!(
+        plan == want,
+        "collect: {:?}",
+        plan.symmetric_difference(&want).next()
+    );
+    assert!(
+        view == want,
+        "the view: {:?}",
+        view.symmetric_difference(&want).next()
+    );
 }
 
 /// The answer of `sql`, and the rows that it read, both with `phase` in the comment of the statement.
@@ -745,8 +607,7 @@ async fn cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64) {
 
 // Property (hostile sizes): what an answer about one event reads does not grow with what a stranger writes beside it:
 // 1,000,000 copies in its own second, 300,000 readings of another relay, 300,000 lists of its author with a `d` tag of
-// their own. It is exact for an event on 20,000 relays, and beside a prune of 100,000 ids and one of 65,532 kinds, whose first
-// and last entry count and the next one does not. Source of truth: the numbers written here, and `read_rows` of the engine.
+// their own. It is exact for an event on 20,000 relays. Source of truth: the numbers written here, and `read_rows` of the engine.
 #[tokio::test]
 async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     let db = TempDb::without_fsync().await;
@@ -754,7 +615,7 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     let at = "'2100-01-01 00:00:00.000'";
     let id = |n: u64| format!("lower(hex(SHA256('{n}')))");
     let mut ids = Vec::new();
-    for n in [0, 1, 99_999, 100_000, 200_000] {
+    for n in [0, 200_000] {
         ids.extend(rows(&db, &format!("SELECT {}", id(n))).await);
     }
     for sql in [
@@ -763,8 +624,8 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
             .to_owned(),
         // One second with 200,001 events of kind 30023, each with a `d` tag of its own, on 5 relays each.
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
-             SELECT 30023, unhex('{PA}'), {C1}, SHA256(toString(number)), [['d', toString(number)]], 1, 'full', 20758 FROM numbers(200001)"
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, insert_day) \
+             SELECT 30023, unhex('{P1}'), {C1}, SHA256(toString(number)), [['d', toString(number)]], 1, 20758 FROM numbers(200001)"
         ),
         "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned(),
         "INSERT INTO current SELECT kind, pubkey, tags[1][2], (created_at, bitNot(id)), 1 FROM events".to_owned(),
@@ -787,9 +648,16 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
          SELECT if(number < 300000, 2, 7), toDateTime64('2026-11-02 00:00:00', 3, 'UTC') + number, 'past', false, [(0, 65535)], 0, 1793577600, 0, \
            toDateTime64('2026-11-02 00:00:01', 3, 'UTC') + number, 'complete', 20759 + intDiv(number, 86400) FROM numbers(300001)"
             .to_owned(),
-        read_all(20_001, S0),
+        format!(
+            "INSERT INTO readings (relay_url_id, started_at, looks_at, with_auth, kinds, created_from, created_to, read_back_to, \
+             ended_at, outcome, insert_day) \
+             SELECT 20001, fromUnixTimestamp64Milli({S0}), 'past', false, [(0, 65535)], 0, {}, 0, \
+               fromUnixTimestamp64Milli({S0} + 60000), 'complete', {DEC}",
+            u64::MAX
+        ),
     ] {
-        write(&db, &sql).await;
+        let done = db.clickhouse().query_raw(&sql).execute().await;
+        done.unwrap_or_else(|e| panic!("{sql:.300}: {e}"));
     }
     let of_one = |relay: u32, id: &str| {
         format!(
@@ -813,7 +681,7 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
     assert!(read < 100_000, "its changes: {read} rows");
     let everywhere = format!(
         "SELECT concat(state, ' ', ifNull(cause, '-'), ' ', toString(count())) AS line FROM {} GROUP BY ALL ORDER BY line",
-        copies("", &ids[4], at)
+        copies("", &ids[1], at)
     );
     assert_eq!(
         rows(&db, &everywhere).await,
@@ -821,59 +689,6 @@ async fn an_answer_does_not_grow_with_what_stands_beside_it() {
             "found - 19999",
             "no_longer_found unexplained 1",
             "not_found - 1"
-        ]
-    );
-
-    for (n, what, arg) in [
-        (
-            1,
-            "id",
-            "(SELECT toJSONString(groupArray(lower(hex(SHA256(toString(number)))))) FROM numbers(100000))",
-        ),
-        (
-            2,
-            "kind",
-            "(SELECT concat('{\"kinds\":', toJSONString(range(4, 65536)), ',\"before\":202601}'))",
-        ),
-    ] {
-        write(
-            &db,
-            &format!(
-                "INSERT INTO prune_log SELECT {n}, toDateTime64('2099-01-01 00:00:00', 3, 'UTC'), '{what}', {arg}, \
-                 ['copy_changes'], 'done', 1, 1, toDateTime64('2099-01-01 00:00:00', 3, 'UTC')"
-            ),
-        )
-        .await;
-    }
-    let old = [
-        ("kind_3", PB, 3, 1_700_000_000),
-        ("kind_4", PB, 9, 1_700_000_000),
-        ("last_kind", PB, 65_535, 1_700_000_000),
-    ];
-    arrive(&db, &old, F1).await;
-    let named = [
-        ids[0].clone(),
-        ids[2].clone(),
-        ids[3].clone(),
-        id_of("kind_3"),
-        id_of("kind_4"),
-        id_of("last_kind"),
-    ];
-    let got = some_at_a_time(named.iter().map(|id| {
-        let (db, sql) = (&db, of_one(20_001, id));
-        async move { rows(db, &sql).await.concat() }
-    }))
-    .await;
-    let removed = "not_checked removed";
-    assert_eq!(
-        got,
-        [
-            removed,
-            removed,
-            "not_found -",
-            "not_found -",
-            removed,
-            removed
         ]
     );
 }

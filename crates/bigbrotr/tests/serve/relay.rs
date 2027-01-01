@@ -103,10 +103,10 @@ struct Archive {
     served: Vec<Event>,
 }
 
-/// The events of the record, each with its level and whether a relay serves it to everybody: a kind that is kept `lean`,
-/// replaced versions, a deleted event that is stored whole and one that was lowered to `lean`, the request of both, and
+/// The events of the record, each with whether its text is kept and whether a relay serves it to everybody: a kind that is
+/// kept without its text, replaced versions, a deleted event that is stored whole and one without its text, the request of both, and
 /// a direct message.
-fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
+fn record(start: u64) -> Vec<(Event, bool, bool)> {
     let keys = keys();
     let by = |key: usize, at: u64, kind: u16, tags: &[[&str; 2]], text: &str| {
         let tags = tags.iter().map(|t| t.map(str::to_owned).to_vec()).collect();
@@ -126,17 +126,23 @@ fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
             &format!("text {n}"),
         );
         let is_whole = kind != REACTION;
-        events.push((event, if is_whole { "full" } else { "lean" }, is_whole));
+        events.push((event, is_whole, is_whole));
     }
     for version in 0..3 {
         let at = start + version * 20 * HOUR;
         let page = by(0, at, 30_023, &[["d", "page"]], "a page");
         let profile = by(1, at + 1, 0, &[], "{}");
-        events.extend([page, profile].map(|e| (e, "full", version == 2)));
+        events.extend([page, profile].map(|e| (e, true, version == 2)));
     }
     let whole = by(2, start + HOUR, 1, &[], "deleted, and stored whole");
-    let lowered = by(2, start + 2 * HOUR, 1, &[], "deleted, and lowered");
-    let targets = [hex(&whole), hex(&lowered)];
+    let bare = by(
+        2,
+        start + 2 * HOUR,
+        1,
+        &[],
+        "deleted, and its text is not kept",
+    );
+    let targets = [hex(&whole), hex(&bare)];
     let request = by(
         2,
         start + 3 * HOUR,
@@ -147,10 +153,10 @@ fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
     let to = hex::encode(whole.pubkey.0);
     let message = by(3, start + 4 * HOUR, 4, &[["p", &to]], "secret");
     events.extend([
-        (whole, "full", true),
-        (lowered, "lean", false),
-        (request, "full", true),
-        (message, "full", true),
+        (whole, true, true),
+        (bare, false, false),
+        (request, true, true),
+        (message, true, true),
     ]);
     events
 }
@@ -164,12 +170,12 @@ impl Archive {
         let came = start / DAY + 1;
         let record = record(start);
         for part in record.chunks(500) {
-            let rows = part.iter().map(|(e, level, _)| {
+            let rows = part.iter().map(|(e, has_text, _)| {
                 let tags = e.tags.iter().map(|t| format!("['{}']", t.join("', '")));
                 let tags: Vec<String> = tags.collect();
-                let content = if *level == "full" { &*e.content } else { "" };
+                let content = if *has_text { &*e.content } else { "" };
                 format!(
-                    "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], '{content}', {}, '{level}', {came}, {})",
+                    "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], '{content}', {}, {came})",
                     e.kind.0,
                     hex::encode(e.pubkey.0),
                     e.created_at,
@@ -177,12 +183,11 @@ impl Archive {
                     hex::encode(e.sig),
                     tags.join(", "),
                     e.content.len(),
-                    u8::from(e.content.ends_with("lowered")),
                 )
             });
             let rows: Vec<String> = rows.collect();
             let sql = format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day, lowered) \
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                  VALUES {}",
                 rows.join(", ")
             );
@@ -490,7 +495,7 @@ async fn nak_reads_it() {
     });
     let newest: Vec<String> = newest.iter().map(|e| hex(e)).collect();
     assert_eq!(sent.collect::<Vec<_>>(), newest);
-    let stored = "SELECT count() FROM events FINAL WHERE kind = 1 AND level = 'full'";
+    let stored = "SELECT count() FROM events FINAL WHERE kind = 1 AND content != ''";
     assert_eq!(
         count(&archive.db, stored).await,
         u64::try_from(notes.len()).unwrap()

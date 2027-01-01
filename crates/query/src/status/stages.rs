@@ -330,10 +330,6 @@ impl Collect {
                 Some(&mut ingest.dedupe_hit_share),
             ),
             (
-                "ingest.repeated_bodies_share",
-                Some(&mut ingest.repeated_bodies_share),
-            ),
-            (
                 "stages.admission.new_share",
                 Some(&mut stages.admission.new_share),
             ),

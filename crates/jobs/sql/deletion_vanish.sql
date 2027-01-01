@@ -1,7 +1,6 @@
 -- The vanish requests (kind 62) of day_new, of one slice {a} to {b} of created_at with the ids {i} to {j}
 -- (docs/spec/statistics.md#deletion): the target is the author, and the scope '' with ALL_RELAYS, 'none' with no relay
--- that the URL rules take, which marks nothing, else the canonical relays of relay_urls_part, sorted. The rows with
--- readded = 1 too, as in deletion.sql.
+-- that the URL rules take, which marks nothing, else the canonical relays of relay_urls_part, sorted.
 INSERT INTO deletion_slice (tk, target, author, scope, del_ca, last)
 SELECT 'v', substring(pubkey, 1, 32), pubkey, if(every, '', if(empty(urls), 'none', arrayStringConcat(urls, ' '))) AS scope,
        max(created_at), max((created_at, id))

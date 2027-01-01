@@ -21,12 +21,12 @@ use bigbrotr_jobs::stats::run::{self as block, Session};
 use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
-use bigbrotr_store::door::{self, What};
+use bigbrotr_store::door;
 use bigbrotr_store::governor::Full;
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
 use bigbrotr_store::migrations::{Files, SchemaLock};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
-use bigbrotr_store::ops::{Checked, bulk, check_day, compact, prune, repair, text_index};
+use bigbrotr_store::ops::{Checked, bulk, check_day, compact, repair, text_index};
 use bigbrotr_store::pg::rows::keep_rule::InForce;
 use bigbrotr_store::save::{self, Mended, Target};
 use bigbrotr_store::upkeep::floor::Falls;
@@ -412,7 +412,7 @@ impl Worker {
             Act::Remove => {
                 let removals = door::removals(store).await?;
                 let goes_on = removals.iter().any(|r| r.done_at.is_none());
-                (goes_on || prune::stopped(store).await?).then_some(Writes::Frees)
+                goes_on.then_some(Writes::Frees)
             }
             Act::Tray | Act::SaveDays | Act::SaveMonths => Some(Writes::Nothing),
             Act::RelayMap => Some(Writes::Little(0)),
@@ -451,7 +451,7 @@ impl Worker {
         match act {
             Act::BringBack => self.bring_back().await,
             Act::Mend => self.mend().await,
-            Act::Remove => self.remove().await,
+            Act::Remove => Ok(door::go_on(store).await?),
             Act::Tray => {
                 let (rule, _) = door::rule(store).await?;
                 let misfits = door::misfits(store, &rule).await?;
@@ -541,43 +541,6 @@ impl Worker {
             Mended::Waits(why) => return Ok(Turn::Waits(why)),
         }
         Ok(Turn::More)
-    }
-
-    /// One step of the first removal that can go on. One import is undone at a time: the next one waits for its end.
-    async fn remove(&self) -> Result<Turn, Error> {
-        // One of `bigbrotr prune` that stopped in the middle; what has no room stays, and holds back no other.
-        match prune::finish_running(&self.store).await {
-            Ok(ended) if ended.is_empty() => {}
-            Ok(ended) => {
-                tracing::info!(?ended, "the removals that stopped in the middle ended");
-                return Ok(Turn::More);
-            }
-            Err(bigbrotr_store::Error::PruneRunning { .. }) => {
-                return Ok(Turn::Waits(Waits::Other));
-            }
-            Err(e) => return Err(e.into()),
-        }
-        let (mut waits, mut failed, mut undoes) = (None, None, false);
-        for removal in door::removals(&self.store).await? {
-            let is_import = matches!(removal.what, What::Import(_));
-            if removal.done_at.is_some() || is_import && undoes {
-                continue;
-            }
-            match door::remove(&self.store, &removal).await {
-                Ok(Turn::More) => return Ok(Turn::More),
-                Ok(Turn::Done) => {
-                    tracing::info!(id = removal.id, "a removal is done");
-                    return Ok(Turn::More);
-                }
-                Ok(Turn::Waits(why)) => waits = waits.or(Some(why)),
-                Err(e) => failed = failed.or(Some(e)),
-            }
-            undoes |= is_import;
-        }
-        match failed {
-            Some(e) => Err(e.into()),
-            None => Ok(Turn::Waits(waits.unwrap_or(Waits::Engine))),
-        }
     }
 
     /// The first day of the tray that is over goes to the target, if there is one, and leaves the tray; after the last one
@@ -825,8 +788,8 @@ impl Worker {
             true if is_behind() => 0,
             true => counts::lacks(store).await?,
         };
-        let (rule, _) = door::rule(store).await?;
-        let turn = fit::step(store, &rule, lacks, min, now).await?;
+        let (rule, version) = door::rule(store).await?;
+        let turn = fit::step(store, (&rule, version), lacks, min, now).await?;
         if turn == Turn::More {
             tracing::info!("the record comes to the rule of what is kept");
         }

@@ -1,14 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_core::doc::{RoleState, VerdictState};
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{KindPolicy, Level, Method, Received, verify};
+use bigbrotr_core::{Method, Received, verify};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::engines::LastLook;
-use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::derived as checkpoint;
@@ -749,8 +749,7 @@ async fn sighting(db: &TempDb) {
             .try_take(PoolKind::Live, 1)
             .unwrap(),
     };
-    let policy = KindPolicy::all(Level::Full);
-    let copy = verify::admit(&received, &policy, 512 << 10, |_| None).unwrap();
+    let copy = verify::admit(&received, &Rule::all(), 512 << 10, |_| None).unwrap();
     let mut epoch = testkit::epoch(1);
     epoch.push(copy, Seen::New);
     testkit::seal(&mut epoch, NOW, NOW);
@@ -1415,104 +1414,6 @@ async fn ends_without_a_sync_of_either_form() {
         ends(&mut m).await,
         Some(Error::NotSynced { tables }) if tables == ["by_arrival"]
     ));
-}
-
-// alerts::a_prune_is_no_alert. Property: while a prune has collect wait, whose last tick is 6 min old, no rule of a role
-// fires, nothing is posted and the heartbeat goes, because the process of collect lives; once that process is gone, in
-// the same prune, `RoleDown` is posted at the next tick and no heartbeat goes. Source of truth: docs/spec/flow.md
-// #late-role and #alerts, the locks held here on their own sessions, the requests the receivers read.
-#[tokio::test]
-async fn a_prune_is_no_alert() {
-    let db = TempDb::new().await;
-    let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let (beats, mut beat) = receiver(Answering::Status(200)).await;
-    let targets = courier(Some(hook), Some(beats));
-    let mut m = maintain(&db, &db.postgres_url(), targets).await;
-    row::upsert(db.postgres(), &collect(NOW, NOW))
-        .await
-        .unwrap();
-    m.tick(at(NOW)).await;
-    beat.recv().await.unwrap();
-
-    db.postgres()
-        .execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
-        .await
-        .unwrap();
-    let life = Waiting::open(db.store(), "collect").await.unwrap();
-    // The first tick of the prune: the last row of collect, with its live open, is still new.
-    m.tick(at(NOW + 10_000)).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    let during = NOW + 6 * 60_000;
-    m.tick(at(during)).await;
-    beat.recv().await.unwrap();
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    assert!(idle(&m.courier) && got.try_recv().is_err());
-
-    drop(life);
-    while db
-        .store()
-        .roles_alive()
-        .await
-        .unwrap()
-        .1
-        .live
-        .contains_key("collect")
-    {
-        tokio::task::yield_now().await;
-    }
-    m.tick(at(during + 6 * 60_000)).await;
-    let d = doc(&got.recv().await.unwrap());
-    assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Firing));
-    assert_eq!(d.value, "collect status row 720 s old");
-    assert_eq!(
-        m.courier.heartbeat_row().unwrap().notified_at,
-        Some(at(during))
-    );
-    unlock(m).await;
-}
-
-// alerts::a_prune_that_stands_is_told. Property: a prune that has collect wait and has moved nothing for an hour is
-// `PruneStands`, with how long; one that moved less than an hour ago is not, however long it runs, and the end of the
-// prune ends the alert. Source of truth: the clock of PostgreSQL and the statements that the session with the lock
-// `prune` sends here; docs/spec/flow.md#alerts (`PruneStands`: 1 h).
-#[tokio::test]
-async fn a_prune_that_stands_is_told() {
-    let db = TempDb::new().await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
-    let (lock, pause) = (db.postgres_beside().await, db.postgres_beside().await);
-    for (session, key) in [(&lock, "prune"), (&pause, "prune_pause")] {
-        let take = format!("SELECT pg_advisory_lock(hashtext('{key}'))");
-        session.batch_execute(&take).await.unwrap();
-    }
-    let stands = async || -> bool { firing(&db).await.contains(&"PruneStands".to_owned()) };
-    let of_postgres = async || -> i64 {
-        let sql = "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint";
-        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-    };
-    let last = async || {
-        let (_, sessions) = db.store().roles_alive().await.unwrap();
-        sessions.live.get("prune_pause").copied()
-    };
-    let before = last().await;
-    lock.batch_execute("SELECT 1").await.unwrap();
-    assert!(last().await > before, "{before:?}");
-    let (minute, moved) = (60_000, of_postgres().await);
-    m.tick(at(moved + 59 * minute)).await;
-    assert!(!stands().await);
-    m.tick(at(moved + 62 * minute)).await;
-    assert!(stands().await);
-    let value = stored_row(&db, "PruneStands").await.value.unwrap();
-    assert!(
-        value.starts_with("the prune has moved nothing for 1 h"),
-        "{value}"
-    );
-    drop((lock, pause));
-    while last().await.is_some() {
-        tokio::task::yield_now().await;
-    }
-    m.tick(at(moved + 63 * minute)).await;
-    assert!(!stands().await);
-    unlock(m).await;
 }
 
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop

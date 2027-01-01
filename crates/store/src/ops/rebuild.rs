@@ -20,7 +20,7 @@ use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::{batch, job};
-use crate::writer::CopyDoor;
+use crate::writer::Rewriter;
 use crate::writer::doubt::in_one_go;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -89,8 +89,8 @@ impl Rows {
     }
 
     /// The statement that inserts the rows of the rows of `events` that `filter` keeps: those that the chain writes for
-    /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `lists` are of the row that wins (`FINAL`), as a
-    /// lowered row beside its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of
+    /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `lists` are read once of an event that a
+    /// stop had written twice (`FINAL`), as its tags are the large part. The prefixes are the first bytes of
     /// the id and the pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
     pub(crate) fn insert(&self, filter: &str) -> String {
         self.insert_from("events", &format!("WHERE ({filter})"))
@@ -136,11 +136,11 @@ impl Rows {
 /// The rows of `lists` for each body of `keys` that `events` holds, for a writer that ended after its bodies. The view
 /// wrote them only if it ended too, and it sees no body that was merged since. The caller waits for the disk before
 /// `ids_of_bodies`: an id that `ids` holds is not asked for again, so its event is in every list.
-pub(crate) async fn lists_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+pub(crate) async fn lists_of_bodies(rewriter: &Rewriter, keys: &[Key]) -> Result<(), Error> {
     let mut months = fallback::by_month(keys);
     while let Some(of) = months.pop() {
         let (filter, fields) = of.filter();
-        if let Err(e) = send(door, Locator::Lists, "events", &filter, &fields).await {
+        if let Err(e) = send(rewriter, Locator::Lists, "events", &filter, &fields).await {
             fallback::in_halves(&mut months, of, e)?;
         }
     }
@@ -148,25 +148,25 @@ pub(crate) async fn lists_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(),
 }
 
 async fn send(
-    door: &CopyDoor,
+    rewriter: &Rewriter,
     tbl: Locator,
     table: &str,
     filter: &str,
     fields: &[String],
 ) -> Result<(), Error> {
     let insert = Rows::of_chain(tbl).insert_from(table, filter);
-    let query = in_one_go(fallback::with_fields(door.ch().query(&insert), fields));
+    let query = in_one_go(fallback::with_fields(rewriter.ch().query(&insert), fields));
     let at = format!("write the {} rows of stored bodies", tbl.as_str());
-    door.send(&at, query).await
+    rewriter.send(&at, query).await
 }
 
 /// The rows of `ids` for the bodies of `keys`, which `events` holds and whose `lists_of_bodies` are on the disk: the key
 /// of a body gives its row. `LocatorRows` when `ids` lacks some afterwards: the caller then closes nothing.
-pub(crate) async fn ids_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+pub(crate) async fn ids_of_bodies(rewriter: &Rewriter, keys: &[Key]) -> Result<(), Error> {
     let name = Locator::Ids.as_str();
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
-        send(door, Locator::Ids, &table, "", &fields).await?;
+        send(rewriter, Locator::Ids, &table, "", &fields).await?;
     }
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
@@ -175,7 +175,7 @@ pub(crate) async fn ids_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), E
             "SELECT count() FROM {table} WHERE ({select}) NOT IN \
              (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"
         );
-        let lacks: u64 = fallback::with_fields(door.ch().query(&sql), &fields)
+        let lacks: u64 = fallback::with_fields(rewriter.ch().query(&sql), &fields)
             .fetch_one()
             .await
             .map_err(ch_error(format!("count the {name} rows of stored bodies")))?;
@@ -352,7 +352,7 @@ async fn steps(
     let Some(mut lock) = Lock::take(store, &name).await? else {
         return Ok(Rebuild::Busy);
     };
-    // Each queued row (maintain's, prune's, the repair's) and each running one, whose process is dead as this session
+    // Each queued row (maintain's, the repair's) and each running one, whose process is dead as this session
     // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
     let jobs = job::take(&lock.0, &name, clock::now()).await?;
     // The row of a run that stopped has the progress of that one.

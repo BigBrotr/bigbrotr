@@ -7,7 +7,7 @@ mod chain_common;
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use bigbrotr_core::{Access, Event, Level, RelayId, Window};
+use bigbrotr_core::{Access, Event, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -19,18 +19,19 @@ use chain_common::*;
 mod chain {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::sync::Arc;
-    use std::time::Duration;
 
     use bigbrotr_core::{EventId, Kind};
     use bigbrotr_replay::fixtures::{keys, signed};
     use bigbrotr_store::chain::{Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
+    use bigbrotr_store::dedupe::fallback::Key;
+    use bigbrotr_store::door;
     use bigbrotr_store::locator::Locator;
     use bigbrotr_store::lookup::{self, LookupError};
-    use bigbrotr_store::ops::prune::{self, History, Month, Poorer};
-    use bigbrotr_store::ops::{Hooks, LOCATORS};
+    use bigbrotr_store::ops::LOCATORS;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
+    use bigbrotr_store::upkeep::{self, Waits};
     use bigbrotr_store::writer::{Cold, Lane, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -39,7 +40,7 @@ mod chain {
     use super::*;
 
     /// One journal entry as docs/spec/data.md#postgresql lays out `epoch_journal.rows`: kind, pubkey, created_at, id,
-    /// relay, method, access, noticed_at (ms), the level at which the body arrives (0: it does not).
+    /// relay, method, access, noticed_at (ms), and 1 for a body that the epoch brings.
     type Journaled = (u16, [u8; 32], u64, [u8; 32], u32, i8, i8, i64, i8);
 
     /// The rows of `epoch_journal`, read with SQL: epoch, insert_day, n, and the entries cut from the bytes here.
@@ -80,7 +81,7 @@ mod chain {
     /// The bytes of `entries` in the layout of docs/spec/data.md#postgresql, written here.
     fn journal_bytes(entries: &[Journaled]) -> Vec<u8> {
         let mut out = Vec::new();
-        for (kind, pubkey, created_at, id, relay, method, access, noticed, level) in entries {
+        for (kind, pubkey, created_at, id, relay, method, access, noticed, is_new) in entries {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(pubkey);
             out.extend_from_slice(&created_at.to_le_bytes());
@@ -89,7 +90,7 @@ mod chain {
             out.extend_from_slice(&method.to_le_bytes());
             out.extend_from_slice(&access.to_le_bytes());
             out.extend_from_slice(&noticed.to_le_bytes());
-            out.extend_from_slice(&level.to_le_bytes());
+            out.extend_from_slice(&is_new.to_le_bytes());
         }
         out
     }
@@ -107,7 +108,7 @@ mod chain {
     }
 
     /// The copies that `walk` gives `events` from `relays`: method `req` (2), without a login (0), at its receive time, of
-    /// new bodies at the level `full` (30).
+    /// new bodies.
     fn walked(events: &[Event], relays: &[RelayId]) -> BTreeSet<Journaled> {
         let mut out = BTreeSet::new();
         for (i, e) in events.iter().enumerate() {
@@ -122,7 +123,7 @@ mod chain {
                     2,
                     0,
                     recv,
-                    30,
+                    1,
                 ));
             }
         }
@@ -190,7 +191,7 @@ mod chain {
 
     // Property: with the writer held after its `events` step (INSERT on `copy_changes` refused), `epoch_journal` holds one
     // row of the epoch with one entry per copy whose id has a body row in the epoch: the `events` key of the body,
-    // relay, method, with_auth, noticed_at, the level of the body, and the epoch's `insert_day`; a copy of an id stored by an earlier
+    // relay, method, with_auth, noticed_at, and the epoch's `insert_day`; a copy of an id stored by an earlier
     // epoch is not in it. A second try of the same epoch leaves the same one row. After the transaction no row is left,
     // and none after the epoch is sent again after its ack. An epoch with no body row, held after the same step, writes
     // none. Source of truth: the layout of docs/spec/data.md#postgresql, decoded here, and the copies the
@@ -355,7 +356,7 @@ mod chain {
                 .unwrap();
             let mut epoch = testkit::epoch(number);
             for e in events {
-                epoch.push(known_copy_at(e, relays[0], 1, Level::Full), Seen::New);
+                epoch.push(known_copy(e, relays[0], 1), Seen::New);
             }
             testkit::seal(&mut epoch, SEAL_MS, W_MS);
             refuse(&db, "ids").await;
@@ -428,7 +429,7 @@ mod chain {
         let mut epoch = testkit::epoch(0);
         for (n, month) in (0..20).zip([1_790_000_000, 1_780_000_000].into_iter().cycle()) {
             let e = signed(&keys()[0], month + n, Kind(1), tags.clone(), n.to_string());
-            epoch.push(known_copy_at(&e, relay, 1, Level::Full), Seen::New);
+            epoch.push(known_copy(&e, relay, 1), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         refuse(&db, "lists").await;
@@ -445,47 +446,6 @@ mod chain {
         assert_eq!(ch_count(&db, tags).await, 20);
     }
 
-    // Property: a body that a prune lowered between the cut of its epoch and the next start is a stored body as the others:
-    // it gets its row in each locator, whether the richer row is still there or not. Source of truth: the events of this
-    // test, the locators by SQL.
-    #[tokio::test]
-    async fn a_lowered_body_of_a_cut_epoch_gets_its_locators() {
-        for is_merged in [true, false] {
-            lowered_body(is_merged).await;
-        }
-    }
-
-    async fn lowered_body(is_merged: bool) {
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let events = small_events();
-        let mut epoch = testkit::epoch(0);
-        for e in &events {
-            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
-        }
-        testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        for locator in LOCATORS {
-            refuse(&db, locator.as_str()).await;
-        }
-        let mut cut = db.writers().await.bulk;
-        assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
-        drop(cut);
-        for locator in LOCATORS {
-            allow(&db, locator.as_str()).await;
-        }
-        db.lower_to(&[events[0].id], Poorer::Meta).await;
-        if is_merged {
-            let merge = "OPTIMIZE TABLE events FINAL";
-            db.clickhouse().query(merge).execute().await.unwrap();
-        }
-        let mut start = db.writers().await.bulk;
-        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
-        assert_eq!(ch_count(&db, "SELECT count() FROM ids FINAL").await, 4);
-        // What a tag that it lost has too many, the prune takes out (`prune::lists`).
-        let lacking = db.lists_differ().await.map(|(_, lacking)| lacking);
-        assert_eq!(lacking, [0; 2], "{is_merged}");
-    }
-
     // Property (fault injection): an epoch that stopped after its bodies stays in the journal while a locator lacks a row of
     // one of them, also when ClickHouse took the insert: the start says which locator, and the next one ends the epoch.
     // Source of truth: a table that keeps no row, `epoch_journal` and the locator by SQL.
@@ -495,7 +455,7 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let mut epoch = testkit::epoch(0);
         for e in &small_events() {
-            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+            epoch.push(known_copy(e, relay, 1), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         refuse(&db, "ids").await;
@@ -538,7 +498,7 @@ mod chain {
         let events = small_events();
         let mut epoch = testkit::epoch(0);
         for e in &events {
-            epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+            epoch.push(known_copy(e, relay, 1), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         refuse(&db, "lists").await;
@@ -559,8 +519,8 @@ mod chain {
 
     // Property: a kill between `events` and any of `LOCATORS`, in either lane, leaves no body without its locator
     // rows once the next start has completed the epoch, and no row of a body that is not stored: each locator equals that of
-    // a second installation whose epochs were never cut. The epochs have new bodies, a body at a higher level than the
-    // stored one, which brings tags, and one of a stored id. Between the kill and the start an id of the epoch is answered
+    // a second installation whose epochs were never cut. The epochs have new bodies and copies of
+    // stored ones. Between the kill and the start an id of the epoch is answered
     // "index incomplete", never "not found", when `ids` lacks it, and an id that nobody sent is not found. Source of
     // truth: the rows of the second installation, read by SQL.
     #[tokio::test]
@@ -586,9 +546,7 @@ mod chain {
         assert_eq!(events.len(), cases * EACH);
         for ((lane, table), bodies) in cuts.zip(events.chunks(EACH)) {
             let case = format!("{lane:?} {table:?}");
-            let [raised, stored, new @ ..] = bodies else {
-                panic!("{case}")
-            };
+            let (stored, new) = bodies.split_at(2);
             for (db, relay, cut) in [(&db, relay[0], true), (&uncut, relay[1], false)] {
                 let mut w = db.writers().await;
                 let w = if lane == Lane::Live {
@@ -597,15 +555,17 @@ mod chain {
                     &mut w.bulk
                 };
                 let mut first = testkit::epoch(0);
-                first.push(known_copy_at(raised, relay, 1, Level::Meta), Seen::New);
-                first.push(known_copy_at(stored, relay, 1, Level::Full), Seen::New);
+                for e in stored {
+                    first.push(known_copy(e, relay, 1), Seen::New);
+                }
                 testkit::seal(&mut first, SEAL_MS - DAY_MS, W_MS - DAY_MS);
                 testkit::commit(w, &mut first).await.unwrap();
                 let mut epoch = testkit::epoch(0);
-                epoch.push(known_copy_at(raised, relay, 1, Level::Full), Seen::Unsure);
-                epoch.push(known_copy_at(stored, relay, 1, Level::Full), Seen::Unsure);
+                for e in stored {
+                    epoch.push(known_copy(e, relay, 1), Seen::Unsure);
+                }
                 for e in new {
-                    epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+                    epoch.push(known_copy(e, relay, 1), Seen::New);
                 }
                 testkit::seal(&mut epoch, SEAL_MS, W_MS);
                 if cut {
@@ -648,15 +608,28 @@ mod chain {
         }
     }
 
+    /// The removal of `e` alone, as a person asks for it.
+    async fn removes(db: &TempDb, e: &Event) {
+        let (kind, pubkey, created_at, id) = (e.kind, e.pubkey, e.created_at, e.id);
+        let key = Key {
+            kind,
+            pubkey,
+            created_at,
+            id,
+        };
+        door::ask(db.store(), door::What::Event(key)).await.unwrap();
+    }
+
     // Property (race): a start of collect that dies while it writes the bodies of a cut epoch again leaves an insert that
-    // ClickHouse goes on with, and the locks are free. A prune finds the insert by its id and waits, so no removed event
-    // comes back. Source of truth: the insert that this test holds, and `events` by SQL.
+    // ClickHouse goes on with, and the locks are free. A removal waits for that insert, so no removed event comes back.
+    // Source of truth: the insert that this test holds, and `events` by SQL.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_prune_waits_for_the_insert_of_a_dead_start() {
+    async fn a_removal_waits_for_the_insert_of_a_dead_start() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 1).await;
+        let events = synthetic(4);
         refuse(&db, "batch").await;
-        let epoch = walk(1, &synthetic(4), &relays, 1);
+        let epoch = walk(1, &events, &relays, 1);
         assert!(db.writer().await.commit(&epoch).await.is_err());
         let hold = hold_landing(&db, "events", "kind").await;
         let mut writer = db.writer().await;
@@ -667,21 +640,39 @@ mod chain {
         }
         start.abort();
         assert!(start.await.unwrap_err().is_cancelled());
-        let remove = async |hooks| {
-            let month = Month::parse("2024-01").unwrap();
-            prune::before_with(db.store(), month, History::LiveOnly, hooks).await
-        };
-        assert_eq!(
-            remove(Hooks::bounded(Duration::ZERO))
-                .await
-                .unwrap_err()
-                .to_string(),
-            "a statement that writes stored rows again, of collect, an import, maintain or a prune that was stopped, did \
-             not end in 0 s; the prune removed nothing more"
+        removes(&db, &events[0]).await;
+        let mut turn = upkeep::Turn::More;
+        while turn == upkeep::Turn::More {
+            turn = door::go_on(db.store()).await.unwrap();
+        }
+        assert!(
+            matches!(turn, upkeep::Turn::Waits(Waits::Writers(_))),
+            "{turn:?}"
         );
         drop(hold);
-        assert!(remove(Hooks::default()).await.unwrap().rows >= 4);
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+        while door::go_on(db.store()).await.unwrap() != upkeep::Turn::Done {}
+        assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM events").await, 3);
+    }
+
+    // Property: an event that a person removed between the cut of its epoch and the next start stays away: the end of that
+    // epoch writes the others alone. Source of truth: the events of the epoch, and the tables by SQL.
+    #[tokio::test]
+    async fn the_end_of_a_cut_epoch_brings_no_removed_event() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 1).await;
+        let events = synthetic(4);
+        refuse(&db, "copy_changes").await;
+        let epoch = walk(1, &events, &relays, 1);
+        assert!(db.writer().await.commit(&epoch).await.is_err());
+        allow(&db, "copy_changes").await;
+        removes(&db, &events[0]).await;
+        while door::go_on(db.store()).await.unwrap() != upkeep::Turn::Done {}
+        let mut start = db.writers().await.live;
+        assert_eq!(start.complete_journal().await.unwrap().len(), 1);
+        for table in ["events", "copy_changes", "tray_events", "tray_copy_changes"] {
+            let ids = format!("SELECT uniqExact(id) FROM {table}");
+            assert_eq!(ch_count(&db, &ids).await, 3, "{table}");
+        }
     }
 
     // Property: a kill between the journal and the acknowledgement (the `batch` INSERT refused, then the writer
@@ -893,9 +884,9 @@ mod chain {
             async move {
                 // One part per block of 100 rows, one block each 0.1 s: rows land while it runs.
                 ch.query(&format!(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) \
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day) \
                      SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
-                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers({ROWS}) \
+                     toFixedString('', 64), [], '', 0, 20796 FROM numbers({ROWS}) \
                      WHERE sleepEachRow(0.001) = 0 \
                      SETTINGS max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0"
                 ))
@@ -1301,81 +1292,6 @@ mod chain {
             [(5, 0, 4)]
         );
         assert!(journal(&db).await.is_empty());
-    }
-
-    // Property: a `prune --before` beside the completion leaves no copy without its body and no body without its
-    // copy in the pruned month. Completed between the prune's steps 2 and 3 (the bodies still there), the
-    // completion writes their copies; the finish of the prune then pauses collect (it holds `prune_pause` and
-    // writes a new fence token; that it removes nothing while the writer holds its lock is the property of
-    // `ops::prune::pauses_collect`); once the writer stopped, step 3 drops the bodies and the end removes those
-    // copies. Completed after the prune, it finds no body and writes nothing. Source of truth: docs/spec/data.md#prune-restart and docs/spec/collect.md#prune-pause (the steps run after the writer
-    // of collect has stopped), and `events`, `copies`, `collect_fence` and `epoch_journal` read with SQL.
-    #[tokio::test]
-    async fn prune_beside_the_completion() {
-        use bigbrotr_store::ops::Hooks;
-        use bigbrotr_store::ops::prune::{self, History, Month};
-        let month = Month::parse("2023-12").unwrap();
-        for between in [true, false] {
-            let db = TempDb::without_fsync().await;
-            let relays = relays(&db, 2).await;
-            let events = synthetic(20);
-            refuse(&db, "copy_changes").await;
-            assert!(
-                db.writer()
-                    .await
-                    .commit(&walk(1, &events, &relays, 1_000))
-                    .await
-                    .is_err()
-            );
-            allow(&db, "copy_changes").await;
-            // Collect is stopped while the prune starts: with the lock held its end would wait for an epoch.
-            if between {
-                prune::before_with(db.store(), month, History::LiveOnly, Hooks::killed(2))
-                    .await
-                    .unwrap();
-            } else {
-                prune::before(db.store(), month, History::LiveOnly, Some("2023-12"), false)
-                    .await
-                    .unwrap();
-            }
-            let collect = db.store_as("collect").await;
-            let mut w = collect
-                .collect_writers(collect.collect_lock().await.unwrap())
-                .await
-                .unwrap()
-                .live;
-            let done = if between {
-                let done = w.complete_journal().await.unwrap();
-                let token = fence_token(&db).await;
-                let store = db.store_as("bigbrotr").await;
-                let mut run = tokio::spawn(async move { prune::finish_running(&store).await });
-                let paused = async {
-                    while !(prune::pause_held(db.store()).await.unwrap()
-                        && fence_token(&db).await != token)
-                    {}
-                };
-                tokio::select! {
-                    r = tokio::time::timeout(Duration::from_secs(600), paused) => r.unwrap(),
-                    r = &mut run => panic!("the finish ended beside a writer that holds its lock: {r:?}"),
-                }
-                // Collect closes its writer at the pause, which frees the lock.
-                drop(w);
-                assert_eq!(run.await.unwrap().unwrap().len(), 1);
-                done
-            } else {
-                w.complete_journal().await.unwrap()
-            };
-            let (written, not_found) = if between { (40, 0) } else { (0, 20) };
-            assert_eq!(
-                (done[0].copies, done[0].not_found),
-                (written, not_found),
-                "between {between}"
-            );
-            assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-            assert_eq!(ch_count(&db, "SELECT count() FROM copy_changes").await, 0);
-            assert!(journal(&db).await.is_empty());
-            db.known_by_the_rule().await;
-        }
     }
 
     /// The relays of the random epochs.

@@ -1,5 +1,5 @@
 //! What came since: the events in the order in which this installation got them, by the numbers of their batches. An event
-//! comes again when a richer copy of it came.
+//! can come again after a stop of collect, which had it written twice.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;

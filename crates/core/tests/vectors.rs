@@ -4,8 +4,8 @@
 
 mod common;
 
+use bigbrotr_core::keep::Rule;
 use bigbrotr_core::verify::admit;
-use bigbrotr_core::{KindPolicy, Level};
 
 #[test]
 fn vectors() {
@@ -22,7 +22,7 @@ fn vectors() {
         let raw = common::base64(v["raw_b64"].as_str().unwrap());
         let got = match admit(
             &common::received(raw),
-            &KindPolicy::all(Level::Full),
+            &Rule::all(),
             common::MAX_EVENT_SIZE,
             |_| None,
         ) {

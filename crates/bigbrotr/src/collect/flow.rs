@@ -1,8 +1,8 @@
 //! The flow control of collect (docs/spec/flow.md#permits, docs/spec/flow.md#governor,
 //! ): the byte pools that `Derived` sizes, the governor loop on a store of its own, and the
 //! steering of the actors by what it decides and by the cold bytes of the writer. The relay status rows (`rows`) are
-//! written at the tick of the governor, and the schema lock and the lock `prune_pause` are read at that tick, the schema
-//! lock also once it was taken again after the end of its connection (`Schema`). Three rules meet here:
+//! written at the tick of the governor, and the schema lock is read at that tick, and once it was taken again after the end of
+//! its connection (`Schema`). Three rules meet here:
 //!
 //! - history gets no permit while the governor says that it waits;
 //! - a relay at its part of the rows of old months (`Share::cold_per_relay`) is not read until its cold rows go out;
@@ -32,7 +32,6 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::governor::{self, Clock, Governor, History, Live, State};
 use bigbrotr_store::migrations::{self, SchemaLock};
-use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{ColdBytes, Lane, Lanes, Writer};
 use bigbrotr_store::{Error, Store};
@@ -621,26 +620,15 @@ const RETAKE: Duration = Duration::from_secs(2);
 /// The wait between two tries.
 const BETWEEN: Duration = Duration::from_millis(100);
 
-/// What the flow asks of the role, once: a read of the locks, or the end of a take.
+/// What the flow asks of the role, once: a read of the lock, or the end of a take.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Asked {
-    /// The clean stop without an exit, then the release of the schema lock; the writer closes with the run, and the
-    /// collect lock with it (docs/spec/collect.md#start-stop-crash, "An upgrade"; #prune-pause, step 2).
-    Pause(Pause),
+    /// A migration is announced: the clean stop without an exit, then the release of the schema lock.
+    Pause,
     /// The hold was lost with its connection and cannot be proven again: the role ends at once with no clean stop
     /// (exit 1), whose last epoch would be written with no hold. The text says why, with the error of the store when
     /// one ended the take.
     Lost(Cow<'static, str>),
-}
-
-/// Why the role pauses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Pause {
-    /// A live announcement, read on a connection that holds the schema lock.
-    Migration,
-    /// A session holds `prune_pause`: a prune that removes bodies waits until the writer of collect has stopped
-    /// (docs/spec/collect.md#prune-pause).
-    Prune,
 }
 
 /// The schema lock in shared mode while the role writes, and what a tick asks of the role
@@ -681,46 +669,24 @@ impl Schema {
         }
     }
 
-    /// Reads the announcement on the connection of the lock, then `prune_pause` on `store`, at a governor tick and at
-    /// the end of a take between two ticks. A live announcement or a held `prune_pause` asks for the pause. A read of
-    /// `prune_pause` that fails asks nothing, nor does a tick with no hold: the next tick reads again, and the prune
-    /// waits for the writer of collect meanwhile.
+    /// Reads the announcement on the connection of the lock, at a governor tick and at the end of a take between two ticks:
+    /// a live one asks for the pause. A tick with no hold asks nothing: the next one reads again.
     async fn read(&mut self, store: &Arc<Store>) {
         let Hold::Held(lock) = &mut self.hold else {
             return;
         };
-        let why = match lock.announced().await {
-            Ok(Some(_)) => Pause::Migration,
-            Ok(None) => {
-                let mut held = false;
-                let read = async {
-                    match prune::pause_held(store).await {
-                        Ok(h) => held = h,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "prune_pause is not read; read again at the next tick");
-                        }
-                    }
-                };
-                self.beside(store, read).await;
-                if !held {
-                    return;
+        match lock.announced().await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                if let Some(ask) = self.ask.take() {
+                    tracing::warn!(
+                        "collect pauses for a migration: it stops reading, writes its last epoch and releases the schema \
+                         lock"
+                    );
+                    let _ = ask.send(Asked::Pause);
                 }
-                Pause::Prune
             }
-            Err(e) => return self.lose(store, &e),
-        };
-        if let Some(ask) = self.ask.take() {
-            match why {
-                Pause::Migration => tracing::warn!(
-                    "collect pauses for a migration: it stops reading, writes its last epoch and releases the schema \
-                     lock"
-                ),
-                Pause::Prune => tracing::warn!(
-                    "collect pauses for a prune: it stops reading, writes every cold row and its last epoch, and \
-                     closes its writer"
-                ),
-            }
-            let _ = ask.send(Asked::Pause(why));
+            Err(e) => self.lose(store, &e),
         }
     }
 

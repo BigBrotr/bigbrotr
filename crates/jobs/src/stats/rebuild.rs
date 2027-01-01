@@ -6,22 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::clock;
-use bigbrotr_core::policy::STANDING;
 use bigbrotr_store::governor::Full;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::partition;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::richer::{self as richer_rows, Richer};
 
 use crate::Error;
 use crate::stats::day::pass::Wanted;
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
 use crate::stats::failed::{self, Piece};
+use crate::stats::health;
 use crate::stats::run::place::{self, Next};
-use crate::stats::run::{self, Job, Limits, Session, removed};
-use crate::stats::{health, richer, sql};
+use crate::stats::run::{self, Job, Limits, Session};
 
 /// What a rebuild did.
 #[derive(Debug, Default)]
@@ -55,8 +53,7 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 }
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
-/// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one that lacks richer rows of
-/// stored events, a table of lists after a prune of its kinds, and one with a queued job row `rebuild:<table>`. `None`: no
+/// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, and one with a queued job row `rebuild:<table>`. `None`: no
 /// table needs it, no insert day is closed, or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
@@ -102,7 +99,6 @@ async fn needed(
     if last_closed(job.store, session, now).await?.is_none() {
         return Ok(needed);
     }
-    let richer = richer_rows::read(&session.pg).await?;
     for step in STEPS {
         let stands = derived::get(&session.pg, step.table)
             .await?
@@ -111,44 +107,11 @@ async fn needed(
                 // The day job never runs the step of such a table again (docs/spec/statistics.md#sum-once).
                 && !(step.place == Place::Once && row.state == State::Failed)
             });
-        if !stands
-            || asked.contains(&lock_of(step.table))
-            || is_pruned(job, session, step).await?
-            || richer::is_due(session, &richer, step, now).await?
-        {
+        if !stands || asked.contains(&lock_of(step.table)) {
             needed.push(step.table);
         }
     }
     Ok(needed)
-}
-
-/// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
-pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> Result<bool, Error> {
-    Ok(match last_prune(job, step).await? {
-        Some(last) => {
-            let at_rebuild = session.position(&pruned_of(step.table)).await?;
-            last > at_rebuild.and_then(|p| p.as_u64()).unwrap_or(0)
-        }
-        None => false,
-    })
-}
-
-/// The last prune action that took events or copies of the lists of `step`: a day writes only the authors with a new
-/// version, so the versions that a prune took stay in the table until its rebuild. `None`: it is no table of lists.
-async fn last_prune(job: Job<'_>, step: &Step) -> Result<Option<u64>, Error> {
-    const FILE: &str = "last_prune";
-    let Some(kinds) = step.lists() else {
-        return Ok(None);
-    };
-    let standing = STANDING.map(|kind| kind.0);
-    let params = [("kinds", kinds.into()), ("standing", standing[..].into())];
-    let last: Vec<u64> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
-    Ok(Some(last.first().copied().unwrap_or(0)))
-}
-
-/// The `last_prune` at the last rebuild of `table`.
-fn pruned_of(table: &str) -> String {
-    format!("pruned:{table}")
 }
 
 /// Writes the tables `names` again from the record rows up to the last closed insert day at `now`, within `limits`, and
@@ -182,7 +145,6 @@ pub async fn run(
         session: &session,
         held: steps.iter().map(|step| step.table).collect(),
         rows: &rows,
-        richer: richer_rows::read(&session.pg).await?,
         now,
         start: Instant::now(),
         last: u16::try_from(last).map_err(|_| Error::NoInsertDay { day: last })?,
@@ -225,8 +187,6 @@ struct Rebuild<'a> {
     held: Vec<&'static str>,
     /// The job rows that the run answers, by table.
     rows: &'a BTreeMap<&'static str, Vec<i64>>,
-    /// The richer rows from before the first table: one that comes later is counted again.
-    richer: Richer,
     /// The time at the `start` of the run.
     now: SystemTime,
     start: Instant,
@@ -303,25 +263,9 @@ impl Rebuild<'_> {
         self.session.checkpoint(self.job, &row).await
     }
 
-    /// The months that the record lost.
-    async fn gone(&self) -> Result<Vec<(u32, bool)>, Error> {
-        removed(self.job).await
-    }
-
     /// Fills the tables of `steps` month by month, then puts each one in place.
     async fn by_month(&self, steps: &[&'static Step], report: &mut Report) -> Result<(), Error> {
-        let failed = report.failed.len();
-        let filled = loop {
-            let gone = self.gone().await?;
-            let filled = self.fill(steps, report).await?;
-            // What removes a month writes it down before the first row goes, and a statement reads the partitions that it
-            // opened to their end. So with no other month here, every month was read whole.
-            if self.gone().await? == gone {
-                break filled;
-            }
-            report.failed.truncate(failed);
-        };
-        for (step, next) in filled {
+        for (step, next) in self.fill(steps, report).await? {
             if !report.has_failed(step.table) {
                 let ran = async {
                     step::sum(self.job, self.session, step).await?;
@@ -381,28 +325,15 @@ impl Rebuild<'_> {
 
     /// Makes a table of lists by its step, from every row of the record.
     async fn by_step(&self, step: &'static Step) -> Result<(), Error> {
-        let last_prune = last_prune(self.job, step).await?;
         let rows = Rows {
             days: (0, self.last),
             seconds: (0, u64::MAX),
             k: self.limits.k,
             cells: &[],
         };
-        let next = loop {
-            let gone = self.gone().await?;
-            let next = step::new(self.job, step).await?;
-            step::fill(self.job, self.session, step, rows).await?;
-            // As in `by_month`.
-            if self.gone().await? == gone {
-                break next;
-            }
-        };
-        self.put(step, next).await?;
-        if let Some(prune) = last_prune {
-            let name = pruned_of(step.table);
-            self.session.set_position(&name, &prune.into()).await?;
-        }
-        Ok(())
+        let next = step::new(self.job, step).await?;
+        step::fill(self.job, self.session, step, rows).await?;
+        self.put(step, next).await
     }
 
     /// The new table is in the place of the old one, and its checkpoint says so.
@@ -410,8 +341,6 @@ impl Rebuild<'_> {
         let next = run::settled(self.job, self.session, next).await?;
         self.session.prove().await?;
         place::exchange(self.job.store, next, self.last.into()).await?;
-        // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again.
-        richer::keep(self.session, &self.richer, step, self.now).await?;
         failed::settle(self.session, step.table).await?;
         // The job row ends with the table and not with the run: one that still runs asks for its table again.
         let rows = self.rows.get(step.table).map_or(&[][..], Vec::as_slice);
@@ -426,10 +355,10 @@ impl Rebuild<'_> {
 
 /// The kinds of the events that the tables of one fill read in the working tables; none: every kind.
 fn kinds(steps: impl Iterator<Item = &'static Step> + Clone) -> Vec<u16> {
-    if steps.clone().any(|step| step.kinds().is_empty()) {
+    if steps.clone().any(|step| step.kinds.is_empty()) {
         return Vec::new();
     }
-    let kinds: BTreeSet<u16> = steps.flat_map(Step::kinds).copied().collect();
+    let kinds: BTreeSet<u16> = steps.flat_map(|step| step.kinds).copied().collect();
     kinds.into_iter().collect()
 }
 

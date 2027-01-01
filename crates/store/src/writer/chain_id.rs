@@ -1,15 +1,15 @@
-//! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
-//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, the import ids,
-//! `import:<database>:<run>:<n>:<token>`, and those of the copies of stored rows (`writer::copies`). The one code that
-//! builds them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row
-//! `chain_token`, which no ClickHouse user can read, so no other user can hold an id and stop a writer.
+//! The query ids of the writers of the record: `chain:<database>:<table>:<lane>:<token>` of collect,
+//! `census:<database>:<table>:<token>`, `import:<database>:<run>:<n>:<token>`, and with the start of its writer what one
+//! writes again (`Rewriter`). The one code that builds them, stops the inserts that carry one, and counts those that run. The
+//! token is the PostgreSQL row `chain_token`, which no ClickHouse user can read, so no other user can stop a writer.
 
+use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::Lane;
-use crate::client::Client;
+use crate::client::{Client, Query};
 use crate::{Error, ch_error, pg_error};
 
 /// The writer whose inserts carry the ids, and so the first word of each id.
@@ -38,12 +38,15 @@ impl Form {
                 "relay_urls",
                 "hosts",
                 "by_arrival",
+                "tray_copy_changes",
+                "tray_events",
                 "events",
                 "copy_changes",
                 "ids",
                 "checks",
                 "relay_checks",
                 "relay_facts",
+                "tray_readings",
                 "readings",
             ],
             Form::Census => &[
@@ -130,10 +133,43 @@ impl Installation {
     }
 }
 
+/// What a writer writes again of rows that are stored, or in the tray. A removal waits for a writer that runs, and these
+/// inserts are of it: the server goes on with one after its client died.
+pub(crate) struct Rewriter {
+    ch: Client,
+    installation: Arc<Installation>,
+    /// Of no other process: an insert of one that died can still run.
+    start: String,
+    sent: AtomicU64,
+}
+
+impl Rewriter {
+    fn of(ch: &Client, installation: &Arc<Installation>, writer: &str) -> Rewriter {
+        Rewriter {
+            ch: ch.clone(),
+            installation: Arc::clone(installation),
+            start: format!("{writer}rewrite-{:016x}:", RandomState::new().hash_one(0)),
+            sent: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn ch(&self) -> &Client {
+        &self.ch
+    }
+
+    /// Sends `query` under an id of the writer. An error is one of the step `at`.
+    pub(crate) async fn send(&self, at: &str, query: Query) -> Result<(), Error> {
+        let n = self.sent.fetch_add(1, Ordering::Relaxed);
+        let id = format!("{}{n}{}", self.start, self.installation.end());
+        let sent = query.with_setting("query_id", id).execute().await;
+        sent.map_err(|e| self.installation.error(at, e))
+    }
+}
+
 /// The ids of the inserts of one import run. No `Debug`: the token enters no log (docs/spec/security.md#logs).
 pub(crate) struct ImportIds {
     run: NonZeroU16,
-    installation: Installation,
+    installation: Arc<Installation>,
     /// The inserts of this process that have an id: each gets its own, so its parallel streams and its next insert never
     /// meet an id that the server still lists.
     given: AtomicU64,
@@ -148,9 +184,17 @@ impl ImportIds {
     ) -> Result<ImportIds, Error> {
         Ok(ImportIds {
             run,
-            installation: Installation::read(ch, pg).await?,
+            installation: Arc::new(Installation::read(ch, pg).await?),
             given: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn run(&self) -> NonZeroU16 {
+        self.run
+    }
+
+    pub(crate) fn rewriter(&self, ch: &Client) -> Rewriter {
+        Rewriter::of(ch, &self.installation, &self.start())
     }
 
     /// The id of the next insert of the run.
@@ -212,6 +256,10 @@ impl ChainIds {
     /// The ids of `form` of the same installation.
     pub(crate) fn of(&self, form: Form) -> ChainIds {
         ChainIds::new(form, Arc::clone(&self.installation))
+    }
+
+    pub(crate) fn rewriter(&self, ch: &Client) -> Rewriter {
+        Rewriter::of(ch, &self.installation, &self.start())
     }
 
     /// The id of the inserts into `table`, one of the tables of the form.

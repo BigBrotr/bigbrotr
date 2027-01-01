@@ -183,46 +183,22 @@ impl Cold {
     /// A copy and the permit of its bytes: into `open`, after the buffer of its month, when its month is hot at `now_ms`, and
     /// the permit with it; else into that buffer (`add`).
     pub fn copy(&mut self, open: &mut Epoch, a: Admitted, seen: Seen, permit: Permit, now_ms: i64) {
-        self.body(open, a, (seen, None), permit, now_ms);
-    }
-
-    /// A body that makes the stored row of its id richer, routed as a copy; `insert_day` is the insert day of that row
-    /// (`Epoch::push_stored`).
-    pub fn raised(
-        &mut self,
-        open: &mut Epoch,
-        a: Admitted,
-        insert_day: u16,
-        permit: Permit,
-        now_ms: i64,
-    ) {
-        self.body(open, a, (Seen::New, Some(insert_day)), permit, now_ms);
-    }
-
-    fn body(
-        &mut self,
-        open: &mut Epoch,
-        a: Admitted,
-        (seen, stored): (Seen, Option<u16>),
-        permit: Permit,
-        now_ms: i64,
-    ) {
-        if matches!(seen, Seen::Known { .. })
-            && let Some(row) = open.appeared(&a)
-            && self.bodies.elsewhere(self.lane, &row.id)
-        {
-            self.wait(row, Some(permit));
-            return;
+        if matches!(seen, Seen::Known { .. }) {
+            let row = Epoch::appeared(&a);
+            if self.bodies.elsewhere(self.lane, &row.id) {
+                self.wait(row, Some(permit));
+                return;
+            }
         }
         let month = partition(a.event().kind, a.event().created_at);
         if self.goes_open(open, month, now_ms) {
-            let bytes = open.push_copy(&a, seen, stored);
+            let bytes = open.push_copy(&a, seen);
             open.keep(permit, bytes);
             return;
         }
         let (relay, recv) = (a.relay(), a.recv_ms());
         let rows = &mut self.buffer(month, now_ms).rows;
-        let bytes = rows.push_copy(&a, seen, stored);
+        let bytes = rows.push_copy(&a, seen);
         self.add(month, relay, bytes, recv, Some(permit));
     }
 

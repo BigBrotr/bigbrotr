@@ -1,4 +1,14 @@
-use super::{Count, Last, Old, Slice, Standing, due_count, mirrors, most_events, slices};
+use bigbrotr_core::keep::{Keep, Removed, Rule, Stored};
+use bigbrotr_core::policy::{STANDING, Selector};
+use bigbrotr_core::{Kind, KindRuns};
+
+use super::{
+    Count, Last, Old, Slice, Standing, Taken, as_text, due_count, mirrors, most_events, slices,
+};
+
+/// The second in which 2026-12 begins, and that of 2026-11.
+const DECEMBER: u64 = 1_796_083_200;
+const NOVEMBER: u64 = 1_793_491_200;
 
 /// Counted up to the day 100 from the day 90 on, with the removal 7, and two months that can be counted again.
 fn counted() -> Standing {
@@ -18,12 +28,14 @@ fn counted() -> Standing {
         months: vec![0, 202_611, 202_612],
         closed_months: Vec::new(),
         cut_months: Vec::new(),
-        taken: String::new(),
+        opened: Vec::new(),
+        taken: Vec::new(),
     }
 }
 
-// Property: the next count is the next closed day; then old numbers become one; and a month only when no day waits, a week after the last one, and with no
-// removal that the nights do not know. Source of truth: the rule written by hand, case by case.
+// Property: the next count is the next closed day; then old numbers become one; then a month that a wider rule opened, the
+// newest first; then, a week after the last month, the one after it; no month with a removal that the nights do not know.
+// Source of truth: the rule written by hand, case by case.
 #[test]
 fn which_count_is_due() {
     let with = |change: &dyn Fn(&mut Standing, &mut Last)| {
@@ -147,10 +159,76 @@ fn which_count_is_due() {
             with(&|s, _| s.months.clear()),
             None,
         ),
+        (
+            "a wider rule opened two months, on the day after a month",
+            with(&|s, last| (s.opened, last.month_day) = (vec![202_609, 202_610], Some(99))),
+            Some(Count::Month(202_610)),
+        ),
+        (
+            "a wider rule opened a month, and a day waits",
+            with(&|s, _| (s.opened, s.closed) = (vec![202_610], Some(101))),
+            Some(Count::Night(101)),
+        ),
+        (
+            "a wider rule opened a month, and a removal that no night knows",
+            with(&|s, _| (s.opened, s.removal) = (vec![202_610], Some(8))),
+            None,
+        ),
     ];
     for (case, is, want) in cases {
         assert_eq!(is, want, "{case}");
     }
+}
+
+// Property: what the rule took stays out as long as the rule would take some of it again, for its age or for its kind.
+// Source of truth: the cases by hand.
+#[test]
+fn what_is_out() {
+    let standing: KindRuns = STANDING.into_iter().collect();
+    let aging = KindRuns::all().without(&standing);
+    let reactions: KindRuns = [Kind(7)].into_iter().collect();
+    let all = |floor| Rule::new(&Keep::ALL, floor, 0, Removed::default()).unwrap();
+    let no_reactions = Keep {
+        kinds: vec![(Selector::Kind(Kind(7)), Stored::Nothing)],
+        ..Keep::ALL
+    };
+    let no_reactions = Rule::new(&no_reactions, 0, 0, Removed::default()).unwrap();
+    for (kinds, rule, is_out) in [
+        (&aging, all(NOVEMBER), false),
+        (&aging, all(NOVEMBER + 1), true),
+        (&aging, no_reactions.clone(), true),
+        (&reactions, all(0), false),
+        (&reactions, no_reactions, true),
+        (&standing, all(DECEMBER), false),
+    ] {
+        let taken = Taken {
+            month: 202_611,
+            since: NOVEMBER,
+            until: DECEMBER,
+            kinds: kinds.clone(),
+            is_whole: false,
+        };
+        assert_eq!(taken.is_out(&rule), is_out, "{kinds:?}");
+    }
+}
+
+// Property: months that touch are one time for each statement, and two sorts of kinds are two. Source of truth: the text by
+// hand.
+#[test]
+fn what_was_taken_as_text() {
+    let of = |since, until, kind| Taken {
+        month: 0,
+        since,
+        until,
+        kinds: [Kind(kind)].into_iter().collect(),
+        is_whole: false,
+    };
+    assert_eq!(as_text(&[]), "[]");
+    let all = [of(0, 10, 1), of(0, 10, 7), of(10, 20, 1), of(30, 40, 1)];
+    assert_eq!(
+        as_text(&all),
+        "[(0,20,[(1,1)]),(0,10,[(7,7)]),(30,40,[(1,1)])]"
+    );
 }
 
 // Property: the slices have every hour once, in order, with at most `most` rows together, but for an hour that has more:

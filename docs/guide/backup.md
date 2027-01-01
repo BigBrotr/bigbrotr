@@ -64,7 +64,7 @@ install -m 600 secrets/identity_key /mnt/stick/
 30 nights, or as `days` under `[backup]` in `bigbrotr.toml` says (`days = "90 days"`). The events stand once at the
 target and not once for each night, so more nights cost little: each has the small tables alone.
 
-What you delete with `prune` is in the copy of its month until that month is saved again, within 90 nights.
+What you take out with `remove` is in the copy of its month until that month is saved again, within 90 nights.
 `./bigbrotr backup now --all` does it at once.
 
 The files are [Parquet](https://parquet.apache.org), so other programs read them too: one folder for each installation, in it
