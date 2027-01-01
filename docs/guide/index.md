@@ -28,7 +28,7 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 - [The ranking and the numbers beside it](ranking.md): who is close to the keys that you choose, and who followed whom.
 - [Ask over HTTP](http.md): what the pages show as JSON for a program, page by page and as it arrives.
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
-- [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, on the installation and on an export folder.
+- [SQL recipes](sql-recipes.md): questions that only SQL answers, on the installation and on an export folder.
 - [Reference analyses](reference-analyses.md): eight queries that give the same rows on a record and on its export.
 - [The follow graph](graph.md): the follows and their history as files for a graph tool or DuckDB.
 - [Bring your own data](bring-your-own-data.md): import events that another program collected, with the relays that gave

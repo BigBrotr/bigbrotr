@@ -71,8 +71,8 @@ pub use meta::{
 };
 pub use page::{Cost, Costed, DEFAULT_LIMIT, Page};
 pub use problem::{
-    AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
-    ProblemType, Quota, Sought, quoted,
+    AvailableDays, Budget, Estimate, Fits, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
+    Quota, Sought, quoted,
 };
 pub use profile::declared;
 pub use rank::{

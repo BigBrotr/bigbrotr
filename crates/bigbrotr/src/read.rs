@@ -3,7 +3,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, Instead, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc, Software, Sought,
+    AccessMode, ProblemDoc, ProblemField, ProblemType, RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode};
 use bigbrotr_core::time::DayOrMonth;
@@ -64,8 +64,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
 /// What `rank` asks, and the key of `--from`, or the refusal of what no retry can change.
 fn ranking(args: &RankArgs) -> Result<(RankAsk, Option<PubKey>), Failure> {
     if let Some(day) = args.as_of {
-        let instead = Instead::Methods("rank");
-        return Err(last_state(day, "bigbrotr rank".to_owned(), instead));
+        return Err(last_state(day, "bigbrotr rank".to_owned(), "rank"));
     }
     let key = |text: &Option<String>| text.as_deref().map(author_reference).transpose();
     let ask = RankAsk {
@@ -357,9 +356,10 @@ fn invalid_filter(
     failure
 }
 
-/// The refusal of `--as-of` where only the last state is kept; `ask`: the command that answers.
-fn last_state(day: Date, ask: String, instead: Instead) -> Failure {
-    let problem = ProblemDoc::cut_not_kept(day.to_string(), None, ask, instead);
+/// The refusal of `--as-of` where only the last state is kept; `ask`: the command that answers; `block`: the word of the question on the page "How it is
+/// counted".
+fn last_state(day: Date, ask: String, block: &str) -> Failure {
+    let problem = ProblemDoc::cut_not_kept(day.to_string(), None, ask, block);
     Failure {
         class: Class::Usage,
         problem: Box::new(problem),

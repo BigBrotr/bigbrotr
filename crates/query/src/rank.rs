@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::doc::{
-    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing,
-    MissingWord, Page, RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun,
-    RankStatus, RankedKey, Sought,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Link, Missing, MissingWord,
+    Page, RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun, RankStatus,
+    RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
@@ -229,7 +229,7 @@ impl Query {
                 return Err(ReadError::CutNotKept {
                     as_of: date(day.into()),
                     available: None,
-                    instead: Instead::Methods("rank"),
+                    block: "rank",
                 });
             }
             let count = rows(limit)?;

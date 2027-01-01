@@ -11,6 +11,8 @@ the user `reader`, and in an export folder with `duckdb -init views.sql`.
 - `S` is the set of the authors of the events that A02 or A03 find. In a small record it can be empty: then A04 to A08
   have no row, and two empty answers prove nothing.
 - `T`, the number 1796813892 in A08, is a time in seconds since 1970: write one that both records have the events before.
+- In `bb.copy_changes` an import stands as a relay of its own, `import:` and its name, with every event that it brought. It is no
+  relay, so A01 and A04 leave it out.
 - A02 to A08 read the content and the tags of every event. On a large record give them time:
   `SETTINGS max_execution_time = 3600`, the most that `reader` may ask for.
 
@@ -19,10 +21,11 @@ the user `reader`, and in an export folder with `duckdb -init views.sql`.
 The size of the record: its events, the relays that had one, and the pairs of an event and a relay.
 
 ```sql
--- A01. Snapshot counts: events, relays with a copy, event-relay pairs
+-- A01. Snapshot counts: events, relays that had one, event-relay pairs
+WITH copies AS (SELECT DISTINCT id, relay FROM bb.copy_changes WHERE relay NOT LIKE 'import:%')
 SELECT (SELECT count(*) FROM bb.events) AS events,
-       (SELECT count(DISTINCT relay) FROM bb.copy_changes) AS relays_with_events,
-       (SELECT count(*) FROM (SELECT DISTINCT id, relay FROM bb.copy_changes)) AS event_relay_pairs;
+       (SELECT count(DISTINCT relay) FROM copies) AS relays_with_events,
+       (SELECT count(*) FROM copies) AS event_relay_pairs;
 ```
 
 ## A02: Events whose content holds the string
@@ -56,7 +59,7 @@ How many of the events of A02 and A03 were seen on one relay, on two, and so on.
 WITH hits AS (SELECT id FROM bb.events WHERE content ILIKE '%nsec1%' OR CAST(tags AS VARCHAR) ILIKE '%nsec1%')
 SELECT relays, count(*) AS events
 FROM (SELECT id, count(DISTINCT relay) AS relays FROM bb.copy_changes
-      WHERE id IN (SELECT id FROM hits) GROUP BY id)
+      WHERE id IN (SELECT id FROM hits) AND relay NOT LIKE 'import:%' GROUP BY id)
 GROUP BY relays ORDER BY relays;
 ```
 

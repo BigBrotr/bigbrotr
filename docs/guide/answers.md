@@ -62,8 +62,8 @@ The read-only user of ClickHouse answers any question in SQL:
 ./bigbrotr sql "SELECT kind, count() AS events FROM bb.events GROUP BY kind ORDER BY events DESC LIMIT 10"
 ```
 
-[Questions and views](sql-questions.md) names the view for each question, [SQL recipes](sql-recipes.md) has queries that
-work, and `./bigbrotr export` writes the events as lines, or tables as Parquet. An AI agent can ask too:
+[Questions and views](sql-questions.md) names the view for each question, [SQL recipes](sql-recipes.md) has some
+whole queries, and `./bigbrotr export` writes the events as lines, or tables as Parquet. An AI agent can ask too:
 [Ask with an AI agent](mcp.md).
 
 For a program, each command prints one JSON document with `--json` ([JSON documents](reference/schemas.md)). What

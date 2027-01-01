@@ -4,8 +4,8 @@
 use std::fmt;
 
 use bigbrotr_core::doc::{
-    self, AvailableDays, FailedTable, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType,
-    RankOver, RankRun, RankSurface, Sought, thousands,
+    self, AvailableDays, FailedTable, FirstCount, ProblemDoc, ProblemField, ProblemType, RankOver,
+    RankRun, RankSurface, Sought, thousands,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
@@ -86,7 +86,8 @@ pub enum ReadError {
         as_of: String,
         /// `None`: the question keeps only its last state.
         available: Option<AvailableDays>,
-        instead: Instead,
+        /// The word of the question on the page "How it is counted".
+        block: &'static str,
     },
     /// `422 arrival-not-kept`: a walk by arrival from a position before `from`, the first epoch number that it still
     /// has.
@@ -160,13 +161,13 @@ impl ReadError {
             ReadError::CutNotKept {
                 as_of,
                 available,
-                instead,
+                block,
             } => {
                 let ask = match available {
                     Some(days) => format!("ask with as_of {}, the newest day", days.to),
                     None => "ask with no as_of: the answer names its cut".to_owned(),
                 };
-                ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
+                ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, block)
             }
             ReadError::ArrivalNotKept { from } => {
                 let day = date(i32::try_from(from / 86_400_000).unwrap_or(i32::MAX));
@@ -667,32 +668,31 @@ mod tests {
     }
 
     // Property: a well-formed request for a cut that is not kept is `422 cut-not-kept`, exit 2, never `invalid-filter`:
-    // it names the day asked for, the days that can be asked or `null`, and the recipe or the section, one of the two;
+    // it names the day asked for, the days that can be asked or `null`, and the section that says how it is counted;
     // its first fix is the newest day. A day before the first insert day and one before a `keep` boundary get the days
     // of the question. Source of truth: the row `cut-not-kept` of docs/spec/api.md#errors, and docs/spec/api.md#cut
-    // ("Where it is not": recipe 12 for `authors`).
+    // ("Where it is not").
     #[test]
     fn cut_not_kept_names_the_days() {
-        let problem = |as_of: &str, available, instead| {
+        let problem = |as_of: &str, available, block| {
             let e = ReadError::CutNotKept {
                 as_of: as_of.to_owned(),
                 available,
-                instead,
+                block,
             };
             assert_eq!(e.exit_code(), 2);
             assert_eq!(e.to_string(), e.problem().detail);
             serde_json::to_value(e.problem()).unwrap()
         };
-        let last_state = problem("2026-11-30", None, Instead::Recipe(12));
+        let last_state = problem("2026-11-30", None, "rank");
         assert_eq!(last_state["type"], "/guide#cut-not-kept");
         assert_eq!(last_state["status"], 422);
         assert_eq!(last_state["as_of"], "2026-11-30");
         assert_eq!(last_state.get("available"), Some(&Value::Null));
-        assert_eq!(last_state["recipe"], 12);
-        assert_eq!(last_state.get("methods"), None);
+        assert_eq!(last_state["methods"], "/guide#rank");
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("replication");
+        let methods = "replication";
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (
@@ -707,7 +707,6 @@ mod tests {
             let got = problem("2026-01-01", Some(available.clone()), methods);
             assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
             assert_eq!(got["methods"], "/guide#replication");
-            assert_eq!(got.get("recipe"), None);
             assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
             assert_eq!(
                 got["detail"],

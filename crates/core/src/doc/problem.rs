@@ -313,16 +313,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Option<AvailableDays>")]
     pub available: Option<Option<AvailableDays>>,
-    // docs/spec/api.md#sql-recipes.
-    /// `cut-not-kept`: the number of the SQL recipe that gives the number at a cut from the record.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "u8")]
-    pub recipe: Option<u8>,
-    /// `cut-not-kept` of a question with no such recipe: the path of the block that says how it is counted.
+    /// `cut-not-kept`: the path of the block that says how it is counted.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -445,7 +436,6 @@ impl ProblemDoc {
             fits: None,
             as_of: None,
             available: None,
-            recipe: None,
             methods: None,
             engine: None,
             address: None,
@@ -504,12 +494,12 @@ impl ProblemDoc {
 
     /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
     /// `available` is `None` for a question that keeps only its last state; `ask` is the first fix, the request that
-    /// gets an answer in the words of the surface.
+    /// gets an answer in the words of the surface; `block`, the word of the question on the page "How it is counted".
     pub fn cut_not_kept(
         as_of: String,
         available: Option<AvailableDays>,
         ask: String,
-        instead: Instead,
+        block: &str,
     ) -> ProblemDoc {
         let detail = match &available {
             Some(days) => {
@@ -529,23 +519,12 @@ impl ProblemDoc {
                 "this question is not kept per insert day: it keeps only its last state, so it has no answer as of {as_of}"
             ),
         };
-        let (recipe, methods, other) = match instead {
-            Instead::Recipe(n) => (
-                Some(n),
-                None,
-                format!("SQL recipe {n} gives the number at a cut from the record"),
-            ),
-            Instead::Methods(block) => {
-                let path = format!("{METHODS}#{block}");
-                let says = format!("{path} says what the question keeps");
-                (None, Some(path), says)
-            }
-        };
+        let path = format!("{METHODS}#{block}");
+        let other = format!("{path} says what the question keeps");
         ProblemDoc {
             as_of: Some(as_of),
             available: Some(available),
-            recipe,
-            methods,
+            methods: Some(path),
             ..ProblemDoc::new(
                 ProblemType::CutNotKept,
                 "This installation cannot answer at that cut".to_owned(),
@@ -554,15 +533,6 @@ impl ProblemDoc {
             )
         }
     }
-}
-
-/// What gives the number at a cut that a question does not keep (docs/spec/api.md#cut, "Where it is not").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Instead {
-    /// The number of the SQL recipe that computes it from the record.
-    Recipe(u8),
-    /// No recipe: the block of the page "How it is counted", by the word of its question.
-    Methods(&'static str),
 }
 
 // docs/spec/api.md#errors.

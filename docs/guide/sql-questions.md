@@ -5,7 +5,7 @@ can read. A view with a column `as_of` reads a table that a job writes once a da
 A view that is slow scans the events themselves: always give it a kind and a `created_at` range.
 
 `SELECT * FROM bb.help` lists the views in the database itself: the parameters of each, what a read costs and a query that
-runs. The recipes with a number are in [SQL recipes](sql-recipes.md).
+runs. [SQL recipes](sql-recipes.md) has some larger ones.
 
 | Question | View | Speed |
 |---|---|---|
@@ -23,7 +23,6 @@ runs. The recipes with a number are in [SQL recipes](sql-recipes.md).
 | Did relay R have event E at instant T; which relays had it then | `bb.copy_at(relay, id, at)`; `bb.copies_at(id, at)` | under 1 s |
 | Which stretches of the history of a relay were read, for which kinds | `bb.coverage(relay, with_auth)` | ms |
 | Everything of one author; events with a tag | `bb.events_of(author, kinds)`, `bb.tagged(name, value)` | ms |
-| The current profile, follow list, relay list of every author; the current version of each coordinate | `bb.current_profiles`, `bb.current_follows`, `bb.current_relay_lists`; `bb.current_versions` | seconds: they read the whole kind. One author: `bb.events_of(author, kinds)`, newest first, in ms (recipe 3) |
-| Events in the record that requests mark; active authors or the overlap of two relays at an earlier cut | `bb.events`, `bb.copy_changes` (recipes 11 to 13) | slow: always with a kind and a `created_at` range |
-| Anything else over events and where they were | `bb.events`, `bb.copy_changes` | slow: always with a kind and a `created_at` range |
+| The current profile, follow list, relay list of every author; the current version of each coordinate | `bb.current_profiles`, `bb.current_follows`, `bb.current_relay_lists`; `bb.current_versions` | seconds: they read the whole kind. One author: `bb.events_of(author, kinds)`, newest first, in ms |
+| Anything else over events, as which of them their author asked to delete, and over where they were | `bb.events`, `bb.copy_changes` | slow: always with a kind and a `created_at` range |
 | What was asked of a relay, how far it got, and why it ended | `bb.readings` | slow: always with a relay (`relay_url_id`, the number of its address) |

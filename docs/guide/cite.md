@@ -29,13 +29,8 @@ The line stands under the answer. On a page of the browser it is in the part "Ci
 **The name.** Give your installation one before you publish a number: `name` under `[identity]` in `bigbrotr.toml`. Without it the
 line has the `npub` alone.
 
-**Asked again later.** With `--as-of` most questions give the number of that day again, for 90 days at least and for the last day of each
-month after that. Some keep only their newest state: `authors`, `author-volume`, `overlap`, `deletion-compliance`,
-`no-holder-left`, `selective-absence`, `relay-reach`, `relay-census`, `one-group`, the ranking, and `replication` with a
-`--count-by` of `held_at_last_audit` or `content_groups`. Their line has no `--as-of`. To have such a number later, save the
-document today (`--json`). Two of them can also be counted from the record: the
-[authors](sql-recipes.md#12), and the
-[events that two relays share](sql-recipes.md#13).
+**Asked again later.** With `--as-of` a statistic gives the number of that day again: for each of the last 90 days, and for the
+last day of each month. The ranking keeps only its newest run. To have that one later, save the document today (`--json`).
 
 ## A folder of data
 

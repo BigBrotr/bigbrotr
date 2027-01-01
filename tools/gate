@@ -310,7 +310,6 @@ WEIGHTS='
 --test canon 46
 --test sql 46
 --test neg 42
---test recipes 38
 --test run 38
 --test verify 38
 --test pg 34

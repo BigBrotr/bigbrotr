@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "files/recipes.rs"]
+mod recipes;
 
 use std::collections::HashSet;
 use std::fs::{self, File};

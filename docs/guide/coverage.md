@@ -11,8 +11,8 @@ history goes on.
 
 `./bigbrotr relay show` with a URL has it for one relay: the line `history` says how far back it is read, and whether that
 goes on: `back to 2025-10, still asking`. At the end it says `all of it, from 2021-03`, which is all that the relay gave: a
-relay can drop old events and not say so. A part that is missing is named: `from 2021-03, but for 3 d 4 h`. For all relays,
-by month, ask the view `bb.coverage_month` in SQL.
+relay can drop old events and not say so. A part that is missing is named: `from 2021-03, but for 3 d 4 h`. In SQL the
+view `bb.coverage(relay, with_auth)` has each stretch that was read, with its kinds.
 
 ## "On no other relay"
 
