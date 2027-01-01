@@ -7,6 +7,7 @@
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
+use super::room::{Next, Writes};
 use super::{Beside, COPIES, Form, Lock, Month, Plan, Run, Stop, delete_marked, freed, npub, room};
 use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
@@ -284,9 +285,23 @@ pub(super) struct Rows {
     /// The columns by which `uniqExact` counts a row once.
     key: &'static str,
     partitions: Vec<(u32, String)>,
+    /// Of copies: the removal, under which they are kept for the counts.
+    removal: Option<u64>,
 }
 
 impl Rows {
+    /// The copies that `removal` takes.
+    pub(super) fn of_copies(
+        removal: u64,
+        partitions: &[u32],
+        filter: impl Fn(u32) -> String,
+    ) -> Rows {
+        Rows {
+            removal: Some(removal),
+            ..Rows::new(COPIES.0, COPIES.1, partitions, filter)
+        }
+    }
+
     pub(super) fn new(
         table: Table,
         key: &'static str,
@@ -298,6 +313,7 @@ impl Rows {
             table,
             key,
             partitions: partitions.iter().map(of).collect(),
+            removal: None,
         }
     }
 
@@ -333,12 +349,45 @@ impl Rows {
         Ok(rows)
     }
 
+    /// What the delete of the rows of `filter` writes.
+    async fn writes(&self, store: &Store, filter: &str) -> Result<Writes, Error> {
+        if self.removal.is_none() {
+            return Ok(Writes::Partition);
+        }
+        let table = self.table.as_str();
+        let rows = bulk::limited(store.clickhouse())
+            .query(&format!("SELECT count() FROM {table} WHERE {filter}"))
+            .fetch_one()
+            .await
+            .map_err(ch_error(format!("count the rows of {table} to keep")))?;
+        Ok(Writes::Both(rows))
+    }
+
+    /// Writes the copies of `filter` as they are into `removed_copies`, before they go: the next night takes them out of
+    /// the counts. After a stop it writes the same rows again, and the table keeps one of each.
+    async fn keep(&self, store: &Store, removal: u64, filter: &str) -> Result<(), Error> {
+        bulk::limited(store.clickhouse())
+            .query(&format!(
+                "INSERT INTO removed_copies (removal, {key}, insert_day, kind) \
+                 SELECT {removal}, {key}, insert_day, kind FROM {table} WHERE {filter}",
+                key = self.key,
+                table = self.table.as_str()
+            ))
+            .execute()
+            .await
+            .map_err(ch_error("keep the removed copies for the counts"))
+    }
+
     /// Deletes the rows, one partition at a time, each under a check of its room (docs/spec/flow.md#disk): a lightweight
     /// delete frees its space only when maintain compacts the partition. Returns the rows removed, each key once.
     pub(super) async fn delete(&self, store: &Store, lock: &Lock) -> Result<u64, Stop> {
         let mut removed = 0;
         for (p, filter) in self.left(store).await? {
-            room::check(store, self.table.as_str(), p, None).await?;
+            let writes = self.writes(store, filter).await?;
+            room::check(store, self.table.as_str(), p, writes).await?;
+            if let Some(removal) = self.removal {
+                self.keep(store, removal, filter).await?;
+            }
             removed +=
                 delete_marked(store, lock, self.table, filter, self.key, Beside::Nobody).await?;
         }
@@ -347,21 +396,22 @@ impl Rows {
 }
 
 /// The first partition that the deletes after `step` still have a row in, with its table: `pointers` (step 2), `events`
-/// (step 3), `pointers` again (the end).
+/// (step 3), `pointers` again (the end); and what its delete writes.
 pub(super) async fn first_left(
     store: &Store,
     step: u8,
     pointers: Rows,
     events: Rows,
-) -> Result<Option<(&'static str, u32)>, Error> {
+) -> Result<Option<Next>, Error> {
     let (before, after) = match step {
         1 => (None, Some(events)),
         2 => (Some(events), None),
         _ => (None, None),
     };
     for rows in before.iter().chain([&pointers]).chain(&after) {
-        if let Some((p, _)) = rows.left(store).await?.first() {
-            return Ok(Some((rows.table.as_str(), *p)));
+        if let Some((p, filter)) = rows.left(store).await?.first() {
+            let writes = rows.writes(store, filter).await?;
+            return Ok(Some((rows.table.as_str(), *p, writes)));
         }
     }
     Ok(None)
@@ -369,7 +419,7 @@ pub(super) async fn first_left(
 
 /// The rows of the keys that point to an event.
 fn pointer_rows(id: u64, months: &[u32]) -> Rows {
-    Rows::new(COPIES.0, COPIES.1, months, |p| keys(id, p))
+    Rows::of_copies(id, months, |p| keys(id, p))
 }
 
 /// The events of the keys, by the key of `events`, so the engine reads only their granules.
@@ -403,7 +453,7 @@ pub(super) async fn next(
     id: u64,
     select: Select,
     step: u8,
-) -> Result<Option<(&'static str, u32)>, Error> {
+) -> Result<Option<Next>, Error> {
     if step == 0 {
         let found: Vec<u32> = bulk::limited(store.clickhouse())
             .query(&format!(
@@ -414,7 +464,7 @@ pub(super) async fn next(
             .await
             .map_err(ch_error("read the partitions of the events to remove"))?;
         let first = room::smallest_first(store, "events", found).await?;
-        return Ok(first.first().map(|&p| ("events", p)));
+        return Ok(first.first().map(|&p| ("events", p, Writes::Partition)));
     }
     let months = months(store, id).await?;
     let pointers = pointer_rows(id, &months);

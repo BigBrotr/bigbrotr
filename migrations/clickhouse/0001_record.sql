@@ -619,3 +619,22 @@ CREATE TABLE IF NOT EXISTS rank_edges (
   target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
+-- The copies that a removal took, as they were, until a night has taken them out of the counts
+CREATE TABLE IF NOT EXISTS removed_copies (
+  removal       UInt64 COMMENT 'prune_log.id.' CODEC(ZSTD(3)),
+  created_at    UInt64 COMMENT 'The columns of copy_changes.' CODEC(Delta, ZSTD(3)),
+  id            FixedString(32) CODEC(ZSTD(3)),
+  relay_url_id  UInt32 CODEC(ZSTD(3)),
+  change_number UInt16 CODEC(ZSTD(3)),
+  method        Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(3)),
+  with_auth     Bool CODEC(ZSTD(3)),
+  import_id     UInt16 CODEC(ZSTD(3)),
+  insert_day    SimpleAggregateFunction(min, UInt16) CODEC(ZSTD(3)),
+  kind          SimpleAggregateFunction(any, UInt16) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree
+-- as copy_changes
+PARTITION BY multiIf(kind IN (0, 3, 5, 62, 10002), 2, created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (created_at, id, relay_url_id, change_number, method, with_auth, import_id, removal) PRIMARY KEY (created_at, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';

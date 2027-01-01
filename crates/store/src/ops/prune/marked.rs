@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::keys::COLUMNS;
+use super::room::Writes;
 use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room};
 use crate::calendar::date;
 use crate::ops::{PER_PARTITION, bulk};
@@ -352,7 +353,7 @@ pub(super) async fn lower(
     copied: &mut Copied,
 ) -> Result<(), Stop> {
     for (p, rows) in left(store, lowering, copied).await? {
-        room::check(store, "events", p, Some(rows)).await?;
+        room::check(store, "events", p, Writes::Rows(rows)).await?;
         for window in windows(store, lowering.run, p).await? {
             lock.prove().await?;
             lowering.copy(store, &window, copied.has(p)).await?;

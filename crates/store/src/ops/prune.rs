@@ -2223,7 +2223,7 @@ async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64
             drop_partitions(store, lock, COPIES.0.as_str(), run.form.months()).await?
         }
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
-        (Form::Import(undo), 2) => import::pointers(store, lock, undo.import).await?,
+        (Form::Import(undo), 2) => import::pointers(store, lock, run.id, undo.import).await?,
         (Form::Level(rewrite), 2) => {
             level::insert(store, lock, *rewrite, &mut run.copied).await?;
             0
@@ -2264,7 +2264,7 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
             keys::months(store, run.id).await?
         }
         Form::Import(undo) => {
-            run.rows += import::pointers(store, lock, undo.import).await?;
+            run.rows += import::pointers(store, lock, run.id, undo.import).await?;
             import::left(store, lock, run.id).await?;
             keys::months(store, run.id).await?
         }

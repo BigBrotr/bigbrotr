@@ -33,6 +33,7 @@ use bigbrotr_store::writer::{
 };
 use bigbrotr_store::{Error, Store};
 
+mod counts;
 mod marked;
 mod statistics;
 
@@ -591,9 +592,10 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 
 /// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
 /// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
-const PRUNED: [&str; 8] = [
+const PRUNED: [&str; 9] = [
     "events",
     "copy_changes",
+    "removed_copies",
     "prune_log",
     "prune_keys",
     "id_index",
