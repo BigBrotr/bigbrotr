@@ -1,5 +1,5 @@
 //! The publications of a restored `bigbrotr.toml`: off until the operator turns them on
-//! again: the host that made the backup can still publish with the same key.
+//! again, or said so to `init --restore`: the host that made the backup can still publish with the same key.
 
 use toml::de::{DeTable, DeValue};
 
@@ -9,15 +9,18 @@ const PUBLICATIONS: [(&[&str], &str); 2] = [
     (&["rank", "publish"], "NIP-85"),
 ];
 
-/// The configuration `text` of the backup `id` with `false` for each publication that it has on, below a line that says
-/// so, and these settings with the names of the publications. Every other byte stays. A text that is no TOML stays
-/// whole: no role starts with it.
-pub(super) fn off(text: &str, id: &str) -> (String, Vec<(String, &'static str)>) {
+/// The configuration `text` of the backup `id` with `false` for each publication that it has on and that no person set
+/// for this machine (`kept`), below a line that says so, and the names of these publications. Every other byte stays. A
+/// text that is no TOML stays whole: no role starts with it.
+pub(super) fn off(text: &str, id: &str, kept: &[String]) -> (String, Vec<&'static str>) {
     let Ok(root) = DeTable::parse(text) else {
         return (text.to_owned(), Vec::new());
     };
     let mut on = Vec::new();
     for (path, name) in PUBLICATIONS {
+        if kept.contains(&path.join(".")) {
+            continue;
+        }
         let [tables @ .., key] = path else { continue };
         let table = tables.iter().try_fold(root.get_ref(), |table, name| {
             table.get(*name)?.get_ref().as_table()
@@ -25,13 +28,13 @@ pub(super) fn off(text: &str, id: &str) -> (String, Vec<(String, &'static str)>)
         if let Some(value) = table.and_then(|t| t.get(*key))
             && let DeValue::Boolean(true) = value.get_ref()
         {
-            on.push((value.span(), path.join("."), name));
+            on.push((value.span(), name));
         }
     }
     let mut out = text.to_owned();
     // From the end, so each place is still that of `text`.
-    on.sort_by_key(|(span, ..)| std::cmp::Reverse(span.start));
-    for (span, ..) in &on {
+    on.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    for (span, _) in &on {
         out.replace_range(span.clone(), "false");
         let line = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
         out.insert_str(
@@ -40,8 +43,7 @@ pub(super) fn off(text: &str, id: &str) -> (String, Vec<(String, &'static str)>)
         );
     }
     on.reverse();
-    let on = on.into_iter().map(|(_, setting, name)| (setting, name));
-    (out, on.collect())
+    (out, on.into_iter().map(|(_, name)| name).collect())
 }
 
 #[cfg(test)]
@@ -56,30 +58,28 @@ mod tests {
     // or a text, or that is no TOML is unchanged. Source of truth: the text written by hand here.
     #[test]
     fn publications_are_off() {
-        let nip66 = ("monitor.publish".to_owned(), "NIP-66");
-        let nip85 = ("rank.publish".to_owned(), "NIP-85");
         for (before, after, on) in [
             (
                 "[rank]\nseeds = [\"npub1a\"]\npublish = true  # signs\npublish_to = [\"wss://a\"]\n",
                 format!(
                     "[rank]\nseeds = [\"npub1a\"]\n{SAID}publish = false  # signs\npublish_to = [\"wss://a\"]\n"
                 ),
-                vec![nip85.clone()],
+                vec!["NIP-85"],
             ),
             (
                 "[monitor]\npublish=true\n[rank]\npublish = true",
                 format!("[monitor]\n{SAID}publish=false\n[rank]\n{SAID}publish = false"),
-                vec![nip66.clone(), nip85.clone()],
+                vec!["NIP-66", "NIP-85"],
             ),
             (
                 "rank = { publish_to = [], publish = true }\nmonitor.publish = true\n",
                 format!(
                     "{SAID}rank = {{ publish_to = [], publish = false }}\n{SAID}monitor.publish = false\n"
                 ),
-                vec![nip85, nip66],
+                vec!["NIP-85", "NIP-66"],
             ),
         ] {
-            assert_eq!(off(before, ID), (after, on), "{before}");
+            assert_eq!(off(before, ID, &[]), (after, on), "{before}");
         }
         for same in [
             "",
@@ -90,7 +90,7 @@ mod tests {
             "rank = 1\n",
             "[rank\npublish = true\n",
         ] {
-            assert_eq!(off(same, ID), (same.to_owned(), Vec::new()), "{same}");
+            assert_eq!(off(same, ID, &[]), (same.to_owned(), Vec::new()), "{same}");
         }
     }
 }

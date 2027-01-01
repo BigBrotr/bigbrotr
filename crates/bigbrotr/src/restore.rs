@@ -118,10 +118,10 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
     // First the settings: once it is begun, no second `restore` would write them.
     for (name, bytes) in &found.settings {
         if name == FILE {
-            let (text, off) = publication::off(&String::from_utf8_lossy(bytes), &night);
-            doc.publication_off = off.into_iter().map(|(_, name)| name.to_owned()).collect();
-            let (file, kept) = placed(text, args.target.as_deref())?;
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            let (file, kept, off) = placed(text, &night, args.target.as_deref())?;
             (doc.settings, doc.kept) = (Some(file), kept);
+            doc.publication_off = off.into_iter().map(str::to_owned).collect();
         }
     }
     found.begin(store, target).await.map_err(failed)?;
@@ -129,17 +129,19 @@ async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> R
     Ok(out.document(&doc, |style| text(&doc, style)))
 }
 
-/// Writes the settings of the backup, which was read at `from` when a person named it, and says where and which of them
-/// are those of this machine: in a folder of `init --restore` in the place of the file that waits, with what is of this
-/// machine; else beside the file that is there, which a person compares first.
-fn placed(mut text: String, from: Option<&str>) -> Result<(String, Vec<String>), Failure> {
+/// Writes the settings `text` of the backup of `night`, which was read at `from` when a person named it: in a folder of
+/// `init --restore` in the place of the file that waits, with what is of this machine; else beside the file that is there,
+/// which a person compares first. It says where, which of them are those of this machine, and the publications that are
+/// off now.
+fn placed(
+    mut text: String,
+    night: &str,
+    from: Option<&str>,
+) -> Result<(String, Vec<String>, Vec<&'static str>), Failure> {
     let here = Path::new(FILE);
     let own = std::fs::read_to_string(here).unwrap_or_default();
     let kept = of_this_machine(&own, from);
-    let file = match kept.is_some() || own == text || !here.exists() {
-        true => FILE.to_owned(),
-        false => format!("{FILE}.restored"),
-    };
+    let waits = kept.is_some();
     let kept = kept.unwrap_or_default();
     let there = File::parse(here, text.clone()).settings;
     for (row, value) in &kept {
@@ -147,6 +149,12 @@ fn placed(mut text: String, from: Option<&str>) -> Result<(String, Vec<String>),
             text = write::put(&text, row, value);
         }
     }
+    let kept: Vec<String> = kept.iter().map(|(row, _)| row.path()).collect();
+    let (text, off) = publication::off(&text, night, &kept);
+    let file = match waits || own == text || !here.exists() {
+        true => FILE.to_owned(),
+        false => format!("{FILE}.restored"),
+    };
     std::fs::write(&file, text).map_err(|e| {
         Failure::config(
             format!("the settings of the backup cannot be written to {file}"),
@@ -154,7 +162,7 @@ fn placed(mut text: String, from: Option<&str>) -> Result<(String, Vec<String>),
             Vec::new(),
         )
     })?;
-    Ok((file, kept.iter().map(|(row, _)| row.path()).collect()))
+    Ok((file, kept, off))
 }
 
 fn text(doc: &RestoreDoc, style: &Style) -> String {

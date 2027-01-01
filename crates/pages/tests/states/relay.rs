@@ -492,6 +492,20 @@ fn all_relays() -> Relays {
             ],
             235,
         )),
+        only_listed: false,
+    }
+}
+
+/// The settings list the relays: nobody asks the other addresses.
+fn only_listed() -> Relays {
+    Relays {
+        not_checked: Some(words(
+            Count::new("addresses", "Addresses"),
+            &[("it was never tried", 722)],
+            722,
+        )),
+        only_listed: true,
+        ..all_relays()
     }
 }
 
@@ -523,5 +537,6 @@ pub(crate) fn states() -> Vec<super::Made> {
         relay("relay-excluded", excluded()),
         relays("relays", all_relays()),
         relays("relays-none", no_relay()),
+        relays("relays-only-listed", only_listed()),
     ]
 }

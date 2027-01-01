@@ -309,3 +309,23 @@ fn a_relay_with_no_address_is_still_a_relay() {
         assert!(!printed.contains("is no relay"), "{name}: {printed}");
     }
 }
+
+// Property: with a list of relays by hand the place promises no try to the addresses that nobody asks, and says so in one
+// line in place of the table, in the browser and in the terminal. Source of truth: a list in `collect.relays` is all that
+// is asked.
+#[test]
+fn a_list_by_hand_promises_nothing_to_the_others() {
+    let said = "Only the relays listed in the settings are asked. 722 other addresses are known.";
+    let all = states::every_place();
+    for (name, is_listed) in [("relays-only-listed", true), ("relays", false)] {
+        let state = all.iter().find(|state| state.name == name).unwrap();
+        for text in [
+            html::page(&state.page, "style", false),
+            screens(state, &SCREEN).concat(),
+        ] {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(text.contains(said), is_listed, "{name}: {text}");
+            assert_eq!(text.contains("the first try"), !is_listed, "{name}: {text}");
+        }
+    }
+}

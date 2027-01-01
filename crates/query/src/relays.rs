@@ -60,7 +60,8 @@ impl Query {
         );
         let new = new(&all, now);
         let tries = db.part(|db| db.registry(lookup::last_tries(&self.store)));
-        let not_checked = tries.await.map(|tries| not_checked(&tries));
+        let only_listed = matches!(self.collect.relays, lookup::Relays::List(_));
+        let not_checked = tries.await.map(|tries| not_checked(&tries, only_listed));
         let mut not_known = 0;
         all.retain(|one| {
             let fits = fits(&filters, one, now);
@@ -77,6 +78,7 @@ impl Query {
             not_known,
             new: Some(new),
             not_checked,
+            only_listed,
         })
     }
 
@@ -315,13 +317,15 @@ fn new(all: &[One], now: u64) -> Counts {
     )
 }
 
-/// The addresses that are no relay yet, by what the last try gave.
-fn not_checked(tries: &[(Option<String>, u64)]) -> Counts {
+/// The addresses that are no relay yet, by what the last try gave. With a list by hand (`only_listed`) no first try comes.
+fn not_checked(tries: &[(Option<String>, u64)], only_listed: bool) -> Counts {
+    let never = match only_listed {
+        true => "it was never tried",
+        false => "the first try is to come",
+    };
     let mut by_words: HashMap<&'static str, u64> = HashMap::new();
     for (reason, n) in tries {
-        let words = reason
-            .as_deref()
-            .map_or("the first try is to come", |reason| words(reason, 0));
+        let words = reason.as_deref().map_or(never, |reason| words(reason, 0));
         *by_words.entry(words).or_default() += n;
     }
     let mut rows: Vec<(&'static str, u64)> = by_words.into_iter().collect();

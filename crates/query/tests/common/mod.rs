@@ -100,7 +100,7 @@ pub(crate) async fn query_on(db: &TempDb, store: Store) -> Query {
     open_on(db, store, discovered(), KindPolicy::all(Level::Full)).await
 }
 
-fn discovered() -> Collect {
+pub(crate) fn discovered() -> Collect {
     Collect {
         runs: true,
         networks: bigbrotr_core::url::Network::ALL.to_vec(),

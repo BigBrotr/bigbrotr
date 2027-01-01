@@ -64,7 +64,8 @@ The files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#
 are gone too: [make new ones](public.md#token).
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
-installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.
+installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone. When it is gone
+already, `--set monitor.publish=true` or `--set rank.publish=true` with `init --restore` keeps it on.
 
 ### What you removed
 

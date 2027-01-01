@@ -14,10 +14,10 @@ use bigbrotr_pages::relay::NoDocument;
 use bigbrotr_pages::relays::Relays;
 use bigbrotr_pages::shape::Counts;
 use bigbrotr_pages::things::RelayState;
-use bigbrotr_query::{Query, ReadError, RelayAsked};
+use bigbrotr_query::{Collect, Query, ReadError, RelayAsked};
 use bigbrotr_store::testkit::TempDb;
 
-use common::{ANSWER, anonymous, database, now, query, run};
+use common::{ANSWER, anonymous, database, discovered, now, query, query_of, run};
 
 const DAY: u64 = 86_400;
 const DOCUMENT: &str = r#"{"name":"One","software":"https://x.example/strfry.git","version":"2","supported_nips":[1,11],"limitation":{"max_limit":500,"auth_required":false}}"#;
@@ -484,6 +484,13 @@ async fn all_relays_are_lines_in_an_order() {
     assert_eq!(list.new.unwrap().total, Some(1));
     let tries = list.not_checked.unwrap();
     assert_eq!((tries.total, tries.whole), (Some(2), Some(2)));
+    assert!(!list.only_listed);
+    let by_hand = Collect {
+        relays: bigbrotr_query::Relays::List(vec![url("wss://tidewater.example")]),
+        ..discovered()
+    };
+    let by_hand = all(&query_of(&db, by_hand).await, &[], 50).await;
+    assert!(by_hand.only_listed);
 
     let first = all(&q, &[("order", "name")], 2).await;
     assert_eq!(first.relays.next.as_deref(), Some("relays-2"));

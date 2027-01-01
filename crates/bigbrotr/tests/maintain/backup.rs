@@ -17,7 +17,7 @@ struct Place {
     target: ObjectStore,
 }
 
-/// The settings of the installation that is saved: its data is on another disk of its machine.
+/// The settings of the installation that is saved: its data is on another disk of its machine, and it publishes.
 const OLD: &str = "# mine
 [collect]
 relays = [\"wss://old.example.org\"]
@@ -27,6 +27,9 @@ text_max = \"16KiB\"  # no long ones
 data = \"/mnt/old/bigbrotr\"
 project = \"old\"
 sql_port = 18999
+[monitor]
+publish = true
+publish_to = [\"wss://relay.example.org\"]
 ";
 
 impl Place {
@@ -97,7 +100,8 @@ impl Drop for Place {
 // Property: what a person saved with `backup now`, beside a maintain that works and after a first try that was killed, comes
 // back into new engines with `restore` and the maintain of the new installation, which is killed on its way: every event,
 // every copy and the numbers of it. A file that went bad is named by `backup check`, and the next backup makes it good.
-// The settings come back too, but for what is of the machine. Source of truth: the five events of this test, by SQL in both
+// The settings come back too, but for what is of the machine: and a publication is off, and said to be off, unless a person
+// turned it on for the new one. Source of truth: the five events of this test, by SQL in both
 // installations, and the file `OLD`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_person_saves_it_and_brings_it_back() {
@@ -179,11 +183,16 @@ async fn a_person_saves_it_and_brings_it_back() {
         begun["kept"],
         json!(["machine.data", "machine.project", "backup.to"])
     );
+    assert_eq!(begun["publication_off"], json!(["NIP-66"]));
     let (_, to) = (env_new.iter())
         .find(|(name, _)| *name == "BIGBROTR_BACKUP_URL")
         .unwrap();
     let data = "data = \"/mnt/old/bigbrotr\"\nproject = \"old\"";
-    let here = OLD.replace(data, "data = \"./data\"\nproject = \"new\"");
+    let off =
+        format!("# turned off by restore {night}: set to true to publish again\npublish = false");
+    let here = OLD
+        .replace(data, "data = \"./data\"\nproject = \"new\"")
+        .replace("publish = true", &off);
     assert_eq!(
         place.file("new"),
         format!("{here}\n[backup]\nto = \"{to}\"\n")
@@ -202,6 +211,8 @@ async fn a_person_saves_it_and_brings_it_back() {
         "s3://other/place",
         "--set",
         "serve.port=17099",
+        "--set",
+        "monitor.publish=true",
     ];
     place.made("third", &flags, &env_third);
     let waits = place.file("third");
@@ -209,7 +220,8 @@ async fn a_person_saves_it_and_brings_it_back() {
         waits.contains("relays = [] #") && waits.contains(&format!("to = \"{to}\" #")),
         "{waits}"
     );
-    place.says("third", &["restore", "--confirm", night], &env_third, 0);
+    let begun = place.says("third", &["restore", "--confirm", night], &env_third, 0);
+    assert_eq!(begun["publication_off"], json!([]), "{begun}");
     let here = OLD
         .replace(data, &format!("data = \"{other}\"\nproject = \"third\""))
         .replace("old.example.org", "new.example.org");

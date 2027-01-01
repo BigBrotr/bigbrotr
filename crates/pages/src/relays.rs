@@ -30,6 +30,8 @@ pub struct Relays {
     pub new: Option<Counts>,
     /// The addresses that were not proved to be a relay, by what the last try gave.
     pub not_checked: Option<Counts>,
+    /// The settings list the relays by hand, so no other address is asked.
+    pub only_listed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -153,6 +155,19 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("see-also", ""),
 ];
 
+/// What stands in place of the addresses that wait for a try: with a list by hand no try comes.
+fn only_listed(r: &Relays) -> String {
+    let others = r.not_checked.as_ref().and_then(|counts| counts.whole);
+    let only = "Only the relays listed in the settings are asked.";
+    match others.filter(|n| *n > 0) {
+        Some(n) => {
+            let others = say::many(n, "other address is", "other addresses are");
+            format!("{only} {others} known.")
+        }
+        None => only.to_owned(),
+    }
+}
+
 pub fn page(r: &Relays) -> Page {
     let names = Names::new();
     let at = At {
@@ -182,13 +197,17 @@ pub fn page(r: &Relays) -> Page {
     let new = at
         .first_of("new", "New relays", "Relay", &r.new, Place::Changes)
         .note("7 days.");
-    let tried = at.counts(
-        "not-checked",
-        "Not checked yet",
-        "The last try",
-        &r.not_checked,
-    );
-    let tried = tried.note("Not proved to be a relay, and why.");
+    let tried = match r.only_listed {
+        true => Section::new("not-checked", "Not checked", Vec::new()).none(&only_listed(r)),
+        false => at
+            .counts(
+                "not-checked",
+                "Not checked yet",
+                "The last try",
+                &r.not_checked,
+            )
+            .note("Not proved to be a relay, and why."),
+    };
     let more = [
         (
             Place::Compare,
