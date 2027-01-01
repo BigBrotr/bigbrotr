@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::list::List;
+use crate::page::groups;
 use crate::page::{
     Cell, Column, Fact, Line, Page, Part, Role, Section, Sign, Table, Text, Where, care, code,
     pairs, quiet, text,
@@ -265,20 +266,18 @@ pub fn page(r: &Relay) -> Page {
             .as_ref()
             .map(|stated| vec![stated_and_found(r, stated)]),
     );
+    let mut answers = Vec::new();
+    answers.extend(r.checks.as_ref().map(|list| {
+        checks(r, list).all(list.rows.len(), list.total, here().with("list", "checks"))
+    }));
+    answers.extend(r.versions.as_ref().map(|list| {
+        versions(r, list).all(list.rows.len(), list.total, here().with("list", "versions"))
+    }));
+    let mut holds = Vec::new();
     if r.events.is_some() {
-        rows.push(vec![over_time(&r.over_time)]);
-        let gone = "no-longer-found";
-        let gone = at.counts(
-            gone,
-            "No longer found",
-            "What else is known",
-            &r.no_longer_found,
-        );
-        rows.extend(pairs([
+        holds.push(vec![over_time(&r.over_time)]);
+        holds.extend(pairs([
             at.first_of("kinds", "Kinds", "Kind", &r.kinds, of_this(Place::Kinds)),
-            at.counts("copies", "Copies", "Other relays", &r.copies)
-                .note("Its events on other relays."),
-            gone.note("30 days."),
             at.first_of(
                 "pubkeys",
                 "Pubkeys",
@@ -286,26 +285,34 @@ pub fn page(r: &Relay) -> Page {
                 &r.pubkeys,
                 of_this(Place::Pubkeys),
             ),
+            at.counts("copies", "Copies", "Other relays", &r.copies)
+                .note("Its events on other relays."),
+            at.counts(
+                "no-longer-found",
+                "No longer found",
+                "What else is known",
+                &r.no_longer_found,
+            )
+            .note("30 days."),
         ]));
-        rows.push(vec![at.first_of(
+        let all = of_this(Place::Statistic("events-in-common"));
+        holds.push(vec![at.first_of(
             "in-common",
             "Events in common",
             "Relay",
             &r.in_common,
-            of_this(Place::Statistic("events-in-common")),
+            all,
         )]);
     }
-    let mut halves = Vec::new();
-    halves.extend(r.checks.as_ref().map(|list| {
-        checks(r, list).all(list.rows.len(), list.total, here().with("list", "checks"))
-    }));
-    halves.extend(r.read_back.as_ref().map(|back| read_back(r, back)));
-    halves.extend(r.versions.as_ref().map(|list| {
-        versions(r, list).all(list.rows.len(), list.total, here().with("list", "versions"))
-    }));
-    halves.extend(r.how_we_read.as_ref().map(|how| how_we_read(r, how)));
-    halves.extend(r.signed.as_ref().map(|signed| signed.section(at)));
-    rows.extend(pairs(halves));
+    let mut reading = Vec::new();
+    reading.extend(r.read_back.as_ref().map(|back| read_back(r, back)));
+    reading.extend(r.how_we_read.as_ref().map(|how| how_we_read(r, how)));
+    reading.extend(r.signed.as_ref().map(|signed| signed.section(at)));
+    let groups = groups([
+        ("answers", "Does it answer", pairs(answers)),
+        ("holds", "What it holds and loses", holds),
+        ("reading", "How we read it", pairs(reading)),
+    ]);
     let mut about = vec![code(r.url.clone())];
     if r.events.is_some() {
         about.extend([text(" · "), text("Compare").to(of_this(Place::Compare))]);
@@ -316,6 +323,7 @@ pub fn page(r: &Relay) -> Page {
         about,
         as_of: None,
         rows,
+        groups,
     }
 }
 

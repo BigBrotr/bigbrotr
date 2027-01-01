@@ -5,7 +5,7 @@ use crate::draw::{self, Size};
 use crate::markup::Markup;
 use crate::page::{
     Bit, Cell, Column, Dot, Fact, Field, Grid, Input, Layers, Line, Look, Message, Order, Page,
-    Part, Post, Role, Section, Sign, Table, Text, Where, words,
+    Part, Post, Role, Rows, Section, Sign, Table, Text, Where, words,
 };
 use crate::say;
 use crate::to::{BAR, Place, To};
@@ -24,7 +24,23 @@ pub fn page(page: &Page, files: &str) -> String {
     bar(page, &mut out);
     out.raw(r#"<main class="w">"#);
     title(page, &mut out);
-    for row in &page.rows {
+    rows(page, &page.rows, &mut out);
+    for group in &page.groups {
+        out.raw(r#"<h2 class="group""#)
+            .attr("id", group.id)
+            .raw(">")
+            .text(group.name)
+            .raw("</h2>");
+        rows(page, &group.rows, &mut out);
+    }
+    out.raw("</main>");
+    foot(page, &mut out);
+    out.raw("</body></html>\n");
+    out.into_string()
+}
+
+fn rows(page: &Page, rows: &Rows, out: &mut Markup) {
+    for row in rows {
         let class = match row.len() {
             2 => "two",
             3 => "three",
@@ -35,24 +51,20 @@ pub fn page(page: &Page, files: &str) -> String {
         out.raw(if plain { "<div" } else { "<section" });
         if class.is_empty() {
             out.raw(">");
-            row.iter().for_each(|one| section(page, one, &mut out));
+            row.iter().for_each(|one| section(page, one, out));
         } else {
             out.raw(if plain { "" } else { "><div" })
                 .class(class)
                 .raw(">");
             for one in row {
                 out.raw("<div>");
-                section(page, one, &mut out);
+                section(page, one, out);
                 out.raw("</div>");
             }
             out.raw(if plain { "" } else { "</div>" });
         }
         out.raw(if plain { "</div>" } else { "</section>" });
     }
-    out.raw("</main>");
-    foot(page, &mut out);
-    out.raw("</body></html>\n");
-    out.into_string()
 }
 
 fn head(page: &Page, files: &str, out: &mut Markup) {
@@ -82,7 +94,7 @@ fn head(page: &Page, files: &str, out: &mut Markup) {
 /// What a chat shows beside a link: the start of the text, if there is one, and the first fact.
 fn preview(page: &Page) -> String {
     let mut out = String::new();
-    let sections = page.rows.iter().flatten();
+    let sections = page.sections();
     let parts: Vec<&Part> = sections.flat_map(|section| &section.parts).collect();
     if let Some(prose) = parts.iter().find_map(|part| match part {
         Part::Text(Text::Prose(prose)) => Some(prose),
@@ -111,11 +123,7 @@ fn bar(page: &Page, out: &mut Markup) {
     out.raw(
         r#"BigBrotr</a><input type="checkbox" id="menu" class="vh"><label for="menu">Menu</label>"#,
     );
-    let search = page
-        .rows
-        .iter()
-        .flatten()
-        .flat_map(|section| &section.parts);
+    let search = page.sections().flat_map(|section| &section.parts);
     if !search
         .into_iter()
         .any(|part| matches!(part, Part::Search(_)))
@@ -159,20 +167,23 @@ fn title(page: &Page, out: &mut Markup) {
         out.raw("</p>");
     }
     out.raw("</div>");
-    let named: Vec<&Section> = page
+    // the sections that stand first, and the groups of the others
+    let first = page
         .rows
         .iter()
         .flatten()
-        .filter(|s| !s.name.is_empty())
-        .collect();
-    if named.len() >= LISTED {
+        .filter(|one| !one.name.is_empty());
+    let first = first.map(|one| (one.id, one.name.as_str(), one.count.as_str()));
+    let groups = page.groups.iter().map(|group| (group.id, group.name, ""));
+    let links: Vec<_> = first.chain(groups).collect();
+    if links.len() >= LISTED {
         out.raw(r#"<nav class="go" aria-label="On this page">"#);
-        for section in named {
+        for (id, name, count) in links {
             out.raw("<a")
-                .attr("href", &format!("#{}", section.id))
+                .attr("href", &format!("#{id}"))
                 .raw(">")
-                .text(&section.name);
-            number(&section.count, out);
+                .text(name);
+            number(count, out);
             out.raw("</a>");
         }
         out.raw("</nav>");

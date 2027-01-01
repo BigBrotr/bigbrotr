@@ -223,6 +223,7 @@ pub fn page(r: &Relays) -> Page {
         .into(),
         as_of: None,
         rows,
+        groups: vec![],
     }
 }
 

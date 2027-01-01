@@ -684,3 +684,13 @@ pub(crate) fn over_time(counts: &Option<OverTime>) -> Section {
         counts.table("By month")
     })
 }
+
+/// A day in the JSON: `2026-12-30`.
+pub(crate) fn day<S: Serializer>(day: &Date, out: S) -> Result<S::Ok, S::Error> {
+    out.collect_str(day)
+}
+
+/// A month in the JSON: `2026-12`.
+pub(crate) fn month<S: Serializer>(month: &Date, out: S) -> Result<S::Ok, S::Error> {
+    out.serialize_str(&month_key(*month))
+}

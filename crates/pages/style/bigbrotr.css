@@ -127,6 +127,7 @@ section { margin-top: var(--s8); }
 .head + section, .go + section, .search + section { margin-top: var(--s4); }
 .sec { border-top: var(--rule) solid var(--ink); padding: var(--s3) 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s4); }
 h2 { font: var(--t-h2); font-weight: 700; letter-spacing: -.015em; }
+h2.group { margin-top: 112px; font: 34px/40px var(--text); font-weight: 750; letter-spacing: -.02em; } h2.group + section { margin-top: var(--s4); } @media (max-width: 860px) { h2.group { margin-top: 72px; font-size: 27px; line-height: 34px; } }
 h3 { font: var(--t-md); font-weight: 650; padding: var(--s5) 0 var(--s1); } h3:first-child { padding-top: 0; }
 h2 span { font-weight: 400; color: var(--muted); }
 .sec p { flex: 1 1 0; min-width: 180px; font: var(--t-sm); color: var(--ink-2); }

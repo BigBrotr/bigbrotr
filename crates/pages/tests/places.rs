@@ -11,7 +11,7 @@ use bigbrotr_pages::text::Screen;
 use bigbrotr_pages::{html, text};
 
 fn sections(state: &states::Made) -> impl Iterator<Item = &Section> {
-    let sections = state.page.rows.iter().flatten();
+    let sections = state.page.sections();
     sections.filter(|section| !section.name.is_empty())
 }
 

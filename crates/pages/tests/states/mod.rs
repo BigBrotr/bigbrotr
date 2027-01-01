@@ -2,6 +2,7 @@
 //! here, each other place in a file of its own.
 #![allow(dead_code)] // each file of tests takes what it needs
 
+mod pubkey;
 mod relay;
 mod world;
 
@@ -794,5 +795,6 @@ fn made<A: Serialize>(name: &'static str, answer: &A, page: fn(&A) -> Page) -> M
 pub(crate) fn every_place() -> Vec<Made> {
     let events = all().into_iter();
     let events = events.map(|(name, event)| made(name, &event, bigbrotr_pages::event::page));
-    events.chain(relay::states()).collect()
+    let others = [relay::states(), pubkey::states()];
+    events.chain(others.into_iter().flatten()).collect()
 }

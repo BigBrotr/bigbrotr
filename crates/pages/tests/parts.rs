@@ -36,6 +36,7 @@ fn page(parts: Vec<Part>) -> Page {
         about: vec![],
         as_of: None,
         rows,
+        groups: vec![],
     }
 }
 

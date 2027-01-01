@@ -321,6 +321,7 @@ pub fn page(e: &Event) -> Page {
         about: about(e),
         as_of: None,
         rows,
+        groups: vec![],
     }
 }
 

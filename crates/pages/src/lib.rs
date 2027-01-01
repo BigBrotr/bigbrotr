@@ -6,12 +6,15 @@
 
 mod draw;
 pub mod event;
+pub mod events;
 pub mod filter;
 pub mod html;
 mod ink;
 pub mod list;
 mod markup;
 pub mod page;
+pub mod pubkey;
+pub mod pubkeys;
 pub mod relay;
 pub mod relays;
 pub mod say;

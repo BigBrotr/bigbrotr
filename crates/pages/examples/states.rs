@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     for place in states::every_place() {
         let file = |end: &str| folder.join(format!("{}.{end}", place.name));
         let print = |only| text::page(&place.page, &screen, only).ok_or("no screen");
-        let sections = place.page.rows.iter().flatten();
+        let sections = place.page.sections();
         let asked: Vec<&str> = sections.filter(|one| one.asked).map(|one| one.id).collect();
         let mut screens = print(None)?;
         for id in asked {

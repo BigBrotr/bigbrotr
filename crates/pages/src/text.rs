@@ -6,7 +6,7 @@ pub use crate::ink::Screen;
 use crate::ink::{Paint, Piece};
 use crate::page::{
     Bit, Cell, Column, Dot, Fact, Grid, Layers, Line, Look, Message, Order, Page, Part, Post, Role,
-    Section, Series, Sign, Table, Text, Where, whole,
+    Rows, Section, Series, Sign, Table, Text, Where, whole,
 };
 use crate::say;
 
@@ -32,7 +32,7 @@ pub fn page(page: &Page, screen: &Screen, only: Option<&str>) -> Option<String> 
     if let Some(day) = &page.as_of {
         out.say(&format!("As of {day}"), Paint::Muted);
     }
-    let sections = || page.rows.iter().flatten();
+    let sections = || page.sections();
     if let Some(id) = only {
         out.section(sections().find(|section| section.id == id)?);
         return Some(out.text);
@@ -40,14 +40,26 @@ pub fn page(page: &Page, screen: &Screen, only: Option<&str>) -> Option<String> 
     sections()
         .filter(|section| !section.asked)
         .for_each(|section| out.section(section));
-    let asked = sections()
-        .filter(|section| section.asked)
-        .map(|section| section.id);
-    let options: Vec<String> = asked.chain(["json"]).map(|id| format!("--{id}")).collect();
     out.blank();
-    let more = vec![screen.piece("more   ", Paint::Muted)];
-    let options = screen.piece(&options.join(" · "), Paint::Ink);
-    out.flow(more, vec![options]);
+    let options = |rows: &Rows, last: &[&str]| {
+        let asked = rows.iter().flatten().filter(|section| section.asked);
+        let ids = asked.map(|section| section.id).chain(last.iter().copied());
+        let ids: Vec<String> = ids.map(|id| format!("--{id}")).collect();
+        vec![screen.piece(&ids.join(" · "), Paint::Ink)]
+    };
+    let first = [("more", options(&page.rows, &["json"]))];
+    let groups = page.groups.iter();
+    let lines = first
+        .into_iter()
+        .chain(groups.map(|group| (group.name, options(&group.rows, &[]))));
+    let wide = page.groups.iter().map(|group| group.name.len()).max();
+    let wide = wide.unwrap_or(0).max("more".len()) + GAP + 1;
+    for (name, options) in lines {
+        out.flow(
+            vec![screen.piece(&format!("{name:wide$}"), Paint::Muted)],
+            options,
+        );
+    }
     Some(out.text)
 }
 

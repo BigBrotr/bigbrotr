@@ -14,8 +14,29 @@ pub struct Page {
     pub about: Line,
     /// The time of what is shown, when it is not now: `30 Dec 2026`.
     pub as_of: Option<String>,
-    /// One to three sections stand side by side; where there is no room, one after the other.
-    pub rows: Vec<Vec<Section>>,
+    /// What answers first.
+    pub rows: Rows,
+    /// The rest of a long page, in the order in which one asks.
+    pub groups: Vec<Group>,
+}
+
+/// One to three sections stand side by side; where there is no room, one after the other.
+pub type Rows = Vec<Vec<Section>>;
+
+/// Sections that answer one question.
+pub struct Group {
+    pub id: &'static str,
+    /// `What it writes`
+    pub name: &'static str,
+    pub rows: Rows,
+}
+
+impl Page {
+    /// All its sections.
+    pub fn sections(&self) -> impl Iterator<Item = &Section> {
+        let groups = self.groups.iter().map(|group| &group.rows);
+        [&self.rows].into_iter().chain(groups).flatten().flatten()
+    }
 }
 
 pub struct Section {
@@ -160,6 +181,16 @@ pub(crate) fn pairs(sections: impl IntoIterator<Item = Section>) -> Vec<Vec<Sect
         rows.push(sections.by_ref().take(2).collect());
     }
     rows
+}
+
+/// The groups that have something.
+pub(crate) fn groups<const N: usize>(
+    groups: [(&'static str, &'static str, Rows); N],
+) -> Vec<Group> {
+    let groups = groups.into_iter().filter(|(_, _, rows)| !rows.is_empty());
+    groups
+        .map(|(id, name, rows)| Group { id, name, rows })
+        .collect()
 }
 
 /// A piece of a line. Its text can be a stranger's: the printers make it safe.
