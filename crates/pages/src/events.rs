@@ -88,9 +88,9 @@ pub struct Row {
     pub relays: Option<Vec<String>>,
     /// When this installation had it first.
     pub first_seen_ms: Option<i64>,
-    /// The pubkeys and the events that cite it, where the list is ordered by them.
+    /// So many pubkeys cited it on the day of the list; only in the list of the most cited.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cited_by_pubkeys: Option<u64>,
-    pub cited_by_events: Option<u64>,
     /// Of a zap: the amount of the invoice.
     pub sats: Option<u64>,
 }
@@ -248,7 +248,6 @@ pub(crate) fn table(at: At, rows: &[Row], is_all: bool) -> Table {
             },
             things::kind(event.kind).into(),
             cited.into(),
-            one.cited_by_events.map_or(String::new(), say::count).into(),
             relays.into(),
             say::near(event.created_at, at.now).into(),
         ]
@@ -263,7 +262,6 @@ pub(crate) fn table(at: At, rows: &[Row], is_all: bool) -> Table {
             order: order(is_cited),
             ..Column::number("Cited by", Role::Main)
         },
-        Column::number("Events", Role::Less),
         Column::number("Found on", Role::Side),
         Column {
             order: order(!is_cited),

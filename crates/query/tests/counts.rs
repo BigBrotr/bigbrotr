@@ -344,7 +344,7 @@ async fn sets(db: &TempDb) {
          (202610, 0, 1, 4, 600), (202610, 1, 2, 4, 400), (202611, 0, 2, 7, 9500), (202611, 1, 1, 7, 500)"
             .to_owned(),
         "INSERT INTO group_month (month, property, value, number, events, alone) VALUES \
-         (202610, '', '', 4, 100, 100), (202610, 'company', 'Larkfield', 4, 60, 20), \
+         (202610, '', '', 4, 10000, 10000), (202610, 'company', 'Larkfield', 4, 6000, 2000), \
          (202611, '', '', 7, 10000, 10000), (202611, 'company', 'Larkfield', 7, 8000, 3000), \
          (202611, 'company', 'Seaworks', 7, 5000, 1000), (202611, 'software', 'strfry', 7, 300, 0)"
             .to_owned(),
@@ -488,6 +488,15 @@ async fn the_statistics_of_sets_say_what_comes_from_a_sample() {
     assert!(
         companies.contains(&[json!("Larkfield"), json!(0.8), json!(0.3)]),
         "{companies:?}"
+    );
+    let of_larkfield = rows(&groups.companies);
+    let of_larkfield = of_larkfield.iter().find(|row| row["name"] == "Larkfield");
+    let months = of_larkfield.unwrap()["found_by_month"]["values"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        months[months.len() - 3..],
+        [json!(null), json!(0.6), json!(0.8)]
     );
     // the night did not know this group, so nothing is known of it, and never 0
     assert!(

@@ -20,7 +20,7 @@ pub(crate) struct ForMost {
 }
 
 /// What is found with one company, country, software or operator.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Row, Deserialize)]
 pub(crate) struct Group {
     /// `company`, `as_number`, `country`, `software` or `operator`; empty for all events.
     pub(crate) property: String,
@@ -29,6 +29,8 @@ pub(crate) struct Group {
     pub(crate) events: u64,
     /// Of these, those on no relay outside the group.
     pub(crate) alone: u64,
+    /// The events of each full month that a night counted.
+    pub(crate) months: Vec<(u32, u64)>,
 }
 
 impl Night {
@@ -69,22 +71,17 @@ impl Night {
         Ok((rows.collect(), events, relays))
     }
 
-    /// The groups of the last full month; the one with an empty property has all events.
+    /// The groups of the last full month, and what each had in the months before it; the one with an empty property has all events.
     pub(crate) async fn groups(&self, db: Reader<'_>) -> Result<Vec<Group>, ReadError> {
         let sql = format!(
-            "SELECT toString(property) AS of, value, toUInt64(sum(events)) AS n, toUInt64(greatest(sum(alone), 0)) AS only \
-             FROM bigbrotr.group_month WHERE {} AND month = {} GROUP BY of, value HAVING sum(events) > 0 ORDER BY only DESC, of, value",
+            "SELECT of AS property, value, maxIf(n, month = {full}) AS events, maxIf(only, month = {full}) AS alone, groupArray((month, n)) AS months FROM ( \
+               SELECT month, toString(property) AS of, value, toUInt64(sum(events)) AS n, toUInt64(greatest(sum(alone), 0)) AS only \
+               FROM bigbrotr.group_month WHERE {} GROUP BY month, of, value HAVING sum(events) > 0) \
+             GROUP BY of, value HAVING events > 0 ORDER BY alone DESC, of, value",
             self.all(),
-            self.full_month()
+            full = self.full_month()
         );
-        let rows: Vec<(String, String, u64, u64)> = db.rows("the groups of relays", &sql).await?;
-        let group = |(property, value, events, alone)| Group {
-            property,
-            value,
-            events,
-            alone,
-        };
-        Ok(rows.into_iter().map(group).collect())
+        db.rows("the groups of relays", &sql).await
     }
 
     /// The share of the events of each month that is only with one company, the one with the most of them.

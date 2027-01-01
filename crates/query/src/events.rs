@@ -419,7 +419,6 @@ impl Query {
                 relays,
                 first_seen_ms: first,
                 cited_by_pubkeys: None,
-                cited_by_events: None,
                 sats: (event.kind == ZAP).then(|| sats(&event.tags)).flatten(),
                 event: event.signed(),
             }

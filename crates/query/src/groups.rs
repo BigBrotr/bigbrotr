@@ -12,7 +12,7 @@ use bigbrotr_pages::things::{Names, RelayState};
 use bigbrotr_store::lookup;
 
 use crate::changes::online;
-use crate::counted::{Group as Counted, Night};
+use crate::counted::{Group as Counted, Night, number_by_month};
 use crate::reader::{Pages, Reader, whole};
 use crate::relay::{facts, standing::seconds, standing::standing};
 use crate::{Budget, Query, ReadError};
@@ -168,6 +168,8 @@ struct OfEvents<'n> {
     /// The groups with the most events that are on no relay outside them, the most first.
     first: Vec<&'n Counted>,
     all: u64,
+    /// All events of each full month.
+    months: HashMap<u32, u64>,
 }
 
 impl<'n> OfEvents<'n> {
@@ -181,12 +183,13 @@ impl<'n> OfEvents<'n> {
                 .filter_map(|(sort, _)| all.iter().find(|one| one.property == *sort))
                 .collect(),
             all: events.map_or(0, |one| one.events),
+            months: events.map_or(HashMap::new(), |one| one.months.iter().copied().collect()),
         }
     }
 
-    /// The share of all events that is on a relay of the group, and the share that is on no other relay. A group that no
-    /// count names is not known.
-    fn shares(&self, list: &str, key: &str) -> [Value; 2] {
+    /// The share of all events that is on a relay of the group, the share that is on no other relay, and the first of them in
+    /// each full month. A group that no count names is not known.
+    fn shares(&self, list: &str, key: &str) -> [Value; 3] {
         let sort = SORTS.iter().find(|(_, name)| *name == list);
         let value = match list {
             "software" => key.to_lowercase(),
@@ -195,8 +198,17 @@ impl<'n> OfEvents<'n> {
         };
         let group = sort.and_then(|(sort, _)| self.groups.get(&(*sort, value.as_str())));
         match group {
-            Some(one) => [one.events, one.alone].map(|n| self.night.share_value(n, self.all)),
-            None => [Value::NoData, Value::NoData],
+            Some(one) => {
+                let [found, only] =
+                    [one.events, one.alone].map(|n| self.night.share_value(n, self.all));
+                let share = |(month, n): &(u32, u64)| {
+                    let all = self.months.get(month)?;
+                    Some((*month, self.night.share(*n, *all)?))
+                };
+                let months = one.months.iter().filter_map(share);
+                [found, only, number_by_month(self.night.day(), months)]
+            }
+            None => [Value::NoData, Value::NoData, Value::NoData],
         }
     }
 
@@ -266,8 +278,12 @@ fn table(
     };
     let mut columns = vec![RELAYS, Count::new("online", "Online")];
     columns.extend(events.iter().flat_map(|events| {
-        [("found", "Found there"), ("only", "Only there")]
-            .map(|(key, name)| Count::share(key, name).one_in(events.night.one_in()))
+        [
+            ("found", "Found there"),
+            ("only", "Only there"),
+            ("found_by_month", "By month"),
+        ]
+        .map(|(key, name)| Count::share(key, name).one_in(events.night.one_in()))
     }));
     pages.counts(name, columns, groups.into_iter().map(row).collect())
 }

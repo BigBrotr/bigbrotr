@@ -346,7 +346,6 @@ fn simple() -> [One; 4] {
         .take(4)
         .map(|row| bigbrotr_pages::events::Row {
             cited_by_pubkeys: Some(1_811),
-            cited_by_events: Some(2_411),
             ..row
         })
         .collect();

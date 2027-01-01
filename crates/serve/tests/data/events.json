@@ -10,8 +10,6 @@
     "next": "2-1798750540-3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
     "rows": [
       {
-        "cited_by_events": null,
-        "cited_by_pubkeys": null,
         "event": {
           "content": "The evening ferry is late again.",
           "created_at": 1798750612,
@@ -32,8 +30,6 @@
         "sats": null
       },
       {
-        "cited_by_events": null,
-        "cited_by_pubkeys": null,
         "event": {
           "content": "",
           "created_at": 1798750540,

@@ -6,8 +6,6 @@
     "next": "c3",
     "rows": [
       {
-        "cited_by_events": null,
-        "cited_by_pubkeys": null,
         "event": {
           "content": "Snow on the pier this evening. The lamp is still warm.",
           "created_at": 1798750607,
@@ -23,8 +21,6 @@
         "sats": null
       },
       {
-        "cited_by_events": null,
-        "cited_by_pubkeys": null,
         "event": {
           "content": "+",
           "created_at": 1798750628,

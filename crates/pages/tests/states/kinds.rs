@@ -20,7 +20,8 @@ use super::world::*;
 
 /// Events of a thing by month, as a cell.
 pub(crate) fn by_month(n: u64) -> Value {
-    let values = (0..72).map(|i| Some(n / 72 * i / 36)).collect();
+    let events = |i: u32| Some(f64::from(u32::try_from(n).unwrap() / 72 * i / 36));
+    let values = (0..72).map(events).collect();
     Value::Months(Date::new(2021, 1, 1).unwrap(), values)
 }
 

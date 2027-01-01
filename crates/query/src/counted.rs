@@ -449,16 +449,15 @@ pub(crate) fn value(month: Date) -> u32 {
     year.unsigned_abs() * 100 + month
 }
 
-/// The months of a chart up to that of `day`, each with its events; `None` for one without any.
-fn steps(day: Date, months: &[Sum]) -> (Date, Vec<Option<Sum>>) {
+/// The months of a chart up to that of `day`, each with what is known of it.
+fn steps<T: Copy>(day: Date, months: impl Iterator<Item = (u32, T)>) -> (Date, Vec<Option<T>>) {
     let (year, month) = FIRST;
     let start = Date::new(year, month, 1).unwrap_or(day);
-    let by_month: HashMap<u32, &Sum> = months.iter().map(|one| (one.of, one)).collect();
+    let by_month: HashMap<u32, T> = months.collect();
     let mut steps = Vec::new();
     let mut at = start;
     while at <= day.month_start() {
-        let sum = by_month.get(&value(at));
-        steps.push(sum.copied().copied());
+        steps.push(by_month.get(&value(at)).copied());
         at = at.next_month();
     }
     (start, steps)
@@ -466,9 +465,16 @@ fn steps(day: Date, months: &[Sum]) -> (Date, Vec<Option<Sum>>) {
 
 /// The events of each month, as a cell of a table.
 pub(crate) fn by_month(day: Date, months: &[Sum]) -> Value {
+    number_by_month(
+        day,
+        months.iter().map(|one| (one.of, num::float(one.events))),
+    )
+}
+
+/// The same of any number of the months.
+pub(crate) fn number_by_month(day: Date, months: impl Iterator<Item = (u32, f64)>) -> Value {
     let (start, steps) = steps(day, months);
-    let events = steps.iter().map(|one| one.map(|one| one.events));
-    Value::Months(start, events.collect())
+    Value::Months(start, steps)
 }
 
 /// The events by the relays that have each, in steps.
@@ -509,7 +515,7 @@ pub(crate) fn in_steps(steps: &[(u32, u32)], all: &[(u32, u64)]) -> Counts {
 
 /// `counts` of each month from `FIRST` to that of `day`, which is not over. What a count has now is its last month that is over.
 pub(crate) fn over_months(day: Date, months: &[Sum], counts: &[(Count, Number)]) -> OverTime {
-    let (start, steps) = steps(day, months);
+    let (start, steps) = steps(day, months.iter().map(|one| (one.of, *one)));
     let course = |(count, of): &(Count, Number)| {
         let values: Vec<Option<f64>> = steps.iter().map(|one| one.as_ref().and_then(of)).collect();
         let back = |n: usize| values.iter().rev().nth(n).copied().flatten();

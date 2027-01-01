@@ -42,7 +42,6 @@ pub(crate) fn row(
         relays: None,
         first_seen_ms: None,
         cited_by_pubkeys: None,
-        cited_by_events: None,
         sats: (kind == 9735).then_some(2_100),
     }
 }

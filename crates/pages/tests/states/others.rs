@@ -16,7 +16,7 @@ use bigbrotr_pages::search::{self, Search};
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::things::RelayState;
 
-use super::kinds::{by_month, none};
+use super::kinds::none;
 use super::pubkey::rows;
 use super::relay::{how, many as tidewater};
 use super::world::*;
@@ -301,7 +301,7 @@ fn groups_of_relays() -> Groups {
             Count::new("online", "Online"),
             Count::share("found", "Found there").one_in(16),
             Count::share("only", "Only there").one_in(16),
-            BY_MONTH,
+            Count::share("found_by_month", "By month").one_in(16),
         ]
     };
     let group = |name: &str, relays: u64| {
@@ -310,27 +310,11 @@ fn groups_of_relays() -> Groups {
             (relays / 2).into(),
             0.582.into(),
             0.264.into(),
-            by_month(relays * 72),
+            Value::Months(Date::new(2026, 10, 1).unwrap(), vec![Some(0.571), None]),
         ];
         (Thing::Name(name.into()), values)
     };
-    let others = (
-        Thing::Others(209),
-        vec![
-            691.into(),
-            439.into(),
-            Value::NoData,
-            Value::NoData,
-            Value::NoData,
-        ],
-    );
-    let of = |name: &str, n| {
-        Some(Counts::first(
-            columns(),
-            vec![group(name, n), others.clone()],
-            211,
-        ))
-    };
+    let of = |name: &str, n| Some(Counts::first(columns(), vec![group(name, n)], 211));
     Groups {
         as_of: NOW,
         counted_to: Some(CountedTo::Day(yesterday())),

@@ -197,7 +197,7 @@ pub enum Value {
     /// Against a time before: 0.55 is 55 % more.
     Change(f64),
     /// By month, from the month of the date; the last month is not over.
-    Months(Date, Vec<Option<u64>>),
+    Months(Date, Vec<Option<f64>>),
     /// A share of so few events of a sample that it says nothing.
     TooFew,
     NoData,
@@ -235,7 +235,10 @@ impl Value {
             Value::Standing(now) => json!(now),
             Value::At(at) => json!(at),
             Value::Change(ratio) => json!(ratio),
-            Value::Months(from, values) => json!({"from": month_key(*from), "values": values}),
+            Value::Months(from, values) => {
+                let values = values.iter().map(|n| n.map(|n| number(n, unit)));
+                json!({"from": month_key(*from), "values": values.collect::<Vec<_>>()})
+            }
             Value::TooFew | Value::NoData => Json::Null,
         }
     }
@@ -251,8 +254,8 @@ impl Value {
             Value::Months(start, values) => Cell::Series(Series {
                 start: *start,
                 step: Step::Month,
-                values: values.iter().map(|n| n.map(num::float)).collect(),
-                unit: Unit::Count,
+                values: values.clone(),
+                unit,
                 line: false,
                 open: true,
             }),
