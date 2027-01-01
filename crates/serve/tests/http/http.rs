@@ -22,12 +22,12 @@ use crate::common::{Answer, OPS, READ, bare, get, log, send, start};
 
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 
-/// The kinds as the parameters were read, with no read of an engine.
+/// The kind as the parameters were read, with no read of an engine.
 #[utoipa::path(method(get, post), path = "/v1/probe/asked")]
 async fn echo(mut p: Params) -> Result<Document<Value>, Problem> {
-    let kinds = p.list("kind", params::number::<u16>);
+    let kind = p.one("kind", params::number::<u16>);
     p.done()?;
-    Ok(Document(json!({ "kinds": kinds })))
+    Ok(Document(json!({ "kind": kind })))
 }
 
 // Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
