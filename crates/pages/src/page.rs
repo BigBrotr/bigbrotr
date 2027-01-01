@@ -72,7 +72,7 @@ impl From<CountedTo> for String {
 }
 
 /// When the first number is there: the open day is counted too.
-pub const FIRST_COUNT: &str = "the first numbers come after about 15 minutes";
+pub const FIRST_COUNT: &str = "the first numbers come some minutes after the start";
 
 impl AsOf {
     /// Empty for now.

@@ -3,7 +3,7 @@
 //! part of the event away and adds the new one. A night does that for one insert day, and takes out what a removal took
 //! meanwhile. Once a week it does it for a whole month with nothing before, after it took away all that the results say of
 //! that month: what is then not zero was wrong, and is mended. Before the first night, the open day is counted as it
-//! stands, again each hour, and nothing of such a count is a base for the next one.
+//! stands, again and again, and nothing of such a count is a base for the next one.
 //!
 //! The rows of a count have a number of their own, and count from the moment when `counted` names it. So a count that
 //! stops at any place leaves rows that nobody reads, and the next run starts it again under another number. A sum of the
@@ -111,8 +111,11 @@ const SLICE: u64 = 2_000_000;
 /// The rows of `pubkey_day` of which the pubkeys are counted at once: about 1 GB of memory.
 const PUBKEY_DAYS: u64 = 7_000_000;
 const HOUR: u64 = 3_600;
-/// After a count of the open day the next one waits an hour, and at least so many times as long as it took.
+/// After a count of the open day the next one waits so many times as long as it took: on any machine these counts take a tenth of
+/// one job at most,
 const OPEN_RESTS: u64 = 10;
+/// and at least so many seconds.
+const OPEN_EVERY: u64 = 60;
 /// The question where the counts stand.
 const LAST: &str = "counts_last";
 
@@ -173,7 +176,7 @@ struct Standing {
     last: Option<Last>,
     /// Then the count of the open day, if there is one,
     open: Option<Last>,
-    /// whether it is old enough for the next one,
+    /// whether it has rested,
     is_old: bool,
     /// and the first and the last insert day of the record.
     days: Option<(u16, u16)>,
@@ -195,7 +198,7 @@ struct Standing {
 }
 
 /// The count that is due: the next closed day, one at a time, because what was true on a day is not what is true some
-/// days later; before the first one the open day, so that a new installation has numbers from its first hour. With none,
+/// days later; before the first one the open day, so that a new installation has numbers from its first minutes. With none,
 /// the old numbers that can be one; then, a week after the last month, the month after that one, but not while a removal
 /// waits for the next night, which would take its copies out of the month a second time.
 fn due_count(s: &Standing) -> Option<Count> {
@@ -310,7 +313,7 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         }
     };
     let is_old = open.as_ref().is_none_or(|open| {
-        let wait = HOUR.max(OPEN_RESTS * open.ended.saturating_sub(open.until));
+        let wait = OPEN_EVERY.max(OPEN_RESTS * open.ended.saturating_sub(open.until));
         second_of(now) >= open.ended + wait
     });
     let removed = removed(job).await?;

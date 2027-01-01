@@ -151,6 +151,37 @@ async fn a_night_brings_all_up_to_date_once() {
     assert_eq!(is_due(next + MINUTE).await, [false; 3]);
 }
 
+// Property: while no day is closed the first events are found within a minute, and the count of the open day comes again when it
+// has rested. Source of truth: the rule, with times written by hand.
+#[tokio::test]
+async fn the_open_day_is_counted_again_and_again() {
+    static COUNTS: [Act; 1] = [Act::Counts];
+    let db = TempDb::without_fsync().await;
+    let worker = worker(&db, &COUNTS, 1).await;
+    let session = worker.begins(&COUNTS).await.unwrap().unwrap();
+    let step = async |ms: i64| {
+        let pass = worker.pass(&session, &COUNTS, at(ms)).await;
+        pass.unwrap().is_some()
+    };
+    assert!(!step(NOW).await, "no event");
+    let (day, second) = (NOW / DAY_MS, NOW / 1_000);
+    let copy = format!(
+        "INSERT INTO copy_changes (created_at, id, relay_url_id, method, first, kind) \
+         VALUES ({second}, repeat('a', 32), 1, 'live', ({day}, {second}, ''), 1)"
+    );
+    let ch = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    ch(&copy).await;
+    let first = NOW + MINUTE + 1_000;
+    assert!(step(first).await);
+    // it took 90 s by the clock of the test
+    ch("ALTER TABLE counted UPDATE ended = until + 90 WHERE true SETTINGS mutations_sync = 2")
+        .await;
+    let rested = first + 990_000;
+    assert!(!step(first + 90_000).await);
+    assert!(!step(rested - 1_000).await);
+    assert!(step(rested + MINUTE).await);
+}
+
 // Property: a step that the program dies in is counted, and the next start does it again; its end takes the count away.
 // Source of truth: the `job` row, and `day::due`.
 #[tokio::test]

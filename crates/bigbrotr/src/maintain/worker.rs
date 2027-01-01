@@ -54,6 +54,8 @@ const PASS: Duration = Duration::from_secs(10);
 const AT_ONCE: When = When::Every(0);
 /// One whose look reads the record is asked every 5 min (start value).
 const SOON: When = When::Every(5 * 60_000);
+/// The counts of a new installation are made again each minute at first.
+const EACH_MINUTE: When = When::Every(60_000);
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock. With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -154,7 +156,8 @@ impl Act {
     fn when(self) -> When {
         match self {
             Act::Mend | Act::Remove | Act::Indexes | Act::Words | Act::Upgrade => AT_ONCE,
-            Act::Days | Act::Counts | Act::Rank | Act::Sign | Act::Tables => SOON,
+            Act::Counts => EACH_MINUTE,
+            Act::Days | Act::Rank | Act::Sign | Act::Tables => SOON,
             Act::Backup
             | Act::BackupVerify
             | Act::Tray

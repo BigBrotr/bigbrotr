@@ -1091,8 +1091,8 @@ async fn a_sum_of_nights_is_the_whole_record() {
         .await;
 }
 
-// Property: before the first day is closed the record is counted as it stands, from its first minutes on and an hour after the
-// last time, never sooner; each count replaces the one before, and so does the first night. Source of truth: `World::results`.
+// Property: before the first day is closed the record is counted as it stands, from its first minutes on, and again after ten
+// times what the last count took, a minute at least; each count replaces the one before, and so does the first night. Source of truth: `World::results`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_open_day_has_numbers() {
     // the removals of the second morning leave the event of the first day
@@ -1119,10 +1119,15 @@ async fn the_open_day_has_numbers() {
     assert_eq!(done.count, Count::Open(D));
     assert_eq!(says_all(D, D).await, u64::from(D) * DAY + 600);
     // The clock of the product says when it ended, and the one of the test when the next is asked for.
-    let ended =
-        "ALTER TABLE counted UPDATE ended = until + 60 WHERE true SETTINGS mutations_sync = 2";
-    ch(&db, ended).await;
-    assert!(rests(&db, at(D, 70)).await, "within the hour");
+    for (took, rest) in [(2, 60), (90, 900)] {
+        let ended = format!(
+            "ALTER TABLE counted UPDATE ended = until + {took} WHERE true SETTINGS mutations_sync = 2"
+        );
+        ch(&db, &ended).await;
+        let ended = at(D, 10) + Duration::from_secs(took);
+        assert!(rests(&db, ended + Duration::from_secs(rest - 1)).await);
+        assert!(!rests(&db, ended + Duration::from_secs(rest)).await);
+    }
     // the first day is not closed yet when the second begins
     morning(&db, &world, D + 1).await;
     arrives(&db, &world, D + 1).await;
