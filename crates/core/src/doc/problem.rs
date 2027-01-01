@@ -4,7 +4,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::cut::METHODS;
 use super::{FailedTable, FirstCount, RankOver, RankRun, RankSurface, present};
 use crate::visible_json;
 
@@ -40,13 +39,6 @@ macro_rules! problem_types {
                 format!("/guide#{}", self.name())
             }
 
-            /// Whether only a command answers with it, never a route.
-            pub fn is_of_commands(self) -> bool {
-                use ProblemType::{Internal, NoStatus, StatusRow, Usage};
-                // the list has the types of the routes first
-                self >= Usage && !matches!(self, Internal | NoStatus | StatusRow)
-            }
-
             /// When a reader gets it, for the page of the types. A word between backquotes is code.
             pub fn when(self) -> &'static str {
                 match self {
@@ -68,9 +60,6 @@ problem_types! {
     InvalidFilter = "invalid-filter", 400,
         "A parameter or a field of the filter is unknown, not in its form or over its limit; `errors` names the first 20 of them.",
         "Fix the fields that `errors` shows.";
-    CutNotKept = "cut-not-kept", 422,
-        "This installation cannot answer the question at that cut: `as_of` is outside the days that it keeps, or the question keeps only its last state.",
-        "Ask for a day of `available`, or leave out `as_of`.";
     ArrivalNotKept = "arrival-not-kept", 422,
         "The walk by arrival no longer goes back to the position of the cursor or of `arrived_since`; the record still holds these events.",
         "Run `bigbrotr export`, then walk with no cursor from the time up to which it is whole.";
@@ -106,9 +95,6 @@ problem_types! {
         "Wait for `retry_after_s`.";
     RankUnavailable = "rank-unavailable", 503,
         "No ranking can be given yet; `state` says why.",
-        "Wait for `retry_after_s`.";
-    StatisticsUnavailable = "statistics-unavailable", 503,
-        "No day is counted yet for this question; `first_count` says when, and what answers until then.",
         "Wait for `retry_after_s`.";
     Busy = "busy", 503,
         "Too many reads run or wait before this one.",
@@ -289,30 +275,6 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Option<Fits>")]
     pub fits: Option<Option<Fits>>,
-    /// `cut-not-kept`: the insert day that was asked for, `YYYY-MM-DD`.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "String")]
-    pub as_of: Option<String>,
-    /// `cut-not-kept`: the insert days that can be asked; `null` for a question that keeps only its last state.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<AvailableDays>")]
-    pub available: Option<Option<AvailableDays>>,
-    /// `cut-not-kept`: the path of the block that says how it is counted.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "String")]
-    pub methods: Option<String>,
     /// `store-unavailable`: the engine that does not answer, `clickhouse` or `postgres`; absent when the engine
     /// refused the login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,7 +301,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
-    /// `statistics-unavailable`, `rank-unavailable`: with no counted day, when the first one is counted.
+    /// `rank-unavailable`: with no counted day, when the first one is counted.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -426,9 +388,6 @@ impl ProblemDoc {
             budget: None,
             estimate: None,
             fits: None,
-            as_of: None,
-            available: None,
-            methods: None,
             engine: None,
             address: None,
             needs: None,
@@ -483,48 +442,6 @@ impl ProblemDoc {
     /// Whether the problem has the type `kind`.
     pub fn is(&self, kind: ProblemType) -> bool {
         self.kind.strip_prefix("/guide#") == Some(kind.name())
-    }
-
-    /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
-    /// `available` is `None` for a question that keeps only its last state; `ask` is the first fix, the request that
-    /// gets an answer in the words of the surface; `block`, the word of the question on the page "How it is counted".
-    pub fn cut_not_kept(
-        as_of: String,
-        available: Option<AvailableDays>,
-        ask: String,
-        block: &str,
-    ) -> ProblemDoc {
-        let detail = match &available {
-            Some(days) => {
-                let ends = match days.month_ends.as_slice() {
-                    [] => String::new(),
-                    [end] => format!(", and {end}"),
-                    [first, .., last] => {
-                        format!(", and the last day of each month from {first} to {last}")
-                    }
-                };
-                format!(
-                    "as_of {as_of} is no insert day that this question keeps: it keeps {} to {}{ends}",
-                    days.from, days.to
-                )
-            }
-            None => format!(
-                "this question is not kept per insert day: it keeps only its last state, so it has no answer as of {as_of}"
-            ),
-        };
-        let path = format!("{METHODS}#{block}");
-        let other = format!("{path} says what the question keeps");
-        ProblemDoc {
-            as_of: Some(as_of),
-            available: Some(available),
-            methods: Some(path),
-            ..ProblemDoc::new(
-                ProblemType::CutNotKept,
-                "This installation cannot answer at that cut".to_owned(),
-                detail,
-                vec![ask, other],
-            )
-        }
     }
 }
 
@@ -584,19 +501,6 @@ impl Sought {
             Sought::Route => "route",
         }
     }
-}
-
-// docs/spec/api.md#cut.
-/// The insert days that `as_of` takes for the tables of a question: every day from `from` to `to`, and each of
-/// `month_ends`, the last days of the insert months that are rolled up.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AvailableDays {
-    /// `YYYY-MM-DD`, as every day here.
-    pub from: String,
-    /// The newest day that can be asked.
-    pub to: String,
-    /// Oldest first; empty while no insert month is rolled up.
-    pub month_ends: Vec<String>,
 }
 
 /// An error echoes input only as a JSON string cut at this many characters (docs/spec/api.md#errors).

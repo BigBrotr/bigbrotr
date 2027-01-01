@@ -50,9 +50,7 @@ mod relay_facts;
 mod status;
 mod status_hours;
 
-pub use cut::{
-    Cut, Denominator, FirstCount, METHODS, Period, Source, sats, share, slug, thousands,
-};
+pub use cut::{Cut, Denominator, FirstCount, Period, Source, sats, share, slug, thousands};
 pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first, unknown_failure};
 pub use fields::labels;
 pub use hidden::NamesRelays;
@@ -66,8 +64,8 @@ pub use meta::{
 };
 pub use page::{Cost, Costed, DEFAULT_LIMIT, Page};
 pub use problem::{
-    AvailableDays, Budget, Estimate, Fits, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Quota, Sought, quoted,
+    Budget, Estimate, Fits, ProblemDoc, ProblemField, ProblemFormat, ProblemType, Quota, Sought,
+    quoted,
 };
 pub use profile::declared;
 pub use relay::{

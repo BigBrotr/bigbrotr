@@ -11,7 +11,9 @@ use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::common::{HOUR, READ, access, asked, get, installation, query, send, start, visitor};
+use crate::common::{
+    Answer, HOUR, READ, access, asked, get, installation, query, send, start, visitor,
+};
 use crate::recorded::{AUTHOR, D};
 use crate::story::{LIST, NOTE, id, story};
 
@@ -84,8 +86,39 @@ async fn every_read_without_a_token() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// The events of a list to its end, and the first answer without them and without what is of the request. `ask` gets what the
+/// address gains after the first page. A page that takes longer than a second ends with the events that it has, so how many
+/// stand on a page says nothing but that they are at most `limit`.
+async fn walk(limit: usize, ask: impl AsyncFn(&str) -> Answer) -> (Vec<Value>, Value) {
+    let (mut events, mut first, mut after) = (Vec::new(), None, String::new());
+    loop {
+        let mut doc = ask(&after).await.ok();
+        let mut take = |field: &str| doc.as_object_mut().unwrap().remove(field).unwrap();
+        let list = take("events");
+        take("as_of");
+        take("asked");
+        first.get_or_insert(doc);
+        let rows = list["rows"].as_array().unwrap();
+        assert!(rows.len() <= limit, "{list}");
+        events.extend(rows.iter().cloned());
+        let Some(next) = list["next"].as_str() else {
+            return (events, first.unwrap());
+        };
+        let next = format!("&after={next}");
+        assert_ne!(next, after, "the walk stands");
+        after = next;
+    }
+}
+
+fn ids_of(events: &[Value]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|row| row["event"]["id"].clone())
+        .collect()
+}
+
 /// What maintain says of the text index.
-async fn index_says(db: &TempDb, state: &str, progress: u8, from: Option<u64>) {
+pub(crate) async fn index_says(db: &TempDb, state: &str, progress: u8, from: Option<u64>) {
     let index = json!({
         "state": state, "progress": progress, "from": from, "kinds": [[0, 65_535]], "stop": null
     });
@@ -134,10 +167,6 @@ async fn a_search_without_a_token() {
     };
     let body = r#"{"search": "fast relays", "limit": 1}"#;
     let search = async || send(addr, "POST", "/v1/events", &[], body).await;
-    let ids = |answer: &Value| -> Vec<Value> {
-        let rows = answer["events"]["rows"].as_array().unwrap().iter();
-        rows.map(|row| row["event"]["id"].clone()).collect()
-    };
     let (first, second) = (json!("03".repeat(32)), json!("01".repeat(32)));
 
     for (progress, from) in [(41, None), (60, Some(1_795_000_002))] {
@@ -153,10 +182,11 @@ async fn a_search_without_a_token() {
         assert_eq!(refused.header("retry-after"), Some("60"));
     }
     let built = "/v1/events?search=fast%20relays&since=1795000002";
-    assert_eq!(
-        ids(&get(addr, built).await.ok()),
-        std::slice::from_ref(&first)
-    );
+    let built = walk(50, async |after| {
+        get(addr, &format!("{built}{after}")).await
+    })
+    .await;
+    assert_eq!(ids_of(&built.0), std::slice::from_ref(&first));
 
     let meta = says("ready", 100, None).await;
     assert_eq!(
@@ -171,15 +201,98 @@ async fn a_search_without_a_token() {
             &Value::Null
         ]
     );
-    let page = search().await.ok();
-    assert_eq!(ids(&page), std::slice::from_ref(&first));
     let words = "/v1/events?search=fast%20relays&limit=1";
-    let same = get(addr, words).await.ok();
-    assert_eq!(same["events"], page["events"]);
-    let next = page["events"]["next"].as_str().unwrap();
-    let rest = get(addr, &format!("{words}&after={next}")).await.ok();
-    assert_eq!(ids(&rest), [second]);
-    assert_eq!(rest["events"]["next"], Value::Null);
+    let found = walk(1, async |after| get(addr, &format!("{words}{after}")).await).await;
+    let posted = walk(1, async |after| {
+        send(
+            addr,
+            "POST",
+            &format!("/v1/events{}", after.replacen('&', "?", 1)),
+            &[],
+            body,
+        )
+        .await
+    });
+    assert_eq!(posted.await, found);
+    assert_eq!(ids_of(&found.0), [first, second]);
     let phrase = get(addr, "/v1/events?search=%22fast%20relays%22&by=kind").await;
     assert_eq!(phrase.ok()["counted"]["whole"], 1);
+}
+
+// Property: a filter in the address and the same filter as a body give one answer, to the last event: only `asked` says
+// what stood in the address. The comma parts two kinds and two ids, and is a character of the value of a
+// tag. A body that is no filter, and a part of a filter beside a body, is `400 invalid-filter`. Source of truth: the 40
+// events that `recorded` writes, 39 with the tag `t` = `a,b`, and NIP-01 (the form of a filter, the order of the events).
+#[tokio::test]
+async fn a_filter_in_the_address_and_as_a_body() {
+    let db = story("mara", "a text").await;
+    let addr = open(&db).await;
+    let post = async |target: &str, body: &str| send(addr, "POST", target, &[], body).await;
+    let (first, last) = (id(1), id(39));
+    for (address, filter, want) in [
+        (
+            "tag=t=a,b".to_owned(),
+            json!({ "#t": ["a,b"] }),
+            (1..=39).collect(),
+        ),
+        (
+            "tag=d=a,b&kind=30023,1".to_owned(),
+            json!({ "#d": ["a,b"], "kinds": [30_023, 1] }),
+            vec![40],
+        ),
+        (
+            format!("id={first},{last}"),
+            json!({ "ids": [first, last] }),
+            vec![1, 39],
+        ),
+        (
+            format!("author={AUTHOR}&kind=1&since=1795824003&until=1795824020"),
+            json!({ "authors": [AUTHOR], "kinds": [1], "since": 1_795_824_003, "until": 1_795_824_020 }),
+            (3..=20).collect::<Vec<u32>>(),
+        ),
+    ] {
+        let want: Vec<String> = want.into_iter().rev().map(id).collect();
+        let mut limited = filter.clone();
+        limited["limit"] = json!(15);
+        let (limited, filter) = (limited.to_string(), filter.to_string());
+        let in_address = walk(15, async |after| {
+            get(addr, &format!("/v1/events?{address}&limit=15{after}")).await
+        });
+        let as_body = walk(15, async |after| {
+            post(
+                &format!("/v1/events{}", after.replacen('&', "?", 1)),
+                &limited,
+            )
+            .await
+        });
+        // the limit is a part of the filter, and a parameter too
+        let beside = walk(15, async |after| {
+            post(&format!("/v1/events?limit=15{after}"), &filter).await
+        });
+        let in_address = in_address.await;
+        assert_eq!(ids_of(&in_address.0), want, "{filter}");
+        assert_eq!(as_body.await, in_address, "{filter}");
+        assert_eq!(beside.await, in_address, "{filter}");
+    }
+    for answer in [
+        get(addr, "/v1/events?tag=t=a&tag=t=b").await,
+        post("/v1/events", r##"{"#t": ["a", "b"]}"##).await,
+    ] {
+        assert_eq!(answer.ok()["events"]["rows"], json!([]));
+    }
+
+    for (target, body) in [
+        ("/v1/events", ""),
+        ("/v1/events", "[]"),
+        ("/v1/events", r#"{"kinds": [1]} {}"#),
+        ("/v1/events", r#"{"kinds": []}"#),
+        ("/v1/events", r#"{"kind": [1]}"#),
+        ("/v1/events?kind=1", "{}"),
+        ("/v1/events?after=x", "{}"),
+        ("/v1/events?limit=1&limit=2", "{}"),
+    ] {
+        let refused = post(target, body).await;
+        assert_eq!(refused.status, 400, "{target} {body}: {}", refused.text());
+        assert_eq!(refused.json()["type"], "/guide#invalid-filter");
+    }
 }

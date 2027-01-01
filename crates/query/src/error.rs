@@ -4,8 +4,8 @@
 use std::fmt;
 
 use bigbrotr_core::doc::{
-    self, AvailableDays, FailedTable, FirstCount, ProblemDoc, ProblemField, ProblemType, RankOver,
-    RankRun, RankSurface, Sought, thousands,
+    self, FailedTable, FirstCount, ProblemDoc, ProblemField, ProblemType, RankOver, RankRun,
+    RankSurface, Sought, thousands,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
@@ -85,15 +85,6 @@ const RETRY_ENGINE_S: u32 = 60;
 pub enum ReadError {
     /// `400 invalid-filter`: a malformed request, with the refused fields as `filter::invalid` lists them.
     InvalidFilter { errors: Vec<ProblemField> },
-    /// `422 cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.
-    CutNotKept {
-        /// `YYYY-MM-DD`.
-        as_of: String,
-        /// `None`: the question keeps only its last state.
-        available: Option<AvailableDays>,
-        /// The word of the question on the page "How it is counted".
-        block: &'static str,
-    },
     /// `422 arrival-not-kept`: a walk by arrival from a position before `from`, the first epoch number that it still
     /// has.
     ArrivalNotKept { from: u64 },
@@ -162,17 +153,6 @@ impl ReadError {
                         vec![format!("correct {}", names.join(", "))],
                     )
                 }
-            }
-            ReadError::CutNotKept {
-                as_of,
-                available,
-                block,
-            } => {
-                let ask = match available {
-                    Some(days) => format!("ask with as_of {}, the newest day", days.to),
-                    None => "ask with no as_of: the answer names its cut".to_owned(),
-                };
-                ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, block)
             }
             ReadError::ArrivalNotKept { from } => {
                 let day = date(i32::try_from(from / 86_400_000).unwrap_or(i32::MAX));
@@ -453,7 +433,6 @@ impl ReadError {
     pub fn exit_code(&self) -> u8 {
         match self {
             ReadError::InvalidFilter { .. }
-            | ReadError::CutNotKept { .. }
             | ReadError::ArrivalNotKept { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
@@ -624,7 +603,6 @@ pub(crate) fn date(days: i32) -> String {
 #[cfg(test)]
 mod tests {
     use bigbrotr_store::locator::Locator;
-    use serde_json::Value;
 
     use super::*;
 
@@ -665,65 +643,6 @@ mod tests {
         assert_eq!(of(vec!["é".repeat(10_000)])[0].field, "é".repeat(256));
         let many = of((0..25).map(|n| n.to_string()).collect());
         assert_eq!((many.len(), many[20].reason.as_str()), (21, "and 5 more"));
-    }
-
-    /// The days of a per-period table on 2026-12-09, with `month_ends` rolled up.
-    fn days(from: &str, month_ends: &[&str]) -> AvailableDays {
-        AvailableDays {
-            from: from.to_owned(),
-            to: "2026-12-09".to_owned(),
-            month_ends: month_ends.iter().map(|d| (*d).to_owned()).collect(),
-        }
-    }
-
-    // Property: a well-formed request for a cut that is not kept is `422 cut-not-kept`, exit 2, never `invalid-filter`:
-    // it names the day asked for, the days that can be asked or `null`, and the section that says how it is counted;
-    // its first fix is the newest day. A day before the first insert day and one before a `keep` boundary get the days
-    // of the question. Source of truth: the row `cut-not-kept` of docs/spec/api.md#errors, and docs/spec/api.md#cut
-    // ("Where it is not").
-    #[test]
-    fn cut_not_kept_names_the_days() {
-        let problem = |as_of: &str, available, block| {
-            let e = ReadError::CutNotKept {
-                as_of: as_of.to_owned(),
-                available,
-                block,
-            };
-            assert_eq!(e.exit_code(), 2);
-            assert_eq!(e.to_string(), e.problem().detail);
-            serde_json::to_value(e.problem()).unwrap()
-        };
-        let last_state = problem("2026-11-30", None, "rank");
-        assert_eq!(last_state["type"], "/guide#cut-not-kept");
-        assert_eq!(last_state["status"], 422);
-        assert_eq!(last_state["as_of"], "2026-11-30");
-        assert_eq!(last_state.get("available"), Some(&Value::Null));
-        assert_eq!(last_state["methods"], "/guide#rank");
-        assert_eq!(last_state.get("errors"), None);
-
-        let methods = "replication";
-        for (available, kept) in [
-            (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
-            (
-                days("2026-09-10", &["2026-08-31"]),
-                "2026-09-10 to 2026-12-09, and 2026-08-31",
-            ),
-            (
-                days("2026-09-10", &["2026-06-30", "2026-07-31", "2026-08-31"]),
-                "2026-09-10 to 2026-12-09, and the last day of each month from 2026-06-30 to 2026-08-31",
-            ),
-        ] {
-            let got = problem("2026-01-01", Some(available.clone()), methods);
-            assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
-            assert_eq!(got["methods"], "/guide#replication");
-            assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
-            assert_eq!(
-                got["detail"],
-                format!(
-                    "as_of 2026-01-01 is no insert day that this question keeps: it keeps {kept}"
-                )
-            );
-        }
     }
 
     // Property: the day number of a date gives that date. Source of truth: `date -u -d @<days * 86400> +%F` of

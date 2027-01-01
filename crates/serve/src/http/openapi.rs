@@ -239,12 +239,14 @@ fn problems(
     // The rest is about this process, and asks ClickHouse nothing or answers without it.
     let reads_record = !matches!(group, "" | "meta" | "status" | "config");
     let names_event = matches!(group, "event" | "events" | "resolve");
+    let asks_engines = group != "config" && !group.is_empty();
     let searches = takes("search") || (group == "events" && *method == HttpMethod::Post);
     let when = [
         (true, ProblemType::InvalidFilter),
         (takes("cursor"), ProblemType::CursorFilterMismatch),
         (true, ProblemType::TokenRequired),
         (access == RouteAccess::Ops, ProblemType::TokenScope),
+        (asks_engines, ProblemType::StorePrivilege),
         (
             path.contains('{')
                 || takes("relay")
@@ -254,7 +256,7 @@ fn problems(
         ),
         (*method == HttpMethod::Post, ProblemType::BodyTooLarge),
         (reads_record, ProblemType::QueryTooBroad),
-        (takes("as_of"), ProblemType::CutNotKept),
+        (takes("arrived_since"), ProblemType::ArrivalNotKept),
         (searches, ProblemType::SearchUnavailable),
         (access == RouteAccess::Public, ProblemType::RateLimited),
         (true, ProblemType::Internal),
@@ -264,10 +266,8 @@ fn problems(
         (searches, ProblemType::SearchBuilding),
         (takes("seen_from"), ProblemType::RankUnavailable),
         (access == RouteAccess::Public, ProblemType::Busy),
-        (
-            group != "config" && !group.is_empty(),
-            ProblemType::StoreUnavailable,
-        ),
+        (asks_engines, ProblemType::StoreUnavailable),
+        (asks_engines, ProblemType::StoreRefused),
     ];
     when.into_iter()
         .filter_map(|(holds, kind)| holds.then_some(kind))

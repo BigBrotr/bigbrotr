@@ -4,17 +4,21 @@ use std::cmp::Reverse;
 use std::sync::Arc;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::sign::Template;
+use bigbrotr_core::{Event, Kind, Level};
 use bigbrotr_serve::http::App;
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::future::join_all;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::auth::signer;
+use super::own::store;
 use super::sync::set_of;
 use super::{Client, common, start, trust};
 use crate::record::fixture::{A2, A3, A4, Ev, TWIN1, TWIN2, bodies, fixture, id_of, insert_events};
-use crate::record::{A1, T0, rebuild, run};
+use crate::record::{A1, T0, database, rebuild, run};
 
 /// The fixture, with a row of `current` for the kind 0 of `A1`: `id_of(44)` replaces the older ones. Its other keys
 /// have no row, so each of their versions stands.
@@ -105,6 +109,48 @@ async fn req_rules() {
 
     let (none, end) = client.req(&[json!({ "kinds": [1], "limit": 0 })]).await;
     assert_eq!((none.len(), end), (0, json!(["EOSE", "s"])));
+}
+
+// Property: events larger than the part of a page that each of ten filters has come whole, each once and in their order,
+// though every read of the answer ends at one event; then the relay says that they are all. Source of truth: the eight
+// events signed here, of almost 512 KiB, the largest that a relay gives this installation, two at each time; the order of
+// NIP-01; and the id of each, computed again from the bytes that came.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_larger_than_a_page() {
+    let db = database().await;
+    let event = |n: u64| {
+        let event = Template {
+            created_at: T0 + n / 2,
+            kind: Kind(1),
+            tags: vec![vec!["t".to_owned(), "large".to_owned()]],
+            content: format!("{n}{}", "\u{e9}\"\\\n\u{1f600}".repeat(43_000)),
+        };
+        signer(1).sign(event, [7; 32])
+    };
+    let mut events: Vec<Event> = (0..8).map(event).collect();
+    let size = events[0].canonical_size();
+    assert!((500 * 1_024..=512 * 1_024).contains(&size), "{size}");
+    store(&db, &events.iter().collect::<Vec<_>>()).await;
+    events.sort_by_key(|event| (Reverse(event.created_at), event.id));
+
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    let filters: Vec<Value> = (0..10)
+        .map(|n| json!({ "#t": ["large"], "until": T0 + 100 + n }))
+        .collect();
+    client.ask("REQ", &filters).await;
+    for (n, event) in events.iter().enumerate() {
+        let message = client.text().await.unwrap();
+        let sent: Result<(&str, &str, &RawValue), _> = serde_json::from_str(&message);
+        let (verb, sub, sent) = sent.unwrap_or_else(|_| panic!("the message {n} is no event"));
+        assert_eq!((verb, sub), ("EVENT", "s"));
+        let came = bigbrotr_core::parse(sent.get().as_bytes()).unwrap().event;
+        assert_eq!(came.computed_id(), came.id, "{n}");
+        // no text of 512 KiB in a failure
+        assert_eq!(came.id, event.id, "{n}");
+        assert!(came == *event, "{n}: another signature");
+    }
+    assert_eq!(client.next().await, json!(["EOSE", "s", ["finish"]]));
 }
 
 // Property: a new `REQ` with the id of an open one replaces it: nothing of the old one is sent any more, its end
