@@ -424,6 +424,7 @@
           1,
           9
         ],
+        "not_readable": [],
         "payment_required": false,
         "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
         "reactions_kept_days": 90,
@@ -810,6 +811,7 @@
           1,
           9
         ],
+        "not_readable": [],
         "payment_required": false,
         "pubkey": "ddab0143dd75c9c0ff255649c86ee6c60a083de3f946c2e89bf4e619930af543",
         "reactions_kept_days": 90,

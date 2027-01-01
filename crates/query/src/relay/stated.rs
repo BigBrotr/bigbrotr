@@ -16,6 +16,89 @@ const LONG: usize = 2_000;
 /// Some relays compute them again at each request.
 const VOLATILE: [&str; 2] = ["created_at_lower_limit", "created_at_upper_limit"];
 
+/// What NIP-11 gives a field of the document, or of its `limitation`.
+#[derive(Clone, Copy)]
+enum Form {
+    Text,
+    Key,
+    Number,
+    YesOrNo,
+    List,
+    Numbers,
+    Object,
+}
+
+/// `limitation` stands before its own fields.
+const FORMS: [(&str, Form); 30] = [
+    ("name", Form::Text),
+    ("description", Form::Text),
+    ("banner", Form::Text),
+    ("icon", Form::Text),
+    ("pubkey", Form::Key),
+    ("self", Form::Key),
+    ("contact", Form::Text),
+    ("supported_nips", Form::Numbers),
+    ("software", Form::Text),
+    ("version", Form::Text),
+    ("terms_of_service", Form::Text),
+    ("privacy_policy", Form::Text),
+    ("posting_policy", Form::Text),
+    ("payments_url", Form::Text),
+    ("relay_countries", Form::List),
+    ("language_tags", Form::List),
+    ("tags", Form::List),
+    ("retention", Form::List),
+    ("fees", Form::Object),
+    ("limitation", Form::Object),
+    ("limitation.max_message_length", Form::Number),
+    ("limitation.max_subscriptions", Form::Number),
+    ("limitation.max_limit", Form::Number),
+    ("limitation.default_limit", Form::Number),
+    ("limitation.max_event_tags", Form::Number),
+    ("limitation.max_content_length", Form::Number),
+    ("limitation.min_pow_difficulty", Form::Number),
+    ("limitation.auth_required", Form::YesOrNo),
+    ("limitation.payment_required", Form::YesOrNo),
+    ("limitation.restricted_writes", Form::YesOrNo),
+];
+
+impl Form {
+    /// What `value` is not; `None`: it can be read.
+    fn lacks(self, value: &Value) -> Option<&'static str> {
+        let (is_it, name) = match self {
+            Form::Text => (value.is_string(), "a text"),
+            Form::Key => (value.as_str().is_some_and(is_key), "a pubkey in hex"),
+            Form::Number => (value.as_u64().is_some(), "a whole number"),
+            Form::YesOrNo => (value.is_boolean(), "true or false"),
+            Form::List => (value.is_array(), "a list"),
+            Form::Numbers => {
+                let all = value.as_array();
+                let is_it = all.is_some_and(|all| all.iter().all(|one| one.as_u64().is_some()));
+                (is_it, "a list of numbers")
+            }
+            Form::Object => (value.is_object(), "an object"),
+        };
+        (!is_it).then_some(name)
+    }
+}
+
+/// `supported_nips: not a list of numbers`. A field that is `null` is one that is not stated.
+fn not_readable(document: &Map<String, Value>) -> Vec<String> {
+    let value = |name: &str| match name.split_once('.') {
+        Some((of, name)) => document.get(of)?.get(name),
+        None => document.get(name),
+    };
+    let all = FORMS.iter().filter_map(|(name, form)| {
+        let lacks = form.lacks(value(name).filter(|value| !value.is_null())?)?;
+        Some(format!("{name}: not {lacks}"))
+    });
+    all.collect()
+}
+
+fn is_key(key: &str) -> bool {
+    key.len() == 64 && hex::decode(key).is_ok()
+}
+
 /// A document as the history has it.
 pub(crate) enum Kept {
     Whole(Map<String, Value>),
@@ -67,11 +150,12 @@ pub(crate) fn stated(document: &Map<String, Value>) -> Stated {
         let version = text("version").map_or(String::new(), |version| format!(" {version}"));
         format!("{}{version}", software_name(&software))
     });
-    let is_key = |key: &String| key.len() == 64 && hex::decode(key).is_ok();
     Stated {
         name: text("name"),
         description: words(document.get("description"), LONG),
-        pubkey: text("pubkey").map(|key| key.to_lowercase()).filter(is_key),
+        pubkey: text("pubkey")
+            .map(|key| key.to_lowercase())
+            .filter(|key| is_key(key)),
         contact: text("contact"),
         writes: writes([
             is("payment_required"),
@@ -88,6 +172,7 @@ pub(crate) fn stated(document: &Map<String, Value>) -> Stated {
         reactions_kept_days: document.get("retention").and_then(reactions_kept),
         nips,
         software,
+        not_readable: not_readable(document),
         seen_at: 0,
     }
 }

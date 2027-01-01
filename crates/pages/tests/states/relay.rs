@@ -311,6 +311,7 @@ fn auth_required() -> Relay {
             max_message_length: Some(131_072),
             nips: vec![1, 11, 42],
             software: Some("tidepool 0.9".into()),
+            not_readable: vec!["limitation.max_limit: not a whole number".into()],
             seen_at: NOW - 3_600,
             ..Stated::default()
         }),

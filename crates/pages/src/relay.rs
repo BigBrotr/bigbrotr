@@ -115,6 +115,8 @@ pub struct Stated {
     pub reactions_kept_days: Option<u64>,
     pub nips: Vec<u16>,
     pub software: Option<String>,
+    /// The fields that are not as NIP-11 gives them, so they state nothing: `supported_nips: not a list of numbers`.
+    pub not_readable: Vec<String>,
     /// When its document was last read.
     pub seen_at: u64,
 }
@@ -760,6 +762,11 @@ pub(crate) fn stated(r: &Relay) -> Vec<Statement> {
         ),
         ("NIPs", (!nips.is_empty()).then(|| nips.join(", ")), None),
         ("Software", s.software.clone(), None),
+        (
+            "Not readable",
+            (!s.not_readable.is_empty()).then(|| s.not_readable.join("; ")),
+            None,
+        ),
         (
             "Certificate",
             None,

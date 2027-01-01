@@ -125,8 +125,19 @@ fn a_document_states_what_has_its_type() {
         (None, Some(500), None)
     );
     assert_eq!(s.reactions_kept_days, Some(2));
+    let not_readable = [
+        "contact: not a text",
+        "supported_nips: not a list of numbers",
+        "limitation.max_subscriptions: not a whole number",
+        "limitation.auth_required: not true or false",
+    ];
+    assert_eq!(s.not_readable, not_readable);
     let fees = "5,000 sats one time; 3 usd each 30 days; 0 sats an event of kind 4";
     assert_eq!(s.fees.as_deref(), Some(fees));
+    let none = stated(&object(
+        json!({"contact": null, "limitation": null, "more": 1}),
+    ));
+    assert!(none.not_readable.is_empty(), "{:?}", none.not_readable);
     let free = stated(&object(json!({"limitation": {"payment_required": false}})));
     assert_eq!(free.writes.as_deref(), Some("open"));
     assert_eq!(stated(&Map::new()).writes, None);
