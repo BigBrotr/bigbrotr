@@ -3,18 +3,23 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::clock;
 use bigbrotr_core::{Event, Kind};
 use bigbrotr_replay::fixtures::{keys, signed};
+use bigbrotr_replay::{Handle, Rate};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::role::{DEADLINE, clickhouse_admin_url, postgres_url};
+use common::role::{
+    Collect, DEADLINE, clickhouse_admin_url, live_open, postgres_url, replay, urls, wait_until,
+};
 
 /// The commands of an installation: its folder, and its file.
 struct Installation {
@@ -327,4 +332,107 @@ async fn names_and_files() {
             "{args:?}: {doc}"
         );
     }
+}
+
+/// Publishes `event(n)` for each `n`, `per_s` a second, on two of the three relays of `net`, until `until` ends. Gives the
+/// copies: the event and the relay.
+async fn publish(
+    net: &Handle,
+    per_s: u32,
+    event: impl Fn(u64) -> Event,
+    until: impl Future<Output = ()>,
+) -> Vec<(Event, usize)> {
+    let mut sent = Vec::new();
+    let mut ticks = tokio::time::interval(Duration::from_secs(1) / per_s);
+    let mut until = std::pin::pin!(until);
+    for n in 0.. {
+        tokio::select! {
+            () = &mut until => break,
+            _ = ticks.tick() => {}
+        }
+        let event = event(n);
+        let first = usize::try_from(n % 3).unwrap();
+        for relay in [first, (first + 1) % 3] {
+            net.publish(relay, event.clone());
+            sent.push((event.clone(), relay));
+        }
+    }
+    sent
+}
+
+// Property: collecting goes on whole beside an import. Each event that three relays send while the import runs is in the
+// record, with its copy on each of the relays that sent it, under no import; also an event that the file holds too, which
+// then has the copies of both and is one event. Source of truth: what the made relays sent, and the file of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn collecting_goes_on_beside_an_import() {
+    let here = Installation::new().await;
+    let fresh = |n: u64| {
+        let now = u64::try_from(clock::now_ms() / 1_000).unwrap();
+        signed(&keys()[1], now, Kind(1), Vec::new(), format!("fresh {n}"))
+    };
+    // A live reading asks for what is new: the events that both have are of now.
+    let both: Vec<Event> = (1_000_000..1_000_100).map(fresh).collect();
+    let in_file: Vec<Event> = (0..200).map(note).chain(both.iter().cloned()).collect();
+    let none = json!([]);
+    let lines: Vec<String> = in_file.iter().map(|e| line(e, &none)).collect();
+    here.file("large.jsonl.zst", &lines, 1 << 20);
+
+    let net = replay(3, Vec::new(), Rate::off()).await;
+    let relays = urls(&net);
+    let c = Collect::start(&here.db, &relays);
+    live_open(&here.db, &c, 3).await;
+    let mixed = |n: u64| {
+        let of_both = usize::try_from(n / 2).unwrap();
+        both.get(of_both)
+            .filter(|_| n % 2 == 0)
+            .cloned()
+            .unwrap_or_else(|| fresh(n))
+    };
+    let mut import = here
+        .command(&["import", "large.jsonl.zst"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ended = async {
+        while import.try_wait().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let sent = publish(&net, 50, mixed, ended).await;
+    let out = import.wait_with_output().unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+
+    let sql = "SELECT DISTINCT lower(hex(id)), url FROM copy_changes AS c \
+         JOIN (SELECT DISTINCT id AS relay_url_id, url FROM relay_urls) AS r USING (relay_url_id) \
+         WHERE import_id = 0 AND change_number = 0";
+    let mut want: Vec<(String, String)> = (sent.iter())
+        .map(|(event, relay)| (hex::encode(event.id.0), relays[*relay].clone()))
+        .collect();
+    want.sort();
+    want.dedup();
+    let copies = async || -> Vec<(String, String)> {
+        here.db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    wait_until("each copy that a relay sent", &c, || async {
+        copies().await.len() >= want.len()
+    })
+    .await;
+    let copies = copies().await;
+    let mut got: Vec<(String, String)> = copies
+        .iter()
+        .map(|c| (c.0.clone(), c.1.trim_end_matches('/').to_owned()))
+        .collect();
+    got.sort();
+    assert!(got == want, "{} copies, {} sent", got.len(), want.len());
+    assert_eq!(doc["lines"], 300, "{doc}");
+    // What both had is one event, with the copies of both.
+    let sent: HashSet<[u8; 32]> = sent.iter().map(|(event, _)| event.id.0).collect();
+    let twice = both.iter().filter(|e| sent.contains(&e.id.0)).count();
+    assert!(twice > 0);
+    let all = u64::try_from(sent.len() + 300 - twice).unwrap();
+    assert_eq!(here.count("SELECT count() FROM events FINAL").await, all);
+    let of_import = "SELECT count() FROM copy_changes FINAL WHERE import_id = 1";
+    assert_eq!(here.count(of_import).await, 300);
+    assert!(c.term().await.0.success());
 }

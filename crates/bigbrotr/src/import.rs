@@ -306,13 +306,18 @@ impl<'a> Work<'a> {
     /// try is a turn of its own, so the import gives way to each removal, which is the way out of a full disk.
     async fn block(&mut self, file: &str, batch: Batch) -> Result<(), Failure> {
         let store_failed = |e: Error| Failure::store(&e);
-        let (store, disk_free_min, writer) = (self.store, self.disk_free_min, &mut self.writer);
+        let (store, disk_free_min, screen) = (self.store, self.disk_free_min, &self.screen);
+        let writer = &mut self.writer;
         let turn = async {
             let mut turn = writer.turn().await?;
-            while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
+            loop {
+                let bulk = governor::go_ahead(store, disk_free_min).await;
+                if bulk == Bulk::MayStart {
+                    return Ok(turn);
+                }
+                screen.waits_for_its_turn(bulk);
                 turn = turn.later(POLL).await?;
             }
-            Ok(turn)
         };
         // Until its turn nothing of the block is written, so a stop waits for no removal and for no room.
         let mut turn = tokio::select! {
@@ -582,6 +587,17 @@ impl<'a> Screen<'a> {
             line += &format!(", {} left", say::span(num::whole(left * 1000.0)));
         }
         self.out.step(|_| line + "\n");
+    }
+
+    /// The governor gives no go-ahead: what collects comes first.
+    fn waits_for_its_turn(&self, bulk: Bulk) {
+        if self.is_time() {
+            let why = match bulk {
+                Bulk::Stop | Bulk::Days => "the disk has less free than disk_free_min keeps",
+                Bulk::Pause | Bulk::MayStart => "collecting or the merges of ClickHouse are late, and come first",
+            };
+            self.out.step(|_| format!("waits: {why}\n"));
+        }
     }
 
     /// The disk of ClickHouse has not taken a block since then: it hangs, or it refuses, and the block goes out again.
