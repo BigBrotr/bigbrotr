@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::kept;
 use super::keys::{self, Rows};
+use super::room::{Next, Writes};
 use super::{COPIES, Form, Lock, Plan, Stop, freed, room};
 use crate::calendar::{date, day};
 use crate::ops::{OFF_DAYS, PER_PARTITION, bulk, rebuild};
@@ -344,16 +345,22 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
 }
 
 /// The copies of the run. An event that goes has no other: only the run brought it.
-async fn pointer_rows(store: &Store, run: NonZeroU16) -> Result<Rows, Error> {
+async fn pointer_rows(store: &Store, id: u64, run: NonZeroU16) -> Result<Rows, Error> {
     let copied = copied(store, run).await?;
-    Ok(Rows::new(COPIES.0, COPIES.1, &copied, |_| {
+    Ok(Rows::of_copies(id, &copied, |_| {
         format!("import_id = {run}")
     }))
 }
 
 /// Step 2, and again at the end. Returns the rows removed, each key once.
-pub(super) async fn pointers(store: &Store, lock: &Lock, run: NonZeroU16) -> Result<u64, Stop> {
-    pointer_rows(store, run).await?.delete(store, lock).await
+pub(super) async fn pointers(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    run: NonZeroU16,
+) -> Result<u64, Stop> {
+    let rows = pointer_rows(store, id, run).await?;
+    rows.delete(store, lock).await
 }
 
 /// Step 3: the events of the keys, one partition at a time, inside the pause. Each delete takes the events that it removes
@@ -375,7 +382,7 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
         let n = of(p).count(store).await?;
         if n > 0 {
             // Before `goes`: a stop for room can last long, and collect then sees these events again.
-            room::check(store, "events", p, None).await?;
+            room::check(store, "events", p, Writes::Partition).await?;
             let absent = went(store, id, p).await?;
             let top = versions(store, p).await?.1;
             lock.prove().await?;
@@ -410,14 +417,14 @@ pub(super) async fn next(
     id: u64,
     undo: &Undo,
     step: u8,
-) -> Result<Option<(&'static str, u32)>, Error> {
+) -> Result<Option<Next>, Error> {
     if step == 0 {
         let found = partitions(store, undo).await?;
         let first = room::smallest_first(store, "events", found).await?;
-        return Ok(first.first().map(|&p| ("events", p)));
+        return Ok(first.first().map(|&p| ("events", p, Writes::Partition)));
     }
     let months = keys::months(store, id).await?;
-    let pointers = pointer_rows(store, undo.import).await?;
+    let pointers = pointer_rows(store, id, undo.import).await?;
     keys::first_left(store, step, pointers, event_rows(id, &months)).await
 }
 

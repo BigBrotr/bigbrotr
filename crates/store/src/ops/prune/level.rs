@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::room::Writes;
 use super::{Beside, Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room};
 use crate::ops::{PER_PARTITION, bulk};
 use crate::partition::only;
@@ -175,7 +176,7 @@ pub(super) async fn insert(
     })
     .await?
     {
-        room::check(store, "events", p, None).await?;
+        room::check(store, "events", p, Writes::Partition).await?;
         lock.prove().await?;
         rewrite.copy(store, p, copied.has(p)).await?;
         copied.add(p);
@@ -203,7 +204,7 @@ pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 async fn delete_copied(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
     for p in left(store, rewrite, |p| rewrite.copied(&only(p))).await? {
-        room::check(store, "events", p, None).await?;
+        room::check(store, "events", p, Writes::Partition).await?;
         deleted += delete_marked(
             store,
             lock,

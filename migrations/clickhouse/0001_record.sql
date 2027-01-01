@@ -648,3 +648,90 @@ CREATE TABLE IF NOT EXISTS rank_edges (
   target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
+
+-- The counts: what the statistics show. A night looks at the events whose relays changed on one day, takes away what each
+-- of them was in a result, and adds what it is now; so every result is a sum of signed rows, and a later night never
+-- changes an earlier row. A count (a night, or a month again from nothing) writes its rows under a number of its own, and
+-- only then a row here, which says for every result at once which numbers count. Rows under any other number are of a
+-- count that stopped: nobody reads them. The counts are of the record, because what a rule took from it nobody can count
+-- again, and divided by month, as the events are.
+CREATE TABLE IF NOT EXISTS counted (
+  number      UInt32 COMMENT 'Number of the count: the second of its start, or one above the last.' CODEC(ZSTD(3)),
+  day         UInt16 COMMENT 'The last insert day that the results hold.' CODEC(ZSTD(3)),
+  map         UInt32 COMMENT 'Version of relay_of_url by which the URLs are one relay.' CODEC(ZSTD(3)),
+  removal     UInt64 COMMENT 'prune_log.id of the last removal that the results know; 0: none.' CODEC(ZSTD(3)),
+  month       Nullable(UInt32) COMMENT 'The month that was counted from nothing, as a partition value; NULL: a night.' CODEC(ZSTD(3)),
+  wrong       UInt64 COMMENT 'Of such a month: how many rows of the results it had to mend; 0: the nights were right.' CODEC(ZSTD(3)),
+  numbers     Array(Tuple(number UInt32, day UInt16)) COMMENT 'The numbers that count from here on, each with its day: a sum up to an earlier day is the state of that day.' CODEC(ZSTD(3)),
+  ended       DateTime64(3) COMMENT 'End of the count.' CODEC(ZSTD(3))
+) ENGINE = MergeTree ORDER BY number
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+-- The copies that a removal took, as they were, until a night has taken them out of the counts
+CREATE TABLE IF NOT EXISTS removed_copies (
+  removal       UInt64 COMMENT 'prune_log.id.' CODEC(ZSTD(3)),
+  created_at    UInt64 COMMENT 'The columns of copy_changes.' CODEC(Delta, ZSTD(3)),
+  id            FixedString(32) CODEC(ZSTD(3)),
+  relay_url_id  UInt32 CODEC(ZSTD(3)),
+  change_number UInt16 CODEC(ZSTD(3)),
+  method        Enum8('live' = 1, 'req' = 2, 'neg' = 3, 'import' = 4) CODEC(ZSTD(3)),
+  with_auth     Bool CODEC(ZSTD(3)),
+  import_id     UInt16 CODEC(ZSTD(3)),
+  insert_day    SimpleAggregateFunction(min, UInt16) CODEC(ZSTD(3)),
+  kind          SimpleAggregateFunction(any, UInt16) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree
+-- as copy_changes
+PARTITION BY multiIf(kind IN (0, 3, 5, 62, 10002), 2, created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (created_at, id, relay_url_id, change_number, method, with_auth, import_id, removal) PRIMARY KEY (created_at, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS copies_per_event (
+  month  UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  kind   UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  by     Enum8('ever' = 1, 'now' = 2) COMMENT 'ever: the relays that ever had the event; now: those that still have it.' CODEC(ZSTD(3)),
+  relays UInt32 COMMENT 'On so many relays.' CODEC(ZSTD(3)),
+  number UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events Int64 COMMENT 'Events; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, kind, by, relays, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS relay_day (
+  relay_id  UInt32 COMMENT 'The relay: the number of its main URL.' CODEC(ZSTD(3)),
+  versioned Bool COMMENT 'Of a kind of which only the newest version counts.' CODEC(ZSTD(3)),
+  month     UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  day       UInt16 COMMENT 'Day of created_at, from 1970-01-01; every later time is the day 49710.' CODEC(ZSTD(3)),
+  number    UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events    Int64 COMMENT 'Events that the relay ever had; below 0 what the count took away.' CODEC(ZSTD(3)),
+  held      Int64 COMMENT 'Those that it still has.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, held)) PARTITION BY month ORDER BY (relay_id, versioned, month, day, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS relay_kind_month (
+  relay_id UInt32 COMMENT 'The relay: the number of its main URL.' CODEC(ZSTD(3)),
+  month    UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  kind     UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
+  number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events   Int64 COMMENT 'Events that the relay ever had; below 0 what the count took away.' CODEC(ZSTD(3)),
+  held     Int64 COMMENT 'Those that it still has.' CODEC(ZSTD(3)),
+  open     Int64 COMMENT 'Those that it ever gave without a login.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree((events, held, open)) PARTITION BY month ORDER BY (relay_id, month, kind, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS events_in_common (
+  month    UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  relay_id UInt32 COMMENT 'The relay of the two with the lower number.' CODEC(ZSTD(3)),
+  other    UInt32 COMMENT 'The other one.' CODEC(ZSTD(3)),
+  number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events   Int64 COMMENT 'Events that both ever had; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (month, relay_id, other, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
+CREATE TABLE IF NOT EXISTS relay_others_month (
+  relay_id UInt32 COMMENT 'The relay: the number of its main URL.' CODEC(ZSTD(3)),
+  month    UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
+  others   UInt32 COMMENT 'Other relays that ever had the event; 0: none.' CODEC(ZSTD(3)),
+  number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
+  events   Int64 COMMENT 'Events of the relay on so many others; below 0 what the count took away.' CODEC(ZSTD(3))
+) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (relay_id, month, others, number)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';

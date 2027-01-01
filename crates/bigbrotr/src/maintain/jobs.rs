@@ -21,7 +21,7 @@ use bigbrotr_jobs::io::keep::{self, Keep, Round};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::nip85;
 use bigbrotr_jobs::stats::run::{self as block, InTurns, Session};
-use bigbrotr_jobs::stats::{day, health, rebuild as tables};
+use bigbrotr_jobs::stats::{counts, day, health, rebuild as tables};
 use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
@@ -95,6 +95,7 @@ enum Work {
     Prune,
     Keep,
     Statistics,
+    Counts,
     Rank,
     Nip85,
     Backup,
@@ -158,7 +159,7 @@ impl Job {
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 15] = [
+pub(crate) const TABLE: [Job; 16] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -179,6 +180,11 @@ pub(crate) const TABLE: [Job; 15] = [
         every: Every::Checks,
         turns: true,
         ..daily("statistics", Work::Statistics)
+    },
+    Job {
+        every: Every::Checks,
+        turns: true,
+        ..daily("counts", Work::Counts)
     },
     Job {
         every: Every::Checks,
@@ -943,6 +949,7 @@ impl Jobs {
                 Ok(false) => health::due(of, now).await,
                 due => due,
             },
+            Work::Counts => counts::due(of, now).await,
             Work::Rebuilds => tables::due(of, now).await,
             Work::Rank => ranking_due(of, &self.with, now).await,
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
@@ -1220,6 +1227,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             removal(with, now).await
         }
         Work::Statistics => statistics(with, now).await,
+        Work::Counts => count(with, now).await,
         Work::Rank => rank(with).await,
         Work::Nip85 => assertions(with, now).await,
         Work::Rebuilds => rebuilds(with, now).await,
@@ -1490,6 +1498,18 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     } else {
         End::Again(CHECKS_EVERY_MS)
     })
+}
+
+/// The next day of the counts, or a month of them again from nothing.
+async fn count(with: &With, now: SystemTime) -> Result<End, Error> {
+    let Some(done) = Box::pin(counts::run(with.in_turns(false), now, with.k())).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    tracing::info!(count = ?done.count, "the counts are made");
+    for (table, rows) in &done.wrong {
+        tracing::error!(count = ?done.count, table, rows, "a count from nothing gave other numbers, and mended them");
+    }
+    Ok(End::Again(AFTER_THIS_TICK_MS))
 }
 
 /// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once

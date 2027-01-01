@@ -122,32 +122,50 @@ pub(super) async fn smallest_first(
     Ok(order(partitions, &sizes(store, table).await?))
 }
 
-/// Why the write into partition `p` of `table` may not start now; `None` when it may. `rows`: it writes these rows
-/// beside those of the partition; `None`: it writes the partition again.
+/// What a step writes into a partition.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Writes {
+    /// The partition again.
+    Partition,
+    /// So many rows beside those that it has.
+    Rows(u64),
+    /// Both: so many of its rows into another table, and then the partition again.
+    Both(u64),
+}
+
+impl Writes {
+    /// The bytes that it writes, for a partition of `held` rows and `bytes`.
+    fn bytes(self, held: u64, bytes: u64) -> u64 {
+        match self {
+            Writes::Partition => bytes,
+            Writes::Rows(rows) => bytes_of(rows, held, bytes),
+            Writes::Both(rows) => bytes.saturating_add(bytes_of(rows, held, bytes)),
+        }
+    }
+}
+
+/// The next partition of a step, with its table.
+pub(super) type Next = (&'static str, u32, Writes);
+
+/// Why the write into partition `p` of `table` may not start now; `None` when it may.
 async fn refusal(
     store: &Store,
     table: &str,
     p: u32,
-    rows: Option<u64>,
+    writes: Writes,
 ) -> Result<Option<String>, Error> {
     let parts = super::parts(store, &[table]).await?;
-    let bytes = parts.iter().find(|part| part.value == p).map_or(0, |part| {
-        rows.map_or(part.bytes, |rows| bytes_of(rows, part.rows, part.bytes))
-    });
+    let part = parts.iter().find(|part| part.value == p);
+    let bytes = part.map_or(0, |part| writes.bytes(part.rows, part.bytes));
     Ok(Room::read(store, table)
         .await?
         .refuses(bytes)
         .map(|why| format!("{why}: partition {} of {table}", partition::name(p))))
 }
 
-/// Before the write into partition `p` of `table`, of `rows` as in `refusal`: `Err(NoRoom)` unless it may start now.
-pub(super) async fn check(
-    store: &Store,
-    table: &str,
-    p: u32,
-    rows: Option<u64>,
-) -> Result<(), Stop> {
-    match refusal(store, table, p, rows).await? {
+/// Before the write into partition `p` of `table`: `Err(NoRoom)` unless it may start now.
+pub(super) async fn check(store: &Store, table: &str, p: u32, writes: Writes) -> Result<(), Stop> {
+    match refusal(store, table, p, writes).await? {
         None => Ok(()),
         Some(why) => Err(Stop::NoRoom(why)),
     }
@@ -167,18 +185,18 @@ async fn next_refusal(
         Form::Import(undo) => import::next(store, id, undo, step).await?,
         Form::Level(rewrite) => level::next(store, *rewrite, step, copied)
             .await?
-            .map(|p| ("events", p)),
+            .map(|p| ("events", p, Writes::Partition)),
         Form::Marked(to) => {
             let next = marked::next(store, Lowering { run: id, to: *to }, step, copied).await?;
             return match next {
-                Some((p, rows)) => refusal(store, "events", p, Some(rows)).await,
+                Some((p, rows)) => refusal(store, "events", p, Writes::Rows(rows)).await,
                 None => Ok(None),
             };
         }
         Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => None,
     };
     match next {
-        Some((table, p)) => refusal(store, table, p, None).await,
+        Some((table, p, writes)) => refusal(store, table, p, writes).await,
         None => Ok(None),
     }
 }
@@ -227,7 +245,7 @@ pub(super) fn fix(flags: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Room, bytes_of, order};
+    use super::{Room, Writes, bytes_of, order};
 
     // Property: a rewrite starts only at or above the collection guard (4/3 of the refusal) and while free space minus
     // the partition stays strictly above the refusal; the governor's `stop` refuses at any free space. Source of truth:
@@ -289,6 +307,22 @@ mod tests {
         assert_eq!(bytes_of(2, 0, 7), 14);
         assert_eq!(bytes_of(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
         assert_eq!(bytes_of(u64::MAX, 1, u64::MAX), u64::MAX);
+    }
+
+    // Property: a delete that first keeps its rows elsewhere needs room for them and for the partition. Source of truth:
+    // the sums of the two writes.
+    #[test]
+    fn what_a_step_writes() {
+        for (writes, bytes) in [
+            (Writes::Partition, 1_000),
+            (Writes::Rows(3), 300),
+            (Writes::Both(0), 1_000),
+            (Writes::Both(3), 1_300),
+            (Writes::Both(10), 2_000),
+        ] {
+            assert_eq!(writes.bytes(10, 1_000), bytes, "{writes:?}");
+        }
+        assert_eq!(Writes::Both(1).bytes(1, u64::MAX), u64::MAX);
     }
 
     // Property: the partitions go smallest first, a tie oldest first, a partition with no part first, and each once.
