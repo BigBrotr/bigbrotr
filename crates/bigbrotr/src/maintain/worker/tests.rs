@@ -87,7 +87,7 @@ async fn night_of(
 ) -> Vec<&'static str> {
     let mut acts = Vec::new();
     for second in 0.. {
-        let now = at(now_ms + second * 1_000);
+        let now = || at(now_ms + second * 1_000);
         match worker.pass(session, list, now).await.unwrap() {
             Some(act) => acts.push(act.name()),
             None => break,
@@ -236,7 +236,7 @@ async fn the_open_day_is_counted_again_and_again() {
     let worker = worker(&db, &COUNTS, 1).await;
     let session = worker.begins(&COUNTS).await.unwrap().unwrap();
     let step = async |ms: i64| {
-        let pass = worker.pass(&session, &COUNTS, at(ms)).await;
+        let pass = worker.pass(&session, &COUNTS, || at(ms)).await;
         pass.unwrap().is_some()
     };
     assert!(!step(NOW).await, "no event");
@@ -272,7 +272,7 @@ async fn a_kill_loses_a_step_and_no_night() {
     held.batch_execute(lock).await.unwrap();
     for kills in 1..=2 {
         let session = within_a_moment(async || begun.begins(&MAP).await.unwrap()).await;
-        let mut step = pin!(begun.pass(&session, &MAP, at(NIGHT)));
+        let mut step = pin!(begun.pass(&session, &MAP, || at(NIGHT)));
         tokio::select! {
             ended = &mut step => panic!("the step ended: {ended:?}"),
             () = until(async || row(&other(begun).await, Act::RelayMap).await["starts"] == kills) => {}

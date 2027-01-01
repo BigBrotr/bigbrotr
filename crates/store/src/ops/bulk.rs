@@ -190,17 +190,13 @@ pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
     matches!(e, clickhouse::error::Error::BadResponse(text) if text.starts_with("Code: 394."))
 }
 
-/// Cancels every bulk statement of the record database of `store` that its ClickHouse user runs, those of a killed run
-/// of that user included, and returns when none runs: the number of statements cancelled. Each round is one
-/// `KILL QUERY ... SYNC`, which waits until each statement it finds has ended; a statement whose request was on its way
-/// at the kill is cancelled by the next round, and a round that finds none ends the cancel. The run of a cancelled
-/// statement gets the engine's code 394, and the job `locators` then goes on with the next table: the
-/// caller stops its jobs first, and starts none until this returns (docs/spec/deploy.md#upgrade). maintain and
-/// the backup commands are the one user `admin`, so a `bigbrotr backup now` on the same database is cancelled too. A
-/// statement of another user never is: a user that can choose a query id can neither make this kill its statements nor
-/// keep it running. It needs `SELECT` on `system.processes`, which `admin` has; another user gets the engine's
-/// `ACCESS_DENIED`, never 0. A statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since
-/// each next round would find it again.
+/// Ends the bulk statements that the ClickHouse user of `store` runs in its database, those of a killed run too, and the
+/// mutations that they left at work, which stop at their next block. It returns once no statement runs: how many it ended.
+/// Each round is one `KILL QUERY … SYNC`, which waits for the statements that it finds; one whose request was on its way is
+/// of the next round. The caller stops its jobs first, and starts none until this returns. The backup commands are the same
+/// user, so a `bigbrotr backup now` ends too. A statement of another user never does, whatever query id it chose. A user
+/// with no `SELECT` on `system.processes` gets `ACCESS_DENIED`, never 0, and a statement that the engine cannot cancel is
+/// an error, since each next round would find it again.
 pub async fn cancel(store: &Store) -> Result<u64, Error> {
     // ClickHouse takes a `KILL QUERY` also when it takes no other statement, and the statements to cancel can hold every
     // place of this client, so it goes out beside them.
@@ -228,7 +224,7 @@ pub async fn cancel(store: &Store) -> Result<u64, Error> {
             .await
             .map_err(ch_error("cancel the bulk statements"))?;
         if answer.is_empty() {
-            return Ok(u64::try_from(cancelled.len()).unwrap_or(u64::MAX));
+            break;
         }
         // kill_status, query_id, user, query; TSV escapes each tab and line break inside a field.
         for row in String::from_utf8_lossy(&answer).lines() {
@@ -245,4 +241,11 @@ pub async fn cancel(store: &Store) -> Result<u64, Error> {
             cancelled.insert(id.to_owned());
         }
     }
+    // The engine goes on with a mutation after its statement. A clear of the text index stays: of one that is cut a part can
+    // keep the column without the index, and no later look finds that.
+    let sql = "KILL MUTATION WHERE database = currentDatabase() AND NOT is_done \
+               AND position(command, 'CLEAR INDEX search_text') = 0 SYNC";
+    let ended = ch.query(sql).execute().await;
+    ended.map_err(ch_error("end the mutations of the bulk statements"))?;
+    Ok(u64::try_from(cancelled.len()).unwrap_or(u64::MAX))
 }

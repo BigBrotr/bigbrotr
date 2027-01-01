@@ -1,4 +1,4 @@
-//! How long the work of each line of the worker waits: `bb_jobs_lag_seconds{job}`, set at each tick of maintain.
+//! For how long each line of the worker waits: `bb_jobs_lag_seconds{job}`, set at each tick of maintain.
 
 use std::sync::atomic::AtomicU64;
 
@@ -24,7 +24,7 @@ pub(crate) fn register(registry: &mut Registry) -> Lag {
     let lag = Lag::default();
     registry.sub_registry_with_prefix("bb_jobs").register(
         "lag_seconds",
-        "How long the work of this line of the upkeep waits to be done: 0 when none waits",
+        "For how long this line of the upkeep waits: with work that is not done, or to be asked for work while another line runs",
         lag.0.clone(),
     );
     lag

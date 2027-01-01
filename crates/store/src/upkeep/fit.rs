@@ -352,24 +352,22 @@ async fn run(store: &Store, sql: &str, at: &str) -> Result<(), Error> {
 }
 
 /// Ends what a killed worker left in the engine, which goes on with it. What it had done stays done.
-pub async fn end(store: &Store) -> Result<(), Error> {
+async fn end(store: &Store) -> Result<(), Error> {
     let sql = "KILL MUTATION WHERE database = currentDatabase() AND NOT is_done \
                AND match(command, 'UPDATE (content|_row_exists) = ') SYNC";
     let ended = store.clickhouse().query_raw(sql).execute().await;
     ended.map_err(ch_error("end what a stopped worker began"))
 }
 
-/// One step that frees the disk of the rows that are marked as deleted: of the smallest partition with such rows, which is
-/// written again without them. `Done`: none is left.
+/// One step that frees the disk of the rows that are marked as deleted, in whatever table: of the partition where they
+/// stand in the fewest bytes. Only the parts that have such rows are written again. `Done`: none is left.
 pub async fn free(store: &Store, min: DiskFreeMin) -> Result<Turn, Error> {
     let sql = "SELECT table, partition_id, sum(bytes_on_disk) AS bytes FROM system.parts \
-               WHERE database = currentDatabase() AND active AND has(?, table) \
-               GROUP BY table, partition_id HAVING max(has_lightweight_delete) = 1 ORDER BY bytes LIMIT 1";
-    let tables = [&RECORD[..], &INDEXES.map(|(index, ..)| index)].concat();
+               WHERE database = currentDatabase() AND active AND has_lightweight_delete \
+               GROUP BY table, partition_id ORDER BY bytes LIMIT 1";
     let found: Option<(String, String, u64)> = store
         .clickhouse()
         .query(sql)
-        .bind(tables)
         .fetch_optional()
         .await
         .map_err(ch_error("look for deleted rows on the disk"))?;
@@ -379,7 +377,7 @@ pub async fn free(store: &Store, min: DiskFreeMin) -> Result<Turn, Error> {
     if let Some(missing) = disk::missing(store, min, bytes).await? {
         return Ok(Turn::Waits(Waits::Room(missing)));
     }
-    let sql = format!("ALTER TABLE {table} APPLY DELETED MASK IN PARTITION ID '{partition}'");
+    let sql = format!("ALTER TABLE `{table}` APPLY DELETED MASK IN PARTITION ID '{partition}'");
     run(store, &sql, "free the disk of deleted rows").await?;
     Ok(Turn::More)
 }

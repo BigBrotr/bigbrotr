@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::clock;
@@ -23,7 +23,7 @@ use bigbrotr_store::door;
 use bigbrotr_store::governor::Full;
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
-use bigbrotr_store::ops::{Checked, bulk, check_day, repair, text_index};
+use bigbrotr_store::ops::{Checked, bulk, check_day, repair};
 use bigbrotr_store::pg::rows::keep_rule::InForce;
 use bigbrotr_store::save::{self, Mended, Target};
 use bigbrotr_store::upkeep::floor::Falls;
@@ -277,7 +277,7 @@ impl Worker {
             return Ok(());
         };
         loop {
-            if self.pass(&session, list, clock::now()).await?.is_none() {
+            if self.pass(&session, list, clock::now).await?.is_none() {
                 tokio::time::sleep(PASS).await;
             }
         }
@@ -302,12 +302,12 @@ impl Worker {
         Ok(Some(session))
     }
 
-    /// One pass down `list` that begins at `now`, to the end of the first step that there is to do; `None`: there was none.
+    /// One pass down `list` by the clock `time`, to the end of the first step that there is to do; `None`: there was none.
     pub(super) async fn pass(
         &self,
         session: &Session,
         list: &[Act],
-        now: SystemTime,
+        time: impl Fn() -> SystemTime,
     ) -> Result<Option<Act>, Error> {
         session.prove().await?;
         // What is not back yet would be taken for a month that was lost or never read.
@@ -316,8 +316,6 @@ impl Worker {
             false => list,
         };
         self.follows(keep::read(&self.store).await?);
-        let began = Instant::now();
-        let time = || now + began.elapsed();
         let mut machine = None;
         for &act in list {
             let (when, from_ms) = (act.when(), unix_ms(time()));
@@ -814,13 +812,6 @@ impl Worker {
             tracing::warn!(error = %e, "a stopped step was not written down: it counts as one that was killed");
         }
     }
-
-    /// Ends the statements of the worker in the engine, those of a killed one too, and the build of the text index, which goes
-    /// on after the cancel of its statement.
-    async fn cancel(&self) -> Result<(), bigbrotr_store::Error> {
-        bulk::cancel(&self.store).await?;
-        text_index::TextIndex::of(&self.store).await?.end().await
-    }
 }
 
 /// The worker as the tick has it.
@@ -910,7 +901,7 @@ impl Work {
                 worker.stopped(act).await;
             }
             for _ in 0..tries {
-                let Err(e) = worker.cancel().await else {
+                let Err(e) = bulk::cancel(&worker.store).await else {
                     break;
                 };
                 tracing::warn!(error = %e, "the statements of the worker were not ended");
@@ -938,7 +929,7 @@ impl Work {
         let worker = Arc::clone(&self.worker);
         self.cancel = Some(tokio::spawn(async move {
             worker.stopped(act).await;
-            if let Err(e) = worker.cancel().await {
+            if let Err(e) = bulk::cancel(&worker.store).await {
                 tracing::warn!(error = %e, "the statements of the worker were not ended");
             }
         }));

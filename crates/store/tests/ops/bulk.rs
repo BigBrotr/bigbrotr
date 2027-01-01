@@ -103,6 +103,43 @@ async fn cancel_spares_other_statements() {
     assert_eq!((found, left), (2, spared));
 }
 
+// Property: the cancel ends each mutation of the worker, which goes on in the engine after its statement, and not the clear
+// of the text index, which nothing would begin again. A delete that still waits for one of them fails: it never says that
+// the rows are gone. Source of truth: `system.mutations`, where none ends by itself as no merge runs.
+#[tokio::test]
+async fn cancel_ends_what_goes_on_without_a_statement() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(20)).await;
+    let run = async |sql: &str| {
+        let query = db.clickhouse().query(sql).with_setting("alter_sync", "0");
+        let query = query.with_setting("lightweight_deletes_sync", "0");
+        query.execute().await.unwrap();
+    };
+    run("SYSTEM STOP MERGES events").await;
+    for sql in [
+        "DELETE FROM events WHERE kind = 1",
+        "ALTER TABLE events APPLY DELETED MASK",
+        "ALTER TABLE events UPDATE content = '' WHERE kind = 1",
+        "ALTER TABLE events CLEAR INDEX search_text",
+        "ALTER TABLE events MATERIALIZE INDEX search_text",
+    ] {
+        run(sql).await;
+    }
+    let at_work = async || -> Vec<String> {
+        let sql = "SELECT command FROM system.mutations WHERE database = currentDatabase() AND NOT is_done";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    // With no bulk id, so the cancel ends only its mutation.
+    let waits = db.clickhouse().query("DELETE FROM events WHERE kind = 7");
+    let waits = waits.with_setting("lightweight_deletes_sync", "1");
+    let waits = tokio::spawn(waits.execute());
+    let all_began = async { while at_work().await.len() < 6 {} };
+    within("the delete waits for its mutation", all_began).await;
+    bulk::cancel(db.store()).await.unwrap();
+    assert_eq!(at_work().await, ["(CLEAR INDEX search_text)"]);
+    assert!(waits.await.unwrap().is_err());
+}
+
 // Property (restricted): a user without `SELECT` on `system.processes` gets the engine's `ACCESS_DENIED` from
 // `bulk::cancel`, never a cancel of 0 statements. Source of truth: the grants of `reader` (docs/spec/deploy.md#monitoring:
 // no grant on `system`), as the reader of this test.

@@ -232,3 +232,23 @@ async fn what_is_not_counted_stays() {
     let stays = world.iter().filter(|e| rule.stored(e) != Stored::Nothing);
     assert_eq!(held(&db).await.len(), stays.count());
 }
+
+// Property: a row that is marked as deleted leaves the disk, in whatever table it stands, as in a statistics table that a
+// removed pubkey left, and no other row does. Source of truth: the engine, told to show the marked rows too.
+#[tokio::test]
+async fn what_is_marked_leaves_the_disk() {
+    let db = TempDb::new().await;
+    for sql in [
+        "INSERT INTO author_kind SELECT repeat(char(number), 32), 1, 1, 1, 1, 1 FROM numbers(3)",
+        "DELETE FROM author_kind WHERE pubkey = repeat(char(1), 32)",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let on_disk = async || -> u64 {
+        let sql = "SELECT count(pubkey) FROM author_kind SETTINGS apply_deleted_mask = 0";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    assert_eq!(on_disk().await, 3);
+    while free(db.store(), DiskFreeMin::Bytes(1)).await.unwrap() == Turn::More {}
+    assert_eq!(on_disk().await, 2);
+}

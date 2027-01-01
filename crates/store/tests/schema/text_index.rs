@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::ops::bulk;
 use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex, from, place};
 use bigbrotr_store::testkit::TempDb;
 
@@ -121,7 +122,7 @@ async fn search_index_states() {
     run(&db, "SYSTEM STOP MERGES events").await;
     run(&db, "ALTER TABLE events MATERIALIZE INDEX search_text").await;
     assert_eq!(state().await, SearchSurface::Building);
-    index.end().await.unwrap();
+    bulk::cancel(db.store()).await.unwrap();
     assert_eq!(state().await, SearchSurface::Ready);
 }
 
