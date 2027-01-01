@@ -46,6 +46,7 @@ impl Form {
                 "by_author",
                 "checks",
                 "relay_checks",
+                "relay_facts",
                 "readings",
             ],
             Form::Census => &[

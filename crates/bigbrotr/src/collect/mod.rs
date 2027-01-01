@@ -7,6 +7,8 @@ mod budget;
 mod due;
 mod ends;
 mod evidence;
+#[cfg_attr(not(test), expect(dead_code, reason = "the loop of checks calls it"))]
+pub(crate) mod facts;
 mod flow;
 pub(crate) mod heard;
 mod history;

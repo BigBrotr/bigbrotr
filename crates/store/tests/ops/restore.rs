@@ -41,9 +41,10 @@ use super::{COPY, W_MS, clean_stop, copy, random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 7] = [
+const RANDOM: [&str; 8] = [
     "checks",
     "relay_checks",
+    "relay_facts",
     "rounds",
     "relay_state_log",
     "relay_of_url",
@@ -246,6 +247,9 @@ async fn backup_verify_restores_counts() {
     let stands = "INSERT INTO relay_standing (relay_url_id, state, since, until, answered_at, next_at) \
                   SELECT min(id), 'online', now(), now() + interval '2 hours', now(), now() + interval '1 hour' FROM relay_url";
     a.postgres().execute(stands, &[]).await.unwrap();
+    let fact = "INSERT INTO relay_fact (relay_url_id, name, value, since, seen_at) \
+                SELECT min(id), 'server', '{\"server\": \"nginx\"}', now(), now() FROM relay_url";
+    a.postgres().execute(fact, &[]).await.unwrap();
     let target = target(&a).await;
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
@@ -263,6 +267,7 @@ async fn backup_verify_restores_counts() {
         "hosts",
         "checks",
         "relay_checks",
+        "relay_facts",
         "rounds",
         "relay_state_log",
         "relay_of_url",
@@ -301,12 +306,12 @@ async fn backup_verify_restores_counts() {
     assert!(there.len() == 1 && !named.contains(&"check_day"));
     assert_eq!(checked(&b).await, there);
     let stands = async |db: &TempDb| -> Vec<String> {
-        let sql = "SELECT s::text FROM relay_standing s";
+        let sql = "SELECT s::text FROM relay_standing s UNION ALL SELECT f::text FROM relay_fact f";
         let rows = db.postgres().query(sql, &[]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect()
     };
     let there = stands(&a).await;
-    assert_eq!((there.len(), stands(&b).await), (1, there));
+    assert_eq!((there.len(), stands(&b).await), (2, there));
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg

@@ -22,6 +22,7 @@ use tokio::task::JoinSet;
 pub use self::queue::{Ended, Items, Rows, queues};
 use crate::Error;
 use crate::dedupe::Seen;
+use crate::pg::rows::relay_fact::Fact;
 use crate::writer::{
     Ack, Acked, CheckRow, Cold, Epoch, Hot, Lanes, Most, PresenceChange, ReadingRows, RelayCheck,
     Writer,
@@ -53,6 +54,8 @@ pub enum Item {
     Check(Box<CheckRow>),
     /// What a connection saw of its relay. Boxed as `Check`.
     RelayCheck(Box<RelayCheck>),
+    /// A fact of a relay that has another value now.
+    RelayFact(Box<Fact>),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer
     /// (`ColdBytes::pinned`). Each lane has a W of its own rows; that of the
@@ -242,6 +245,7 @@ pub async fn lane(
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
                     Some(Item::RelayCheck(c)) => open.push_relay_check(*c),
+                    Some(Item::RelayFact(f)) => open.push_relay_fact(&f),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }

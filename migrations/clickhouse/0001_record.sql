@@ -543,6 +543,16 @@ CREATE TABLE IF NOT EXISTS relay_checks (
 ) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(at, 'UTC') ORDER BY (relay_url_id, at, opened_for)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
+-- What stays for days at a relay, a row for each value that was another one than the last: its document, certificate,
+-- addresses, network, country and server. What stands now, and when it was last seen, is in `relay_fact` of PostgreSQL.
+CREATE TABLE IF NOT EXISTS relay_facts (
+  relay_url_id UInt32 CODEC(LZ4),
+  name  LowCardinality(String) CODEC(LZ4),
+  at    DateTime64(3) CODEC(LZ4),               -- when it was first seen so
+  value String CODEC(ZSTD(3))                   -- JSON; the keys of each name are in core/src/relay_fact.rs
+) ENGINE = ReplacingMergeTree ORDER BY (relay_url_id, name, at)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
 -- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
 -- of these (docs/spec/data.md#check-day). A view writes it at each insert, and a repair computes it again; maintain drops the old months.

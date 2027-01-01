@@ -20,6 +20,7 @@ pub mod rank;
 pub mod reading;
 pub mod refusal;
 pub mod relay_check;
+pub mod relay_fact;
 pub mod relay_lines;
 pub mod relay_state;
 pub mod retry;

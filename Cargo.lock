@@ -210,6 +210,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "maxminddb",
  "prometheus-client",
  "proptest",
  "rustix",
@@ -223,6 +224,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "x509-cert",
  "zstd",
 ]
 

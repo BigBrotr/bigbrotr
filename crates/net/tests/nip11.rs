@@ -19,7 +19,8 @@ use bigbrotr_net::USER_AGENT;
 use bigbrotr_net::addr::{NewConnection, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Why};
 use bigbrotr_net::fetch::{
-    DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step, TIMEOUT, TOR_TIMEOUT,
+    DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, Met, NIP11, NotFollowed, Step, TIMEOUT,
+    TOR_TIMEOUT,
 };
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::socks::Proxy as Tor;
@@ -231,6 +232,37 @@ async fn nip11_document_of_a_relay() {
     names.sort_unstable();
     assert_eq!(names, ["accept", "host", "user-agent"]);
     assert_eq!(counted(&mut rx), [url.as_str()]);
+}
+
+/// The server and the certificate of a relay are seen with any answer, also where there is no document.
+#[tokio::test]
+async fn any_answer_shows_the_server_and_the_certificate() {
+    let server = Script::spawn(|_| {
+        let head = "HTTP/1.1 404 Not Found\r\nserver: nginx/1.26\r\ncontent-length: 0\r\n\r\n";
+        Reply::Close(head.into())
+    })
+    .await;
+    let front = Front::spawn(LEAF, server.addr).await.unwrap();
+    let guard = Guard::default().with_roots(roots());
+    let (table, _rx) = budget();
+    for (scheme, addr, certificate) in [
+        ("wss", front.addr, Some((LEAF.to_vec(), "TLSv1.3"))),
+        ("ws", server.addr, None),
+    ] {
+        let url = relay(&format!("{scheme}://relay.test:{}", addr.port()));
+        let get = Fetch::new(HttpUrl::nip11(&url), NIP11, DOCUMENT_MAX);
+        let mut met = Met::default();
+        let step = get.meet(&guard, &At(LOOPBACK), &table, &mut met).await;
+        assert_eq!(step.unwrap_err(), Fail::Http(404));
+        let server = Some("nginx/1.26".to_owned());
+        assert_eq!(
+            met,
+            Met {
+                server,
+                certificate
+            }
+        );
+    }
 }
 
 /// Property: an empty body and a body of exactly the limit are kept whole; one byte more is `fail`, with no

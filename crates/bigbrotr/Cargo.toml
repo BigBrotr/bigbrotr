@@ -27,6 +27,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
+maxminddb.workspace = true
 prometheus-client.workspace = true
 rustix.workspace = true
 rustls.workspace = true
@@ -40,6 +41,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 # An import reads packed files.
 zstd.workspace = true
+x509-cert.workspace = true
 
 [dev-dependencies]
 # Test builds only: the time that a test tells to the roles.

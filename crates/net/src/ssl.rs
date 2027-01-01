@@ -15,9 +15,11 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
+use tokio_tungstenite::MaybeTlsStream;
 
 use crate::addr::{Kind, Table};
 use crate::dial::{self, DialError, Failed, Guard, OPEN_TIMEOUT, Phases, Resolve};
+use crate::stream::Stream;
 
 /// What the verification of a certificate against the roots of the guard found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,12 +103,8 @@ pub async fn handshake(
             .map_err(|e| dial::io_reason(&e))
     };
     let version = match tokio::time::timeout_at(wire.deadline, shaken).await {
-        Ok(Ok(stream)) => match stream.get_ref().1.protocol_version() {
-            Some(rustls::ProtocolVersion::TLSv1_2) => Ok("TLSv1.2"),
-            Some(rustls::ProtocolVersion::TLSv1_3) => Ok("TLSv1.3"),
-            // The client offers no other version.
-            _ => Err(DialError::Protocol),
-        },
+        // The client offers no other version.
+        Ok(Ok(stream)) => version(stream.get_ref().1).ok_or(DialError::Protocol),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(DialError::Timeout),
     };
@@ -121,6 +119,24 @@ pub async fn handshake(
         presented,
         version,
     })
+}
+
+fn version(tls: &rustls::ClientConnection) -> Option<&'static str> {
+    match tls.protocol_version()? {
+        rustls::ProtocolVersion::TLSv1_2 => Some("TLSv1.2"),
+        rustls::ProtocolVersion::TLSv1_3 => Some("TLSv1.3"),
+        _ => None,
+    }
+}
+
+/// The certificate that `stream` was opened with, and the version of its TLS.
+pub(crate) fn shown(stream: &MaybeTlsStream<Stream>) -> Option<(Vec<u8>, &'static str)> {
+    let MaybeTlsStream::Rustls(stream) = stream else {
+        return None;
+    };
+    let (_, tls) = stream.get_ref();
+    let leaf = tls.peer_certificates()?.first()?;
+    Some((leaf.to_vec(), version(tls)?))
 }
 
 /// The TLS client of one check: it puts what the server presents into `seen`.

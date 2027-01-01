@@ -192,6 +192,15 @@ CREATE TABLE relay_standing (            -- how each relay stood after its last 
   next_at      timestamptz NOT NULL      -- when to look again
 );
 
+CREATE TABLE relay_fact (                -- what stays for days at each relay, as it was last seen; asked once a day
+  relay_url_id integer NOT NULL REFERENCES relay_url(id),
+  name         text NOT NULL CHECK (name IN ('document', 'certificate', 'addresses', 'network', 'country', 'server')),
+  value        jsonb NOT NULL,           -- the keys of each name are in core/src/relay_fact.rs
+  since        timestamptz NOT NULL,     -- since when it has this value
+  seen_at      timestamptz NOT NULL,     -- when it was last seen so
+  PRIMARY KEY (relay_url_id, name)
+);
+
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
   host         integer REFERENCES host(id),
   scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),

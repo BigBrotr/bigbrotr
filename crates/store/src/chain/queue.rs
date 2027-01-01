@@ -130,6 +130,7 @@ fn lane_of(item: &Item) -> Lane {
         | Item::Change(..)
         | Item::Check(_)
         | Item::RelayCheck(_)
+        | Item::RelayFact(_)
         | Item::Watermark(_) => Lane::Bulk,
     }
 }

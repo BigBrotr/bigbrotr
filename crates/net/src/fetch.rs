@@ -26,6 +26,7 @@ use url::{ParseError, Url};
 use crate::addr::{Kind, Table};
 use crate::dial::{self, DialError, Guard, Reached, Resolve, Wire};
 use crate::refused::http_date_ms;
+use crate::ssl;
 use crate::stream::Stream;
 
 /// The `Accept` header of a NIP-11 GET.
@@ -299,6 +300,15 @@ pub struct Fetch {
     followed: u8,
 }
 
+/// What a connection of a GET saw of its host, whatever the answer was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Met {
+    /// The `Server` header, cut to `dial::KEPT_CHARS` characters.
+    pub server: Option<String>,
+    /// The certificate, DER, which the guard found good, and the version of TLS. `None` without TLS.
+    pub certificate: Option<(Vec<u8>, &'static str)>,
+}
+
 /// What a step of a fetch gave.
 #[derive(Debug)]
 pub enum Step {
@@ -342,6 +352,17 @@ impl Fetch {
         resolver: &impl Resolve,
         table: &Table,
     ) -> Result<Step, Fail> {
+        self.meet(guard, resolver, table, &mut Met::default()).await
+    }
+
+    /// `step`, and in `met` what its connection saw.
+    pub async fn meet(
+        self,
+        guard: &Guard,
+        resolver: &impl Resolve,
+        table: &Table,
+        met: &mut Met,
+    ) -> Result<Step, Fail> {
         let Reached {
             stream,
             wire:
@@ -364,7 +385,14 @@ impl Fetch {
         .map_err(|failed| Fail::Dial(failed.reason))?;
         // The place of the address that answered is held until the answer is read; the others return now.
         places.retain(|(addr, _)| *addr == peer);
-        let answer = get(stream, &self.url, self.accept, guard.agent(), self.limit);
+        met.certificate = ssl::shown(&stream);
+        let answer = get(
+            stream,
+            &self.url,
+            (self.accept, guard.agent()),
+            self.limit,
+            &mut met.server,
+        );
         let answer = tokio::time::timeout_at(deadline, answer)
             .await
             .unwrap_or(Err(Fail::Dial(DialError::Timeout)));
@@ -420,9 +448,9 @@ enum Answer {
 async fn get(
     stream: MaybeTlsStream<Stream>,
     url: &HttpUrl,
-    accept: &str,
-    agent: &HeaderValue,
+    (accept, agent): (&str, &HeaderValue),
     limit: usize,
+    server: &mut Option<String>,
 ) -> Result<Answer, Fail> {
     let request = Request::get(url.target())
         .header(HOST, url.authority())
@@ -437,6 +465,7 @@ async fn get(
         let asked = Instant::now();
         let answer = sender.send_request(request).await.map_err(|e| broken(&e))?;
         let said = asked + asked.elapsed() / 2;
+        *server = dial::kept(answer.headers(), "server");
         if answer.status() != StatusCode::OK {
             return Ok(Answer::Other {
                 status: answer.status().as_u16(),

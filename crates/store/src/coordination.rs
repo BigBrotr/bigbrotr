@@ -14,7 +14,7 @@
 //! connection; the old one closes once PostgreSQL has answered the queries already sent, and its open transaction is
 //! rolled back then (`pg::Connection::run`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::time::SystemTime;
 
@@ -22,8 +22,10 @@ use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::path::{Kept, Opens};
 use bigbrotr_core::relay_check::Standing;
+use bigbrotr_core::relay_fact::FactName;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
+use serde_json::Value;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::applied::STALE_MS;
@@ -39,6 +41,7 @@ use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
+use crate::pg::rows::relay_fact::{self, Fact};
 use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{
     self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
@@ -571,6 +574,24 @@ impl Coordination {
     pub async fn keep_relay_standings(&self, rows: &[(RelayId, Standing)]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let written = relay_standing::write(&c, rows).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// What was last seen to stay at `relay`.
+    pub async fn relay_facts(&self, relay: RelayId) -> Result<BTreeMap<FactName, Value>, Error> {
+        self.run(Again::Always, |c| async move {
+            let values = relay_fact::values(&c, relay).await;
+            (c, values)
+        })
+        .await
+    }
+
+    /// When each of `rows` was seen, and its value and since when when it is new.
+    pub async fn keep_relay_facts(&self, rows: &[Fact]) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = relay_fact::write(&c, rows).await;
             (c, written)
         })
         .await

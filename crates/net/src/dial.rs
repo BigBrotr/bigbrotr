@@ -667,7 +667,7 @@ impl Kept {
 
 /// The value of the header `name`, cut to `KEPT_CHARS` characters. It is relay text: bytes that are not UTF-8 become
 /// U+FFFD, and it is only stored, never logged.
-fn kept(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn kept(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).map(|v| {
         String::from_utf8_lossy(v.as_bytes())
             .chars()
