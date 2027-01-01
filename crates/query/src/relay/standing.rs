@@ -1,6 +1,7 @@
 //! How a relay stands, in the words of the pages: by its checks.
 
 use bigbrotr_core::doc::RelayState as Life;
+use bigbrotr_core::named::NamedIn;
 use bigbrotr_pages::things::{RelayState, Standing};
 use bigbrotr_store::lookup::Registered;
 
@@ -97,7 +98,7 @@ impl LastCheck {
 pub(crate) fn found_in(source: &str) -> &'static str {
     match source.split(':').next().unwrap_or_default() {
         "seed" => "the list that BigBrotr begins with",
-        "relay_list" => "a relay list",
+        word if word == NamedIn::RelayList.word() => "a relay list",
         "event" | "tag" => "an event",
         "nip66" | "monitor" => "the events of a relay monitor",
         "directory" => "a directory of relays",
