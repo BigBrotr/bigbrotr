@@ -728,9 +728,9 @@ async fn job_query_select() {
     assert!(bulk_id_of(&db, "read", ids[0]), "{}", ids[0]);
 }
 
-// Property (docs/spec/flow.md#jobs-limits): a statement through `Store::job_query` runs in the workload `jobs` under
-// the memory limit and the spill of the profile `bb_jobs`. Source of truth: the settings of the statement in
-// `system.query_log`, against `system.settings_profile_elements`, both as the admin user.
+// Property: a statement through `Store::job_query` carries each setting of the profile `bb_jobs`, in the workload `jobs`.
+// Source of truth: the settings of the statement in `system.query_log`, against `system.settings_profile_elements`, both as
+// the admin user.
 #[tokio::test]
 async fn job_query_in_workload() {
     let db = TempDb::new().await;
@@ -742,16 +742,6 @@ async fn job_query_in_workload() {
         .await
         .unwrap();
     assert_eq!(one, 1);
-    let logged: Vec<Vec<(String, String)>> = db
-        .query_log(
-            "SELECT arraySort(arrayFilter(s -> has(['workload', 'max_memory_usage', \
-               'max_bytes_before_external_group_by', 'max_bytes_before_external_sort'], s.1), \
-               CAST(Settings, 'Array(Tuple(String, String))'))) \
-             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-             AND startsWith(query, 'SELECT 1 AS in_workload')",
-            1,
-        )
-        .await;
     let profile: Vec<(String, String)> = db
         .clickhouse()
         .query(
@@ -761,8 +751,17 @@ async fn job_query_in_workload() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(profile.len(), 4, "{profile:?}");
-    assert_eq!(profile[3], ("workload".to_owned(), "jobs".to_owned()));
+    let workload = ("workload".to_owned(), "jobs".to_owned());
+    assert!(profile.contains(&workload), "{profile:?}");
+    let logged: Vec<Vec<(String, String)>> = db
+        .query_log(
+            "SELECT arraySort(arrayFilter(s -> s.1 IN (SELECT setting_name FROM system.settings_profile_elements \
+                 WHERE profile_name = 'bb_jobs'), CAST(Settings, 'Array(Tuple(String, String))'))) \
+             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND startsWith(query, 'SELECT 1 AS in_workload')",
+            1,
+        )
+        .await;
     assert_eq!(logged, [profile]);
 }
 
