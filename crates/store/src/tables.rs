@@ -139,6 +139,7 @@ pub const TABLES: &[Table] = &[
     pg("relay_url", Whole),
     pg("relay_status", Whole),
     pg("relay_standing", Whole),
+    pg("relay_compared", Whole),
     pg("relay_fact", Whole),
     pg("relay_state_log", Whole),
     pg("endpoint", Whole),

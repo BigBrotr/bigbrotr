@@ -35,6 +35,8 @@ pub(super) struct Candidate {
     pub(super) seed: Option<usize>,
     /// What it refuses of what live asks: a live place would stay empty (docs/spec/collect.md#no-live).
     pub(super) refuses: Option<NoLive>,
+    /// A relay of its own, as far as anybody can tell (`core::same_relay`).
+    pub(super) is_known: bool,
 }
 
 /// Why a relay has socket state `revisit`.
@@ -72,7 +74,8 @@ pub(super) struct Placement {
 
 /// The placement of `candidates` with at most `budget` live sockets in all and `per_address` on one address. A relay that
 /// refuses what live asks, or that the traffic limit takes out (`is_out`), has no place. Any other one that holds a place
-/// keeps it, whatever comes, also past a budget that a new start made smaller. A free place goes to the highest `alone`,
+/// keeps it, whatever comes, also past a budget that a new start made smaller. A free place goes to one that is a relay of
+/// its own for all that is known, then to the highest `alone`,
 /// then in the order of the seed list, relays outside it last, then by relay id. A relay whose addresses are all full takes
 /// none, so the next one gets it.
 pub(super) fn place(
@@ -102,8 +105,8 @@ pub(super) fn place(
     }
     let line = |c: &Candidate| c.seed.unwrap_or(usize::MAX);
     waits.sort_by(|a, b| {
-        b.alone
-            .total_cmp(&a.alone)
+        (b.is_known.cmp(&a.is_known))
+            .then_with(|| b.alone.total_cmp(&a.alone))
             .then_with(|| line(a).cmp(&line(b)))
             .then_with(|| a.relay.cmp(&b.relay))
     });
@@ -189,6 +192,7 @@ mod tests {
             alone,
             seed,
             refuses: None,
+            is_known: true,
         }
     }
 

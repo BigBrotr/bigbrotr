@@ -198,6 +198,17 @@ CREATE TABLE relay_fact (                -- what stays for days at each relay, a
   PRIMARY KEY (relay_url_id, name)
 );
 
+CREATE TABLE relay_compared (            -- what collect saw of an address beside another one of its host and port (core::same_relay)
+  relay_url_id integer NOT NULL REFERENCES relay_url(id),
+  beside       text NOT NULL CHECK (beside IN ('any_path', 'tls')), -- a path that nobody made; or, for a ws address, the same path with TLS
+  seen         text CHECK (seen IN ('same', 'different', 'alike')), -- NULL: nothing is settled
+  since        timestamptz NOT NULL,
+  in_doubt     boolean NOT NULL,           -- the last look said something else
+  next_at      timestamptz NOT NULL,       -- when to look again
+  folder       text NOT NULL DEFAULT '',   -- of the made-up path that gave the same events; '': the root of the host
+  PRIMARY KEY (relay_url_id, beside)
+);
+
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
   host         integer REFERENCES host(id),
   scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),

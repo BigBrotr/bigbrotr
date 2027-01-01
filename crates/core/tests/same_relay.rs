@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use bigbrotr_core::relay_check::Answer;
 use bigbrotr_core::same_relay::{
-    Address, Compared, CountsAs, Document, Seen, Shown, compare, counts_as,
+    Address, Compared, CountsAs, Document, Seen, Shown, compare, counts_as, folder,
 };
 use bigbrotr_core::{EventId, RelayId};
 
@@ -253,7 +253,7 @@ fn one_host_and_the_relays_on_it() {
     let copy = |of| CountsAs::Copy(RelayId(of));
     let unknown = |beside| CountsAs::NotKnown(RelayId(beside));
     // What stands there, its addresses, and the two numbers: the relays, and the addresses not known.
-    let hosts: [(&str, Vec<Line>, (usize, usize)); 10] = [
+    let hosts: [(&str, Vec<Line>, (usize, usize)); 11] = [
         (
             "the root stands for every path, and a path of its own stays",
             vec![
@@ -338,6 +338,16 @@ fn one_host_and_the_relays_on_it() {
             (1, 0),
         ),
         (
+            "without TLS another server answers, whose root is the one with TLS",
+            vec![
+                (1, "/onyx", false, Some(Same), None, None, copy(3)),
+                (2, "", false, Some(Same), Some(Same), None, copy(3)),
+                (3, "", true, Some(Different), None, None, Relay),
+                (4, "/zulu", true, Some(Same), None, None, Relay),
+            ],
+            (2, 0),
+        ),
+        (
             "a person says that it is its own",
             vec![
                 (1, "", true, Some(Same), None, None, Relay),
@@ -368,6 +378,7 @@ fn one_host_and_the_relays_on_it() {
                     path,
                     is_wss,
                     any_path,
+                    folder: "",
                     with_tls,
                     by_hand: by_hand.map(RelayId),
                 },
@@ -384,5 +395,55 @@ fn one_host_and_the_relays_on_it() {
             .filter(|c| matches!(c, CountsAs::NotKnown(_)))
             .count();
         assert_eq!((relays, not_known), numbers, "{why}");
+    }
+}
+
+/// A server that gives each person a folder answers on every path in it: each folder is one relay, and the root another.
+#[test]
+fn each_folder_has_its_own_relay() {
+    let one = |id, path, any_path| Address {
+        id: RelayId(id),
+        path,
+        is_wss: true,
+        any_path: Some(any_path),
+        folder: if any_path == Seen::Same {
+            folder(path)
+        } else {
+            ""
+        },
+        with_tls: None,
+        by_hand: None,
+    };
+    let got = counts_as(&[
+        one(1, "", Seen::Same),
+        one(2, "/onyx", Seen::Same),
+        one(3, "/a/inbox", Seen::Same),
+        one(4, "/a/outbox", Seen::Same),
+        one(5, "/b/inbox", Seen::Same),
+        one(6, "/b/own", Seen::Different),
+    ]);
+    let want = [
+        CountsAs::Relay,
+        CountsAs::Copy(RelayId(1)),
+        CountsAs::Relay,
+        CountsAs::Copy(RelayId(3)),
+        CountsAs::Relay,
+        CountsAs::Relay,
+    ];
+    assert_eq!(got.into_values().collect::<Vec<_>>(), want);
+}
+
+#[test]
+fn the_folder_of_a_path() {
+    for (path, want) in [
+        ("", ""),
+        ("/", ""),
+        ("/a", ""),
+        ("/a/", ""),
+        ("/a/b", "/a"),
+        ("/a/b/", "/a"),
+        ("/a/b/c", "/a/b"),
+    ] {
+        assert_eq!(folder(path), want, "{path}");
     }
 }

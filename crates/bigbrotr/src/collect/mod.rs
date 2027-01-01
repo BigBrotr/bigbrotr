@@ -4,6 +4,7 @@
 mod actors;
 mod admit;
 mod budget;
+mod compare;
 mod due;
 mod ends;
 mod evidence;
@@ -421,6 +422,7 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
+                Coordination::connect(pg).await?,
             );
             let of_publisher = Coordination::connect(pg).await?;
             let of_stage = known_reads(ch, pg, &handles.store).await?;
@@ -435,7 +437,13 @@ impl Inputs<'_> {
             let beside = (live_lists, policy, identity, of_facts, of_publisher);
             Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
-        let (started, (of_governor, of_rows, of_budget, of_names), of_stage, engines, beside) = tokio::select! {
+        let (
+            started,
+            (of_governor, of_rows, of_budget, of_names, of_compared),
+            of_stage,
+            engines,
+            beside,
+        ) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -531,6 +539,7 @@ impl Inputs<'_> {
             Arc::clone(&places),
         );
         board.stand(shared.clock.unix_ms(), standings.clone());
+        let (to_checks, of_checks) = mpsc::unbounded_channel();
         let admission = admit::Admission {
             reads: admit::reads_of(of_stage),
             metrics: handles.admission.clone(),
@@ -550,11 +559,28 @@ impl Inputs<'_> {
             ),
             facts,
             facts_at: facts_at.into_iter().collect(),
+            checks: of_checks,
             own_hosts: self.reach.config.machine.own_hosts.clone(),
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };
         tracing::info!("collect starts");
+        let listed = self.listed.clone();
+        let asks = compare::Asks {
+            look: looking(
+                guard.clone(),
+                Arc::clone(&self.resolver),
+                shared.table.clone(),
+            ),
+            documents: documents(
+                guard.clone(),
+                Arc::clone(&self.resolver),
+                shared.table.clone(),
+            ),
+            checks: to_checks,
+        };
+        let may = Box::new(move |url: &RelayUrl| listed.reads(url.as_str()).is_some());
+        listing.spawn(compare::Comparisons::new(of_compared, asks, may).run());
         // A list of the file is the word of a person: other addresses wait, and nobody asks them.
         if self.listed.urls.is_none() {
             let look = looking(
@@ -1138,11 +1164,18 @@ async fn start(
     })
 }
 
-/// A connection for the check alone: it asks for the newest event.
+/// A connection for the check alone.
 fn looking(guard: Guard, resolver: Arc<Resolver>, table: Table) -> admit::Look {
+    Arc::new(move |url, what| {
+        let (guard, resolver, table) = (guard.clone(), Arc::clone(&resolver), table.clone());
+        Box::pin(async move { look::look(&url, what, &guard, &*resolver, &table).await })
+    })
+}
+
+fn documents(guard: Guard, resolver: Arc<Resolver>, table: Table) -> compare::Documents {
     Arc::new(move |url| {
         let (guard, resolver, table) = (guard.clone(), Arc::clone(&resolver), table.clone());
-        Box::pin(async move { look::look(&url, (1, None), &guard, &*resolver, &table).await })
+        Box::pin(async move { compare::document(&url, &guard, &*resolver, &table).await })
     })
 }
 

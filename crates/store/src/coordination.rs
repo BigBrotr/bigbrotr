@@ -23,6 +23,7 @@ use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::path::{Kept, Opens};
 use bigbrotr_core::relay_check::Standing;
 use bigbrotr_core::relay_fact::FactName;
+use bigbrotr_core::same_relay::Compared;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
 use serde_json::Value;
@@ -42,6 +43,7 @@ use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events;
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
+use crate::pg::rows::relay_compared::{self, Beside};
 use crate::pg::rows::relay_fact;
 use crate::pg::rows::relay_standing;
 use crate::pg::rows::relay_status::{
@@ -626,6 +628,32 @@ impl Coordination {
         .await
     }
 
+    /// The addresses of each host that has more than one; one that is alone counts as a relay from here on.
+    pub async fn addresses_to_compare(&self) -> Result<Vec<relay_compared::Stored>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = match relay_compared::alone(&c).await {
+                Ok(_) => relay_compared::read(&c, None).await,
+                Err(e) => Err(e),
+            };
+            (c, rows)
+        })
+        .await
+    }
+
+    /// What the comparisons of `of` say after the last one, and what each address of its host counts as by it.
+    pub async fn compared(
+        &self,
+        of: &relay_compared::Stored,
+        rows: &[(Beside, Compared, String)],
+        at: SystemTime,
+    ) -> Result<(), Error> {
+        self.run(Again::Always, |mut c| async move {
+            let written = compared(&mut c, of, rows, at).await;
+            (c, written)
+        })
+        .await
+    }
+
     pub async fn keep_relay_standings(&self, rows: &[(RelayId, Standing)]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
             let written = relay_standing::write(&c, rows).await;
@@ -872,6 +900,21 @@ impl Coordination {
         // with a new connection in it this future is large, and it is inside that of each request of serve
         Box::pin(pg.run(again, seen, call)).await
     }
+}
+
+async fn compared(
+    c: &mut Client,
+    of: &relay_compared::Stored,
+    rows: &[(Beside, Compared, String)],
+    at: SystemTime,
+) -> Result<(), Error> {
+    let what = "write how the addresses of a host compare";
+    let tx = c.transaction().await.map_err(pg_error(what))?;
+    for (beside, compared, folder) in rows {
+        relay_compared::write(&tx, of.relay, *beside, compared, folder).await?;
+    }
+    relay_compared::settle(&tx, of.host, at).await?;
+    tx.commit().await.map_err(pg_error(what))
 }
 
 /// A transaction whose statements read one committed state and write nothing.

@@ -187,7 +187,7 @@ impl Names {
                 *self.had.entry(domain(&due.url).to_owned()).or_default() += 1;
                 side.asked
                     .insert(due.url.as_str().to_owned(), door(&due.url));
-                let look = (self.look)(due.url.clone());
+                let look = (self.look)(due.url.clone(), (1, None));
                 self.looks.spawn(async move { (due, look.await) });
             }
         }

@@ -400,6 +400,8 @@ pub struct AliasColumns {
     /// Its health is `down`.
     pub down: bool,
     pub mentioned_ms: Option<i64>,
+    /// What it counts as beside the others of its host and port (`core::same_relay`); `None`: not compared yet.
+    pub is_known: Option<bool>,
 }
 
 /// The relays of the host name `host`, `None` for all of them, in id order, and the `endpoint` rows of the hosts read.
@@ -416,7 +418,7 @@ pub(crate) async fn endpoints(
                floor(extract(epoch FROM r.alias_at) * 1000)::bigint, \
                floor(extract(epoch FROM r.recheck_at) * 1000)::bigint, \
                floor(extract(epoch FROM r.state_at) * 1000)::bigint, r.health = 'down', \
-               floor(extract(epoch FROM r.last_mentioned_at) * 1000)::bigint \
+               floor(extract(epoch FROM r.last_mentioned_at) * 1000)::bigint, r.counts_as <> 'not_known' \
              FROM relay_url r WHERE r.id >= 0 AND ($1::text IS NULL OR r.host = (SELECT id FROM host WHERE name = $1)) \
              ORDER BY r.id",
             &[&host],
@@ -475,6 +477,7 @@ pub(crate) async fn endpoints(
                     state_ms: r.try_get(9)?,
                     down: r.try_get(10)?,
                     mentioned_ms: r.try_get(11)?,
+                    is_known: r.try_get(12)?,
                 },
             })
         })

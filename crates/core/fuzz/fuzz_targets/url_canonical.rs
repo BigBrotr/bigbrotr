@@ -5,6 +5,7 @@
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::named::named;
+use bigbrotr_core::same_relay::folder;
 use bigbrotr_core::url::{
     HIDDEN_PATH, blocked, canonical, hide_path, names_relay, of_relay_path, reference,
     without_secret_paths,
@@ -42,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(hide_path(u.as_str()), hidden, "{u}");
     assert!(!u.as_str().contains(['?', '#']), "query or fragment: {u}");
     assert_ne!(u.host(), "localhost");
+    assert!(u.path().starts_with(folder(u.path())), "{u}");
     if let Some(ip) = u.ip() {
         assert_eq!(blocked(ip), None, "special address: {u}");
     }

@@ -90,6 +90,19 @@ Collect finds relays in what it collects, and asks each address itself. The rule
 4. **A door** is a host with its port. A name that fails before its path is sent (no such host, no connection, no TLS) says so of all names behind that door, which then wait for one try together (the table `door`).
 5. **Who is asked next.** Names cost nothing, so domains take turns; a domain is the last two parts of a host name, an IP address, or all of Tor, I2P or Lokinet. Within a domain: what a person gave; then what the most trusted pubkeys have in their relay list, by the sum of their ranks, or by their number while there is no ranking (read once an hour); then the first one named. A domain that had looks in this hour begins after as many turns. PostgreSQL puts the names in order, and collect reads the next 1,000 each 20 s, with one name of each door: so a flood of names costs it no memory (the order of a full table took 0.4 s, measured on 2027-01-01).
 
+<a id="same-relay"></a>
+## Two addresses, one relay or two
+
+Many servers answer on every path, so an address that somebody wrote is often no relay of its own. Collect compares the addresses of a host and port that has more than one. The rules are `core::same_relay`; `relay_compared` keeps what was seen, and `relay_url.counts_as` what follows.
+
+1. **The question** is the newest 20 events older than 5 minutes, to the address and to a path that nobody made (`/bb-` and 16 random characters), one after the other. A `ws` address on port 80 is asked beside the same path with TLS on port 443 first.
+2. **The same events** (9 of 10, of at least 10 on each side; fewer must be equal, and so must the documents of NIP-11) make the address a `copy` at once: of the root of the host, else of the oldest address that gave them. A copy has the state `alias`, and nothing connects to it but its next comparison.
+3. **Other events** make it a `relay` of its own when a second look, an hour later, says so too. When an address in a folder (`/a/inbox`) is no copy of the root, it is compared with a made-up path in its folder as well.
+4. **No events on either side**, or a login on both, prove nothing: the address is `not_known`. It is read only with what other relays leave, no number of relays has it, and it is compared again each day.
+5. What is proven is compared again after a day, and then after as long as it has held, up to 30 days. It changes with two looks in a row.
+6. An address beside others waits for its first comparison before it is read; with a list of relays in the file it does not.
+7. `relay alias` is the word of a person, and wins.
+
 <a id="class"></a>
 ## Relay class and probe
 

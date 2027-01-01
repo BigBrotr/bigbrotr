@@ -30,6 +30,7 @@ pub mod own_events;
 pub mod path_pace;
 pub mod rank_run;
 pub mod registry;
+pub mod relay_compared;
 pub mod relay_fact;
 pub mod relay_standing;
 pub mod relay_state;

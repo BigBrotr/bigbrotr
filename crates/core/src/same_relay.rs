@@ -144,14 +144,22 @@ impl Compared {
     }
 }
 
+/// The folder of `path`, in which a made-up path stands beside it: what is before the last name. "" for a path with one.
+pub fn folder(path: &str) -> &str {
+    let path = path.trim_end_matches('/');
+    path.rfind('/').map_or("", |at| &path[..at])
+}
+
 /// An address of one host and port; 80 and 443 are one port here.
 #[derive(Clone, Copy, Debug)]
 pub struct Address<'a> {
     pub id: RelayId,
     pub path: &'a str,
     pub is_wss: bool,
-    /// Beside a path that nobody made.
+    /// Beside a path that nobody made: at the root of the host, and when that is another relay, in its own folder.
     pub any_path: Option<Seen>,
+    /// The folder of the made-up path that gave `Same`; "": the root of the host.
+    pub folder: &'a str,
     /// Without TLS: beside the same path with TLS.
     pub with_tls: Option<Seen>,
     /// The relay that a person says it is; its own id: one of its own.
@@ -182,17 +190,22 @@ pub fn counts_as(addresses: &[Address<'_>]) -> BTreeMap<RelayId, CountsAs> {
     let is_root = |a: &Address<'_>| matches!(a.path, "" | "/");
     // Who stands for others: the root, else the oldest; of two roots the one with TLS.
     let order = |a: &&Address<'_>| (!is_root(a), !a.is_wss, a.id.0);
-    let any = free()
-        .filter(|a| a.any_path == Some(Seen::Same))
-        .min_by_key(order)
-        .map(|a| a.id);
+    // All that gave the same events as one made-up path.
+    let any = |as_: &Address<'_>| {
+        free()
+            .filter(|a| a.any_path == Some(Seen::Same))
+            .filter(|a| (a.is_wss, a.folder) == (as_.is_wss, as_.folder))
+            .min_by_key(order)
+            .map(|a| a.id)
+    };
     // Nobody invents a root: it is a relay also without a proof.
-    let stands =
-        |a: &&Address<'_>| is_root(a) || a.any_path == Some(Seen::Different) || Some(a.id) == any;
+    let stands = |a: &&Address<'_>| {
+        is_root(a) || a.any_path == Some(Seen::Different) || Some(a.id) == any(a)
+    };
     // One address of the server is a relay in any case.
     let first = free().filter(stands).min_by_key(order);
     let first = first.or_else(|| free().min_by_key(order)).map(|a| a.id);
-    let by_path = |a: &Address<'_>| match (any, first) {
+    let by_path = |a: &Address<'_>| match (any(a), first) {
         (Some(any), _) if a.any_path == Some(Seen::Same) && any != a.id => CountsAs::Copy(any),
         (_, Some(first)) if !stands(&a) && first != a.id => CountsAs::NotKnown(first),
         _ => CountsAs::Relay,
@@ -200,30 +213,37 @@ pub fn counts_as(addresses: &[Address<'_>]) -> BTreeMap<RelayId, CountsAs> {
     let by_rule = |a: &Address<'_>| {
         let twin = free().find(|b| !a.is_wss && b.is_wss && b.path == a.path);
         match (twin, a.with_tls) {
-            (Some(b), Some(Seen::Same)) => match by_path(b) {
-                CountsAs::Relay => CountsAs::Copy(b.id),
-                as_twin => as_twin,
-            },
+            (Some(b), Some(Seen::Same)) => CountsAs::Copy(b.id),
             (Some(b), Some(Seen::Alike)) if by_path(a) == CountsAs::Relay => {
                 CountsAs::NotKnown(b.id)
             }
             _ => by_path(a),
         }
     };
-    let by_hand = |a: &Address<'_>, of: RelayId| {
-        if of == a.id {
-            CountsAs::Relay
-        } else {
-            CountsAs::Copy(of)
-        }
-    };
-    addresses
+    let mut all: BTreeMap<RelayId, CountsAs> = addresses
         .iter()
-        .map(|a| {
-            (
-                a.id,
-                a.by_hand.map_or_else(|| by_rule(a), |of| by_hand(a, of)),
-            )
+        .map(|a| match a.by_hand {
+            Some(of) if of == a.id => (a.id, CountsAs::Relay),
+            Some(of) => (a.id, CountsAs::Copy(of)),
+            None => (a.id, by_rule(a)),
         })
-        .collect()
+        .collect();
+    // A copy names a relay, and not another copy. Two steps lead there: from a path to the one that stands for its
+    // folder, and from that one to its twin with TLS, which can be a copy too.
+    for _ in 0..2 {
+        let before = all.clone();
+        for as_ in all.values_mut() {
+            if let CountsAs::Copy(of) | CountsAs::NotKnown(of) = *as_ {
+                match before.get(&of) {
+                    Some(CountsAs::Copy(further)) if matches!(as_, CountsAs::Copy(_)) => {
+                        *as_ = CountsAs::Copy(*further);
+                    }
+                    Some(CountsAs::NotKnown(further)) => *as_ = CountsAs::NotKnown(*further),
+                    Some(CountsAs::Copy(further)) => *as_ = CountsAs::NotKnown(*further),
+                    _ => {}
+                }
+            }
+        }
+    }
+    all
 }

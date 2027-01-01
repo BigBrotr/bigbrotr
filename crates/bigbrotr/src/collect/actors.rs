@@ -126,6 +126,8 @@ pub(super) struct Crew {
     ending: HashMap<RelayId, Option<(RelayUrl, bool)>>,
     /// The relays whose past another URL of the same relay gives.
     copies: HashSet<RelayId>,
+    /// The addresses that are not known to be relays of their own: they take the places that are free.
+    not_known: HashSet<RelayId>,
     /// The time of the last read of the limits that the relays state; `None` before the first.
     stated_at: Option<SystemTime>,
     /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
@@ -152,6 +154,7 @@ impl Crew {
             probing: HashSet::new(),
             ending: HashMap::new(),
             copies: HashSet::new(),
+            not_known: HashSet::new(),
             stated_at: None,
             gave: (None, HashMap::new()),
             now: UNIX_EPOCH,
@@ -187,11 +190,21 @@ impl Crew {
         };
         let mut collected = BTreeMap::new();
         let mut barred = BTreeSet::new();
-        let active = rows.iter().map(|r| &r.relay);
-        for r in active.filter(|r| r.state == pg::State::Active) {
+        let mut ports: HashSet<(u32, u16)> = HashSet::new();
+        self.not_known.clear();
+        for of in rows.iter().filter(|r| r.relay.state == pg::State::Active) {
+            let r = &of.relay;
             let Some(url) = self.listed.reads(&r.url) else {
                 continue;
             };
+            // Beside another one of its host and port it can be a copy: the comparison comes first.
+            let is_first = ports.insert((r.host, url.port()));
+            if !is_first && of.alias.is_known.is_none() && self.listed.urls.is_none() {
+                continue;
+            }
+            if of.alias.is_known == Some(false) {
+                self.not_known.insert(r.id);
+            }
             // Its host answers 403 each day: it stays while it has an open socket.
             if self.parts.board.bars(&url) && !self.is_connected(r.id) {
                 barred.insert(r.id);
@@ -526,6 +539,7 @@ impl Crew {
                 alone: shares.get(&relay).copied().unwrap_or(0.0),
                 seed: self.listed.seeds.get(url.as_str()).copied(),
                 refuses: self.refused_by(relay),
+                is_known: !self.not_known.contains(&relay),
             });
         }
         let is_out = |relay| self.live_cap.as_ref().is_some_and(|c| c.is_out(relay));

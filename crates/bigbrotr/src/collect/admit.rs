@@ -57,9 +57,12 @@ const LOOKS: usize = 100;
 const FACTS: usize = 10;
 const FACTS_MS: i64 = 86_400_000;
 
-/// One connection to a relay, for the check alone (`bigbrotr_net::look`).
-pub(super) type Look =
-    Arc<dyn Fn(RelayUrl) -> Pin<Box<dyn Future<Output = look::Look> + Send>> + Send + Sync>;
+/// One connection to a relay, for the check alone (`bigbrotr_net::look`): how many events it asks for, and until when.
+pub(super) type Look = Arc<
+    dyn Fn(RelayUrl, (u32, Option<u64>)) -> Pin<Box<dyn Future<Output = look::Look> + Send>>
+        + Send
+        + Sync,
+>;
 /// W stays this far behind the time of the mark that came back: an actor stamps a frame, admits it on the verify pool
 /// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
 /// for 4,000 parts on 4 threads) and sends the copy. So a copy that asked for its place on the channel after the mark has a
@@ -146,6 +149,8 @@ pub(super) struct Admission {
     pub(super) facts: Facts,
     /// As the last process left it.
     pub(super) facts_at: HashMap<RelayId, i64>,
+    /// The connections of the comparisons (`compare`): each is a check of its relay too.
+    pub(super) checks: mpsc::UnboundedReceiver<(RelayId, look::Look)>,
     /// The hosts of the user: their addresses are written nowhere.
     pub(super) own_hosts: OwnHosts,
     /// The time of the seal of an epoch and of W.
@@ -332,6 +337,7 @@ pub(super) async fn stage(
             }
             Some(Ok((relay, look))) = s.looks.join_next(), if !s.looks.is_empty() => s.looked(relay, &look),
             Some(Ok(facts)) = s.facts_run.join_next(), if !s.facts_run.is_empty() => s.has_facts(facts),
+            Some((relay, look)) = s.checks.recv() => s.looked(relay, &look),
             _ = tick.tick(), if own.is_some() && !marked => {
                 mark = own.clone().map(|own| s.mark(own));
                 marked = true;
@@ -494,6 +500,7 @@ struct Stage {
     heard: Heard,
     own_hosts: OwnHosts,
     look: Look,
+    checks: mpsc::UnboundedReceiver<(RelayId, look::Look)>,
     looks: JoinSet<(RelayId, look::Look)>,
     facts: Facts,
     facts_run: JoinSet<Vec<Fact>>,
@@ -536,6 +543,7 @@ impl Stage {
             evidence: admission.evidence,
             heard: admission.heard,
             look: admission.look,
+            checks: admission.checks,
             looks: JoinSet::new(),
             facts: admission.facts,
             facts_run: JoinSet::new(),
@@ -991,7 +999,7 @@ impl Stage {
         let board = &self.board;
         let due = (self.heard).due(now, LOOKS, board.relays(), |relay| board.url(relay));
         for (relay, url) in due {
-            let look = (self.look)(url);
+            let look = (self.look)(url, (1, None));
             self.looks.spawn(async move { (relay, look.await) });
         }
         self.stood();

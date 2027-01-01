@@ -825,9 +825,6 @@ async fn passes<R: Resolve + Sync>(
     if let Err(e) = validate::pass(tester, store, lock, clock).await {
         tracing::warn!(error = %e, "a validation pass ended early");
     }
-    if let Err(e) = tester.pass(store, lock, clock).await {
-        tracing::warn!(error = %e, "a pass of the alias tests ended early");
-    }
 }
 
 /// Reads the registry counts into `bb_census_relays` and the fields of the `role_status` row into `fields`. A read
