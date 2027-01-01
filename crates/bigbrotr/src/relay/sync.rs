@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use bigbrotr_core::doc::{ProblemType, Provenance, RelayState};
 use bigbrotr_core::policy::LiveLists;
@@ -15,7 +15,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindRuns, RelayId, Window, clock, shell_word};
-use bigbrotr_net::actor::{Ended, Limits, Order, Part, Report, Stored, Verdict};
+use bigbrotr_net::actor::{By, Ended, Limits, Order, Part, Report, Stored, Verdict};
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::known::known_ids;
@@ -412,7 +412,7 @@ fn no_plan(url: &RelayUrl, why: Reason, no: NoClass, again: &str) -> Failure {
 enum Halt {
     /// Ctrl-C, or the actor ended.
     Stopped,
-    /// The relay gives events and no list.
+    /// The relay gives no list.
     NoLists,
     Broken(Reason),
 }
@@ -456,14 +456,17 @@ impl Compare<'_> {
                 window: part,
                 part: Part::All,
                 events: EVENTS,
-                known: Some(known.into()),
-                turn: Duration::MAX,
+                by: By::ListsAlone(known.into()),
+                turn: None,
             });
             let ended = match self.reports(alone, &seconds).await? {
                 Ok(ended) => ended,
                 Err(halt) => return Ok(Err(halt)),
             };
             self.plan.bytes = self.plan.bytes.saturating_add(ended.bytes);
+            if ended.has_lists == Some(false) {
+                return Ok(Err(Halt::NoLists));
+            }
             if let End::Short { reason, .. } = ended.end {
                 return Ok(Err(Halt::Broken(reason)));
             }
@@ -520,10 +523,6 @@ impl Compare<'_> {
                     });
                 }
                 Report::Ended(ended) => return Ok(Ok(ended)),
-                // The pages take the place of the lists: they would bring the events.
-                Report::Copy { .. } if self.plan.windows.is_empty() => {
-                    return Ok(Err(Halt::NoLists));
-                }
                 report => probe::note(&mut self.refused, report),
             }
         }

@@ -13,7 +13,7 @@ use bigbrotr_core::permit::Pool;
 use bigbrotr_core::reading::{End, Reason};
 use bigbrotr_core::{EventId, KindRuns, RelayId, Window};
 use bigbrotr_jobs::io::keep::{self, Keep};
-use bigbrotr_net::actor::{Ended, Order, OwnFault};
+use bigbrotr_net::actor::{By, Ended, Order, OwnFault};
 use bigbrotr_net::reading::EVENTS;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::pg::rows::job;
@@ -551,8 +551,8 @@ impl Runner {
                 window: asks.window,
                 part: asks.part,
                 events: EVENTS,
-                known: known.map(Into::into),
-                turn: TURN,
+                by: known.map_or(By::Pages, |known| By::Lists(known.into())),
+                turn: Some(TURN),
             });
         }
     }

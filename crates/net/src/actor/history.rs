@@ -403,9 +403,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn fetch(&mut self, ids: Vec<EventId>) {
         let mut s = self.ctx.running(Access::Anon, LooksAt::Past);
         let mut sub = self.sub();
-        let answer = self
-            .by_ids(ids.clone(), None, Duration::MAX, &mut sub, &mut s)
-            .await;
+        let answer = self.by_ids(ids.clone(), None, None, &mut sub, &mut s).await;
         self.unsubscribe(&sub).await;
         if self.stopping() {
             return;
@@ -430,12 +428,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Asks for `ids` as `by_id` says; what comes goes to collect. `sign`: an event that the relay gave just now. No question
-    /// goes out from the clock time `until` on.
+    /// goes out from the clock time `until` on, if there is one.
     async fn by_ids(
         &mut self,
         ids: Vec<EventId>,
         sign: Option<EventId>,
-        until: Duration,
+        until: Option<Duration>,
         sub: &mut Sub,
         s: &mut Running,
     ) -> Given {
@@ -444,12 +442,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut rule = ById::new(ids, self.ctx.ids_per_request(), sign, self.broke);
         let (mut oldest, mut broken) = (None, None);
         let stopped = loop {
-            let now = self.ctx.shared.clock.now();
             let next = rule.next();
             let (most, ids) = match next {
                 by_id::Next::Done => break None,
                 by_id::Next::Trouble => break Some(broken.unwrap_or(Reason::GaveNothing)),
-                _ if now >= until => break Some(Reason::TurnOver),
+                _ if self.is_over(until) => break Some(Reason::TurnOver),
                 by_id::Next::Ask(ids) => (ids.len(), Some(ids)),
                 by_id::Next::Newest => (FEW, None),
             };
@@ -499,6 +496,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             broken,
             stopped,
         }
+    }
+
+    /// The clock is at `until`, if there is an end.
+    fn is_over(&self, until: Option<Duration>) -> bool {
+        until.is_some_and(|until| self.ctx.shared.clock.now() >= until)
     }
 
     fn now_s(&self) -> u64 {

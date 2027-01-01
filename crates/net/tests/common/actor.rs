@@ -23,7 +23,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{EventId, KindPolicy, Level, RelayId, Window};
 use bigbrotr_net::actor::{
-    self, Began, Ended, Fingerprints, Handle, Limits, Order, Part, Report, Shared, Sinks, Stop,
+    self, Began, By, Ended, Fingerprints, Handle, Limits, Order, Part, Report, Shared, Sinks, Stop,
     Verdict,
 };
 use bigbrotr_net::addr::{Clock, Table};
@@ -517,8 +517,11 @@ impl Record {
             window,
             part: Part::All,
             events: 500,
-            known: lists.then(|| known.copied().collect::<Vec<_>>().into()),
-            turn: Duration::from_secs(900),
+            by: match lists {
+                true => By::Lists(known.copied().collect::<Vec<_>>().into()),
+                false => By::Pages,
+            },
+            turn: Some(Duration::from_secs(900)),
         }
     }
 }

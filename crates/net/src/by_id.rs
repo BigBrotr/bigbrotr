@@ -36,6 +36,8 @@ pub struct Found {
     pub given: HashSet<EventId>,
     /// Asked for, and not in an answer that came to its end, of a relay that gave another event with it.
     pub not_given: HashSet<EventId>,
+    /// Asked for, and neither they nor any other event came: the relay gives nothing now. Whether it has them it does not say.
+    pub in_vain: HashSet<EventId>,
     /// The questions in a row that had no answer: the next `ById` of the relay goes on from there.
     pub broke: u32,
     /// The last event that showed that the relay answers.
@@ -191,8 +193,13 @@ impl ById {
 
     /// What is known by now.
     pub fn found(self) -> Found {
+        let in_vain = match self.ask {
+            Ask::Trouble => self.asked,
+            _ => HashSet::new(),
+        };
         Found {
             sign: self.sign,
+            in_vain,
             ..self.found
         }
     }

@@ -99,7 +99,7 @@ fn read(relay: &Relay, window: Window, length: u64) -> (Vec<Window>, Vec<Window>
                 assert_eq!(w.t_to, top);
                 top = w.t_from;
                 paged.push(w);
-                listing.paged();
+                listing.settle();
             }
             Next::Done => {
                 assert_eq!(top, window.t_from, "all of the time is read");

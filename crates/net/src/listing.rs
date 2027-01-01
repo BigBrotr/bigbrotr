@@ -22,7 +22,7 @@ pub enum Next {
     Compare(Window),
     /// Does the relay have events that its list lacks?
     Ask(Question),
-    /// No list proves this time: `Reading` reads it, and `paged` says so.
+    /// No list proves this time: `Reading` reads it, and `settle` says so.
     Pages(Window),
     Done,
 }
@@ -193,12 +193,8 @@ impl Listing {
         self.ask = Ask::Rest;
     }
 
-    /// The time of `Next::Pages` was read to its end.
-    pub fn paged(&mut self) {
-        self.settle();
-    }
-
-    fn settle(&mut self) -> Settled {
+    /// The piece is read, and no question has to prove it: by pages, or as its list is all that the relay shows.
+    pub fn settle(&mut self) -> Settled {
         let window = self.piece();
         self.top = window.t_from;
         self.ask = Ask::Compare;

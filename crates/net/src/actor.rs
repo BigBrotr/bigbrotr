@@ -132,10 +132,19 @@ pub struct Order {
     pub part: Part,
     /// The events of one question.
     pub events: usize,
-    /// The copies that are known there: the relay is read by its lists. `None`: by pages.
-    pub known: Option<Local>,
-    /// The longest time that the relay keeps its place while others wait.
-    pub turn: Duration,
+    pub by: By,
+    /// The longest time that the relay keeps its place while others wait; `None`: none waits, and it is read to the end.
+    pub turn: Option<Duration>,
+}
+
+/// How a time is read.
+#[derive(Clone, Debug)]
+pub enum By {
+    Pages,
+    /// By the lists of the relay against the copies that are known there, and by pages where nothing proves a list.
+    Lists(Local),
+    /// By its lists alone: no event is asked, so each list is taken as it is.
+    ListsAlone(Local),
 }
 
 /// Which kinds a reading of the past asks.

@@ -139,7 +139,6 @@ async fn dry_run_writes_nothing() {
         json!({
             "t_from": t_from,
             "t_to": t_to,
-            "count": 8,
             "remote": 8,
             "local": seen.len(),
             "need": need.len(),
@@ -183,19 +182,19 @@ async fn dry_run_writes_nothing() {
     }
 }
 
-// relay_sync::a_full_hour_gives_no_plan. Property: a relay that compares at most ten ids has 20 in one hour of the window and
-// a few in the hours above it. Only the hours above are compared, so there is no plan: exit 1, and the refusal is of the size.
-// Source of truth: docs/spec/collect.md#nip77 ("Windows": refused at 1 h) and #relay-sync; the events of this test.
+// Property: a relay that compares at most ten ids has 20 in one minute of the window and a few in the hours above it. Only
+// what is above that minute is compared, so there is no plan: exit 1, and the refusal is of the size. Source of truth: the
+// events of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_full_hour_gives_no_plan() {
+async fn a_full_minute_gives_no_plan() {
     let note = |at: u64| signed(&keys()[0], at, Kind(1), Vec::new(), format!("at {at}"));
-    let hour = (0..20).map(|n| NOV + 7_200 + n * 60);
+    let minute = (0..20).map(|n| NOV + 7_200 + n);
     let above = (0..5).map(|n| NOV + 18 * 3_600 + n * 60);
     let db = record::database().await;
     let net = Server::spawn_on(
         RELAYS_AT,
         Config {
-            corpus: hour.chain(above).map(note).collect(),
+            corpus: minute.chain(above).map(note).collect(),
             relays: 1,
             rate: Rate::off(),
             hostile: Vec::new(),
@@ -210,7 +209,7 @@ async fn a_full_hour_gives_no_plan() {
     .unwrap();
     let url = canonical(&urls(&net)[0]).unwrap().to_string();
     record::registry(&db, &[R::active(1, &url, 1, "up")], 0).await;
-    let mut env = env(&db, &config(&db, "sync-hour", &[&url], None)).await;
+    let mut env = env(&db, &config(&db, "sync-minute", &[&url], None)).await;
     env.push(("BB_TEST_HOSTS", hosts(&urls(&net))));
     let day = [
         &url,
@@ -243,11 +242,9 @@ async fn errors() {
         .collect();
     relays[2].state = "excluded";
     record::registry(&db, &relays, 0).await;
-    record::pg(
-        &db,
-        "UPDATE relay_status SET refused_until = '2100-01-02 03:04:05+00', refused_wait = 3600 WHERE relay_url_id = 4",
-    )
-    .await;
+    // 2100-01-02 03:04:05 UTC.
+    let until = Some(4_102_542_245_000);
+    record::status(&db, 4, ("refused", record::now_ms()), None, until).await;
     let env = env(
         &db,
         &config(&db, "sync-errors", &["wss://neg.example.net"], None),

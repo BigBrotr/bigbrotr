@@ -214,7 +214,7 @@ async fn reads_bad_relays(lists: bool) {
             let mut run = Spawn::of(&net, 0).history().start();
             let mut record = known;
             let order = record.order(day(), lists);
-            let most = 2 * order.turn + Duration::from_secs(600);
+            let most = 2 * order.turn.unwrap() + Duration::from_secs(600);
             let read = run.read(order, &mut record).await;
             assert_eq!(why(&read), bad.ends[usize::from(lists)], "{name}");
             let shown = corpus.iter().enumerate();
@@ -367,7 +367,7 @@ async fn a_turn_ends() {
     let mut turns = 0;
     loop {
         let mut order = record.order(left, false);
-        (order.turn, order.events) = (Duration::from_secs(100), 50);
+        (order.turn, order.events) = (Some(Duration::from_secs(100)), 50);
         let from = run.clock.now();
         let read = run.read(order, &mut record).await;
         assert!(run.clock.now() - from <= Duration::from_secs(200));
@@ -381,6 +381,55 @@ async fn a_turn_ends() {
     }
     assert!((2..=8).contains(&turns), "{turns}");
     assert_eq!(record.known.len(), corpus.len());
+}
+
+// Property: a reading whose turn has no end, or one after the end of the clock, goes on until all is read, also beside a relay
+// that needs hours for it. Source of truth: a relay that writes one frame in ten seconds.
+#[tokio::test(start_paused = true)]
+async fn a_turn_can_have_no_end() {
+    let corpus = corpus(400);
+    let mode = Hostile::Slow { bytes_per_s: 90 };
+    let net = replay(config(corpus.clone(), 0, vec![mode])).await;
+    for turn in [None, Some(Duration::MAX)] {
+        let mut run = Spawn::of(&net, 0).history().start();
+        let mut record = Record::default();
+        let mut order = record.order(day(), false);
+        (order.turn, order.events) = (turn, 50);
+        let read = run.read(order, &mut record).await;
+        assert_eq!(why(&read), None);
+        assert_eq!(record.known.len(), corpus.len());
+    }
+}
+
+// Property: an event that a relay lists was seen there, whether it gives it, gives others alone, or gives none at all: the time
+// is read, and the reading says how many it listed and did not give. That one is gone takes an event that the relay gives
+// instead, so of a relay that gives none nothing is gone. Source of truth: the relay, which lists 30 events and keeps some back.
+#[tokio::test(start_paused = true)]
+async fn what_a_relay_lists_was_seen() {
+    let corpus = corpus(31);
+    let (lost, listed) = corpus.split_first().unwrap();
+    // `known`: their bodies came from another relay, so this one is not asked for them.
+    for (gives, known) in [(28, 1), (0, 1), (0, 30)] {
+        let ids = listed[gives..].iter().map(|e| e.id).collect();
+        let mode = Hostile::Withhold { ids };
+        let net = replay(config(listed.to_vec(), 0, vec![mode])).await;
+        let mut run = Spawn::of(&net, 0).history().start();
+        // This one was seen there, and is on no list any more.
+        let mut record = Record::of(std::slice::from_ref(lost));
+        record
+            .bodies
+            .extend(listed[30 - known..].iter().map(|e| e.id));
+        let read = run.read(record.order(day(), true), &mut record).await;
+        let ended = read.ended();
+        let case = format!("gives {gives}, {known} known");
+        assert_eq!(ended.end, End::Complete, "{case}");
+        assert_eq!(ended.listed, Some(30), "{case}");
+        let unserved = usize::try_from(ended.unserved).unwrap();
+        assert_eq!(unserved, 30 - gives - known, "{case}");
+        assert_eq!(read.copies.len(), gives, "{case}");
+        assert_eq!(record.gone.contains(&lost.id), gives > 0, "{case}");
+        assert!(net.counters(0).reqs.len() <= 8, "{case}");
+    }
 }
 
 // Property: a relay that closes the connection after every few events that it gives by id is read to its end, as each
