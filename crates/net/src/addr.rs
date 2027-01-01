@@ -613,6 +613,17 @@ fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize
 }
 
 impl State {
+    /// The new connections that `relay` has now for all but live, as many as its host has left; `None`: it waits for one.
+    fn left(&self, relay: &RelayUrl, unix_ms: i64) -> Option<usize> {
+        let (of_relay, part) = self.pool.leaves(Kind::Other);
+        let full_ms = self.relays.get(relay.as_str()).map_or(0, |b| b.full_ms);
+        RELAY_CONNS.room(full_ms, unix_ms, of_relay).ok()?;
+        let host = self.hosts.get(relay.host());
+        let kept = host.map_or(0, |h| h.live_waiting).max(part);
+        let full_ms = host.map_or(0, |h| h.connections.full_ms);
+        host_room(self.own.hold(relay), full_ms, unix_ms, kept).ok()
+    }
+
     fn has_way(&self, relay: &RelayUrl) -> bool {
         let mark = self.key.hash_one(relay.as_str());
         self.probed.1 == Path::BrokenV4 && self.over_v6.contains_key(&mark)
@@ -1115,17 +1126,18 @@ impl Table {
         let own = state.own.hold(relay);
         let direct = relay.network() == Network::Clearnet && !own;
         let is_cut = direct && self.inner.path.waits() && !state.has_way(relay);
-        let waits = state.undialled.contains_key(name) || is_cut;
-        let kind = Kind::Other;
-        let (of_relay, part) = state.pool.leaves(kind);
-        let full_ms = state.relays.get(name).map_or(0, |b| b.full_ms);
-        if waits || RELAY_CONNS.room(full_ms, unix_ms, of_relay).is_err() {
+        if state.undialled.contains_key(name) || is_cut {
             return Reach::Wait;
         }
-        let host = state.hosts.get(relay.host());
-        let kept = host.map_or(0, |h| h.live_waiting).max(part);
-        let full_ms = host.map_or(0, |h| h.connections.full_ms);
-        host_room(own, full_ms, unix_ms, kept).map_or(Reach::Wait, Reach::Dial)
+        state.left(relay, unix_ms).map_or(Reach::Wait, Reach::Dial)
+    }
+
+    /// Whether `relay` and its host have a new connection left now that is not for live. Who gives out a few places asks this
+    /// first: a connection that waits in `admit` would keep its place for minutes. The refusal pause is not in it, as in
+    /// `reach`.
+    pub fn has_connection(&self, relay: &RelayUrl) -> bool {
+        let unix_ms = self.inner.clock.unix_ms();
+        self.inner.state().left(relay, unix_ms).is_some()
     }
 
     /// The history sockets that hold a place of the pool now: open, or in their dial.

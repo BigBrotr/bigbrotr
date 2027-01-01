@@ -19,7 +19,7 @@ use bigbrotr_store::pg::rows::named_url::{Due, Waits};
 use bigbrotr_store::{Error, Store};
 use tokio::task::JoinSet;
 
-use super::admit::Look;
+use super::admit::{Look, Ready};
 use crate::date::unix_ms;
 
 /// The first looks that run at once on each `Side`.
@@ -155,6 +155,7 @@ fn door(url: &RelayUrl) -> (String, u16) {
 pub(super) struct Names {
     pg: Arc<Coordination>,
     look: Look,
+    ready: Ready,
     sides: [Side; 2],
     /// The looks of each domain in this hour.
     had: HashMap<String, i64>,
@@ -165,13 +166,14 @@ impl Names {
     /// `networks`: those that collect may ask at all.
     pub(super) fn new(
         pg: Arc<Coordination>,
-        look: Look,
+        (look, ready): (Look, Ready),
         networks: impl IntoIterator<Item = Network>,
     ) -> Names {
         let (clearnet, others) = networks.into_iter().partition(|n| *n == Network::Clearnet);
         Names {
             pg,
             look,
+            ready,
             sides: [clearnet, others].map(Side::of),
             had: HashMap::new(),
             looks: JoinSet::new(),
@@ -221,8 +223,13 @@ impl Names {
         for side in &mut self.sides {
             let shut: HashSet<(String, u16)> = side.asked.values().cloned().collect();
             side.next.retain(|due| !shut.contains(&door(&due.url)));
-            let free = AT_ONCE.saturating_sub(side.asked.len());
-            for due in side.next.drain(..free.min(side.next.len())) {
+            while side.asked.len() < AT_ONCE
+                && let Some(due) = side.next.pop_front()
+            {
+                // Its host has no connection left: the next read has it again, and another one takes the place.
+                if !(self.ready)(&due.url) {
+                    continue;
+                }
                 *self.had.entry(domain(&due.url).to_owned()).or_default() += 1;
                 side.asked
                     .insert(due.url.as_str().to_owned(), door(&due.url));

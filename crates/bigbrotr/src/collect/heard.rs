@@ -270,7 +270,7 @@ impl Heard {
 
     /// Which of `relays`, those that collect reads, get a connection for the check alone now, so that `most` have one: first
     /// those that are asked beside a silence, then who waits longest. Each comes with what `of` gives; one that has nothing
-    /// there left the registry, and takes no place.
+    /// there takes no place: it left the registry, or waits for a connection.
     pub(super) fn due<T>(
         &mut self,
         now_ms: i64,
@@ -294,11 +294,13 @@ impl Heard {
             })
             .collect();
         due.sort_unstable();
-        due.truncate(most.saturating_sub(self.looks.len()));
         let mut out = Vec::new();
         for (.., r) in due {
-            self.others.waits.remove(&r);
+            if self.looks.len() >= most {
+                break;
+            }
             if let Some(of) = of(r) {
+                self.others.waits.remove(&r);
                 self.looks.insert(r);
                 out.push((r, of));
             }

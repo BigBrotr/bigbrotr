@@ -64,6 +64,8 @@ pub(super) type Look = Arc<
         + Send
         + Sync,
 >;
+/// Whether a relay can have a connection now, with no wait (`Table::has_connection`).
+pub(super) type Ready = Box<dyn Fn(&RelayUrl) -> bool + Send + Sync>;
 /// W stays this far behind the time of the mark that came back: an actor stamps a frame, admits it on the verify pool
 /// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
 /// for 4,000 parts on 4 threads) and sends the copy. So a copy that asked for its place on the channel after the mark has a
@@ -997,7 +999,10 @@ impl Stage {
             self.table.path(Some((at_ms, Path::Broken)));
         }
         let board = &self.board;
-        let due = (self.heard).due(now, LOOKS, board.relays(), |relay| board.url(relay));
+        let table = &self.table;
+        let due = (self.heard).due(now, LOOKS, board.relays(), |relay| {
+            board.url(relay).filter(|url| table.has_connection(url))
+        });
         for (relay, url) in due {
             let look = (self.look)(url, (1, None));
             self.looks.spawn(async move { (relay, look.await) });
@@ -1055,12 +1060,20 @@ impl Stage {
     }
 
     fn ask_facts(&mut self) {
-        while self.facts_run.len() < FACTS {
+        // Once each: one that has no connection left waits behind the others.
+        for _ in 0..self.facts_wait.len() {
+            if self.facts_run.len() >= FACTS {
+                return;
+            }
             let Some(relay) = self.facts_wait.pop_front() else {
                 return;
             };
-            if let Some(url) = self.board.url(relay) {
-                self.facts_run.spawn((self.facts)(relay, url));
+            match self.board.url(relay) {
+                Some(url) if self.table.has_connection(&url) => {
+                    self.facts_run.spawn((self.facts)(relay, url));
+                }
+                Some(_) => self.facts_wait.push_back(relay),
+                None => {}
             }
         }
     }

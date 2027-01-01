@@ -93,6 +93,7 @@ pub(super) struct Comparisons {
     asks: Asks,
     /// What collect may ask at all.
     may: Box<dyn Fn(&RelayUrl) -> bool + Send + Sync>,
+    ready: admit::Ready,
     kept: HashMap<Port, AnyPaths>,
     running: HashSet<Port>,
     jobs: JoinSet<Done>,
@@ -103,11 +104,13 @@ impl Comparisons {
         pg: Coordination,
         asks: Asks,
         may: Box<dyn Fn(&RelayUrl) -> bool + Send + Sync>,
+        ready: admit::Ready,
     ) -> Comparisons {
         Comparisons {
             pg,
             asks,
             may,
+            ready,
             kept: HashMap::new(),
             running: HashSet::new(),
             jobs: JoinSet::new(),
@@ -137,7 +140,8 @@ impl Comparisons {
         }
     }
 
-    /// Starts the next comparison of each host and port that has one due.
+    /// Starts the next comparison of each host and port that has one due. An address that has no connection left is asked
+    /// later: here it would hold one of the few places for as long as it waits.
     async fn next(&mut self) -> Result<(), Error> {
         let now_ms = clock::now_ms();
         for of in self.kept.values_mut() {
@@ -165,7 +169,12 @@ impl Comparisons {
             .into_iter()
             .filter(|(port, of)| of.len() > 1 && !self.running.contains(port))
             .filter_map(|(port, of)| {
-                let (at_ms, n) = (0..of.len()).map(|n| (next_ms(&of, n), n)).min()?;
+                let is_ready = |n: &usize| {
+                    let twin = twin(&of, *n).is_none_or(|t| (self.ready)(&t.url));
+                    twin && of.get(*n).is_some_and(|a| (self.ready)(&a.url))
+                };
+                let turns = (0..of.len()).filter(is_ready).map(|n| (next_ms(&of, n), n));
+                let (at_ms, n) = turns.min()?;
                 let due = Due {
                     at_ms,
                     port,
@@ -450,6 +459,11 @@ fn same_form(body: &[u8]) -> Document {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_net::actor::Unopened;
+    use bigbrotr_net::addr::{Kind, TokioClock};
+    use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_store::testkit::TempDb;
+
     use super::*;
 
     const NOW: i64 = 1_800_000_000_000;
@@ -528,6 +542,77 @@ mod tests {
                     assert!(due(&second) >= at_ms + 3_600_000, "{first:?} {second:?}");
                 }
             }
+        }
+    }
+
+    // Property: ten hosts whose relays have no connection left hold no place of an eleventh: its addresses are compared while
+    // the ten wait. Source of truth: the real table of connections, where a dial without one waits for minutes.
+    #[tokio::test]
+    async fn who_waits_for_a_connection_holds_no_place() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        pg.batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE \
+               SELECT n, 'h' || n || '.example', 'clearnet' FROM generate_series(1, 11) n; \
+             INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+               SELECT 'wss://h' || n || '.example' || path, 1, n, 'clearnet', 'active', now(), now(), 'event' \
+               FROM generate_series(1, 11) n, unnest(ARRAY['', '/onyx']) path",
+        )
+        .await
+        .unwrap();
+
+        let clock = Arc::new(TokioClock::default());
+        let table = Table::new(clock, &NetMetrics::default());
+        table.history_pool(100);
+        let all_used = clock::now_ms() + 3_600_000;
+        for n in 1..=10 {
+            for path in ["", "/onyx"] {
+                let url = canonical(&format!("wss://h{n}.example{path}")).unwrap();
+                table.told(&url, all_used, 0);
+            }
+        }
+        let of = table.clone();
+        let look: admit::Look = Arc::new(move |url, _| {
+            let table = of.clone();
+            Box::pin(async move {
+                let ip = std::net::SocketAddr::from(([203, 0, 113, 9], 443));
+                let _place = table.admit(&url, &[ip], Kind::Other).await;
+                Look {
+                    at_ms: 0,
+                    outcome: Err(Unopened {
+                        reason: DialError::Timeout,
+                        kept: Default::default(),
+                        phases: Default::default(),
+                        peer: None,
+                        families: Default::default(),
+                    }),
+                    server: None,
+                    said: None,
+                }
+            })
+        });
+        let asks = Asks {
+            look,
+            documents: Arc::new(|_| Box::pin(async { Document::Unknown })),
+            checks: mpsc::unbounded_channel().0,
+        };
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let ready = Box::new(move |url: &RelayUrl| table.has_connection(url));
+        let run = Comparisons::new(coordination, asks, Box::new(|_| true), ready).run();
+        let looked = async {
+            let sql = "SELECT count(*) FROM relay_compared c JOIN relay_url r ON r.id = c.relay_url_id WHERE r.host = $1";
+            loop {
+                let n: i64 = pg.query_one(sql, &[&11]).await.unwrap().get(0);
+                if n == 2 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            () = run => unreachable!("it runs until the role ends"),
+            () = looked => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the eleventh waits for the ten"),
         }
     }
 }

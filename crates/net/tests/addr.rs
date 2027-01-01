@@ -352,6 +352,20 @@ fn a_host_of_the_user() {
     assert!(table.try_admit(&of(0), &addrs, Kind::Live).is_err());
 }
 
+// Property: a relay has a connection left while it used fewer than the 6 of its 12 that are not kept for live, and its host
+// fewer than 30 of its 60. Source of truth: the two budgets of docs/spec/collect.md, counted by hand.
+#[test]
+fn who_has_a_connection_left() {
+    let (clock, table) = table();
+    table.history_pool(4);
+    let (a, _) = relay(0, 0);
+    let now = clock.unix_ms();
+    for (of_relay, of_host, has) in [(0, 0, true), (5, 29, true), (6, 0, false), (0, 30, false)] {
+        table.told(&a, now + of_relay * 300_000, now + of_host * 60_000);
+        assert_eq!(table.has_connection(&a), has, "{of_relay} {of_host}");
+    }
+}
+
 // Property: a relay with an open history socket is asked on it, in its first 15 minutes before the others. Source of truth:
 // the times of the dial.
 #[test]

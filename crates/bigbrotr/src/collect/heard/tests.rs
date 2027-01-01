@@ -333,7 +333,7 @@ fn who_is_due() {
     let mut asked = Vec::new();
     for minute in 0..300 {
         let now = minute * MIN;
-        // One that left the registry takes no place.
+        // One that left the registry, or has no connection left, takes no place.
         assert_eq!(s.0.due(now, 1, vec![A, B], |_| None::<()>), []);
         for (r, _) in s.0.due(now, 100, vec![A, B], Some) {
             assert_eq!(s.0.due(now, 100, vec![r], Some), [], "it has one");
@@ -346,6 +346,8 @@ fn who_is_due() {
     assert_eq!(of(A), [120, 240]);
     // Nobody connected to it in the first ten minutes.
     assert_eq!(of(B), [10, 70, 130, 190, 250]);
+    let has = |r: RelayId| (r == B).then_some(r);
+    assert_eq!(s.0.due(1_000 * MIN, 1, vec![A, B], has), [(B, B)]);
 }
 
 /// An event that somebody made up is no first answer of a relay.

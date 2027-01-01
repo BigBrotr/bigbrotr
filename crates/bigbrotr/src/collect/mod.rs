@@ -555,7 +555,11 @@ impl Inputs<'_> {
             checks: to_checks,
         };
         let may = Box::new(move |url: &RelayUrl| listed.reads(url.as_str()).is_some());
-        listing.spawn(compare::Comparisons::new(of_compared, asks, may).run());
+        let table = shared.table.clone();
+        let ready = Box::new(move |url: &RelayUrl| {
+            table.has_connection(url) && table.paused(url).is_none()
+        });
+        listing.spawn(compare::Comparisons::new(of_compared, asks, may, ready).run());
         // A list of the file is the word of a person: other addresses wait, and nobody asks them.
         if self.listed.urls.is_none() {
             let look = looking(
@@ -563,9 +567,11 @@ impl Inputs<'_> {
                 Arc::clone(&self.resolver),
                 shared.table.clone(),
             );
+            let table = shared.table.clone();
+            let ready = Box::new(move |url: &RelayUrl| table.has_connection(url));
             let pg = Arc::new(of_names);
             let networks = self.listed.networks.iter().copied();
-            let names = names::Names::new(Arc::clone(&pg), look, networks);
+            let names = names::Names::new(Arc::clone(&pg), (look, ready), networks);
             listing.spawn(names::keep_trust(Arc::clone(&store), pg));
             listing.spawn(names.run());
         }
