@@ -25,6 +25,7 @@ pub fn typed_name() -> Option<&'static str> {
 }
 
 /// `lines`, each one that is a command of this program as a person types it in the folder of the installation.
+// Not a parser: the text is a command of this program.
 pub fn typed(lines: &str) -> String {
     let name = typed_name().unwrap_or("./bigbrotr");
     let line = |line: &str| match line.strip_prefix("bigbrotr ") {
