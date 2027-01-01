@@ -263,7 +263,9 @@ async fn a_code_says_yes_to_one_change() {
     assert!(said.contains("for another change"), "{said}");
     assert_eq!(left().await, (5, 0));
 
-    good(&["keep", &format!("--confirm={code}")]);
+    // No count was made yet, and what is not counted does not go.
+    let said = good(&["keep", &format!("--confirm={code}")]);
+    assert!(said.contains("goes after the next one"), "{said}");
     let is = doc();
     assert_eq!(
         (&is["in_force"]["events"], &is["waits"]),

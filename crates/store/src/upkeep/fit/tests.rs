@@ -192,7 +192,10 @@ async fn what_is_not_counted_stays() {
     let (store, world) = (db.store(), world());
     fill(&db, &world).await;
     let rule = wish::of((&keep, Floors::default().on(&keep, today))).unwrap();
-    let waits = async {
+    for (lacks, does_wait) in [(20_000, true), (20_001, false)] {
+        assert_eq!(waits(store, &rule, lacks).await.unwrap(), does_wait);
+    }
+    let end = async {
         loop {
             match step(store, &rule, 20_000, min, now).await.unwrap() {
                 Turn::More => {}
@@ -200,7 +203,7 @@ async fn what_is_not_counted_stays() {
             }
         }
     };
-    assert_eq!(waits.await, Turn::Waits(Waits::Counts));
+    assert_eq!(end.await, Turn::Waits(Waits::Counts));
     for table in ["events", "copy_changes", "ids"] {
         let sql = format!("SELECT count() FROM {table}");
         let rows: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();

@@ -10,11 +10,18 @@ use serde_json::{Map, Value, json};
 
 use crate::settings::size;
 
-pub(super) fn write(told: &Told, next: &[NextJob], fields: &mut Map<String, Value>) {
+/// `night`: when one begins, after midnight UTC, and the time of now.
+pub(super) fn write(
+    told: &Told,
+    next: &[NextJob],
+    night: (i64, i64),
+    fields: &mut Map<String, Value>,
+) {
     fields.insert("next".into(), json!(next));
     fields.insert(WAITING.into(), json!(waiting(told)));
     fields.insert(WAITS_FOR_SPACE.into(), json!(space(told)));
-    fields.insert(KEEP.into(), json!(told.kept.as_ref().and_then(keep)));
+    let keep = told.kept.as_ref().and_then(|kept| keep(kept, night));
+    fields.insert(KEEP.into(), json!(keep));
 }
 
 /// The lines that do not run now, the first one first.
@@ -66,8 +73,14 @@ fn space(told: &Told) -> Option<SpaceWait> {
     })
 }
 
-fn keep(kept: &Kept) -> Option<KeepNext> {
+/// The month that goes next, and the night in which it does. A night that has begun and still has the month before it takes
+/// none: the record has reached no later month, and nobody knows when it will.
+fn keep(kept: &Kept, (quiet_ms, now_ms): (i64, i64)) -> Option<KeepNext> {
     let (month, day) = kept.next?;
+    let at_ms = day.start_ms() + quiet_ms;
+    if at_ms <= now_ms {
+        return None;
+    }
     let keep = match kept.in_force.events {
         Events::Since(Since::Months(n)) => format!("{n} months"),
         Events::Size(bytes) => size::text(bytes),
@@ -75,7 +88,41 @@ fn keep(kept: &Kept) -> Option<KeepNext> {
     };
     Some(KeepNext {
         month: bigbrotr_store::partition::name(month),
-        at_ms: day.start_ms(),
+        at_ms,
         keep,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use bigbrotr_core::keep::Keep;
+    use bigbrotr_core::time::Date;
+    use bigbrotr_store::upkeep::floor::Floors;
+
+    use super::*;
+
+    /// A month goes in the first night on or after its day. Once that night has begun, and the month is still there, no
+    /// time is said.
+    #[test]
+    fn a_month_goes_in_its_night() {
+        let day = Date::from_days(20_819); // 2027-01-01
+        let kept = Kept {
+            in_force: Keep {
+                events: Events::Since(Since::Months(12)),
+                ..Keep::ALL
+            },
+            floors: Floors::default(),
+            wish: None,
+            next: Some((202_512, day)),
+            above: 0,
+        };
+        const QUIET: i64 = 3 * 3_600_000;
+        let night = day.start_ms() + QUIET;
+        let said = |now_ms| keep(&kept, (QUIET, now_ms));
+        for now_ms in [day.start_ms() - 86_400_000, day.start_ms(), night - 1] {
+            let said = said(now_ms).unwrap();
+            assert_eq!((&*said.month, said.at_ms), ("2025-12", night));
+        }
+        assert!(said(night).is_none() && said(night + 86_400_000).is_none());
+    }
 }

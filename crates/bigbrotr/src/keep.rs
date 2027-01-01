@@ -6,6 +6,9 @@ use std::io::IsTerminal;
 
 use bigbrotr_core::clock;
 use bigbrotr_core::keep::Keep;
+use bigbrotr_jobs::stats::counts;
+use bigbrotr_store::door;
+use bigbrotr_store::upkeep::fit;
 use bigbrotr_store::upkeep::keep::{self, AtSize, Goes, Seen, Taken};
 use bigbrotr_store::upkeep::wish::Takes;
 use bigbrotr_store::{Error, Store, partition};
@@ -304,7 +307,7 @@ pub(crate) fn command(args: &KeepArgs, global: &Global, out: &Out) -> u8 {
                 let doc = shown(&store, &settings).await?;
                 let asks = std::io::stdin().is_terminal() && !out.json();
                 let Some(waits) = doc.waits.as_ref().filter(|_| asks) else {
-                    return Ok((doc, false));
+                    return Ok((doc, None));
                 };
                 let action = Action {
                     title: "keep",
@@ -314,7 +317,7 @@ pub(crate) fn command(args: &KeepArgs, global: &Global, out: &Out) -> u8 {
                     also: None,
                     asks: &format!("the code {}", waits.code),
                 };
-                action.ask(out, |style| text(&doc, false, is_applied, style))?;
+                action.ask(out, |style| text(&doc, None, is_applied, style))?;
                 Some(waits.code.clone())
             }
         };
@@ -325,10 +328,14 @@ pub(crate) fn command(args: &KeepArgs, global: &Global, out: &Out) -> u8 {
         {
             return Err(another());
         }
-        Ok((shown(&store, &settings).await?, code.is_some()))
+        let new = match code {
+            Some(_) => Some(Begins::of(&store).await?),
+            None => None,
+        };
+        Ok((shown(&store, &settings).await?, new))
     });
     match done {
-        Ok((doc, is_new)) => out.document(&doc, |style| text(&doc, is_new, is_applied, style)),
+        Ok((doc, new)) => out.document(&doc, |style| text(&doc, new, is_applied, style)),
         Err(code) => code,
     }
 }
@@ -350,18 +357,50 @@ fn another() -> Failure {
     )
 }
 
-fn text(doc: &KeepDoc, is_new: bool, is_applied: bool, style: &Style) -> String {
+/// When what the rule does not keep begins to go, once a person said yes to it.
+#[derive(Clone, Copy, Debug)]
+enum Begins {
+    Now,
+    /// Some of it came in since the last count.
+    AfterCount,
+}
+
+impl Begins {
+    async fn of(store: &Store) -> Result<Begins, Failure> {
+        let (rule, _) = door::rule(store).await.map_err(|e| Failure::store(&e))?;
+        let lacks = counts::lacks(store).await.map_err(|e| match e {
+            bigbrotr_jobs::Error::Store(e) => Failure::store(&e),
+            e => Failure::internal("the last count was not read".to_owned(), e.to_string()),
+        })?;
+        let waits = fit::waits(store, &rule, lacks).await;
+        Ok(match waits.map_err(|e| Failure::store(&e))? {
+            true => Begins::AfterCount,
+            false => Begins::Now,
+        })
+    }
+}
+
+/// `new`: a person has just said yes.
+fn text(doc: &KeepDoc, new: Option<Begins>, is_applied: bool, style: &Style) -> String {
     let mut screen = Screen::new(style, AT);
-    match (&doc.waits, is_new) {
+    match (&doc.waits, new) {
         (Some(_), _) => screen.answer::<&str>(
             "bigbrotr.toml asks to keep less than the record has; nothing goes before you say yes",
             &[],
         ),
-        (None, true) => screen.done(
-            true,
-            "this is the rule now; what it does not keep goes, a part at a time",
-        ),
-        (None, false) => screen.answer::<&str>("the record is kept as bigbrotr.toml says", &[]),
+        (None, Some(begins)) => {
+            screen.done(
+                true,
+                "this is the rule now; what it does not keep goes, a part at a time",
+            );
+            if let Begins::AfterCount = begins {
+                screen.text(
+                    "note  ",
+                    "what came in since the last count goes after the next one, which begins after midnight UTC",
+                );
+            }
+        }
+        (None, None) => screen.answer::<&str>("the record is kept as bigbrotr.toml says", &[]),
     }
     let (old, new) = (doc.in_force.lines(), doc.file.lines());
     let was = |name: &str| old.iter().find(|(had, _)| had == name).map(|(_, v)| *v);

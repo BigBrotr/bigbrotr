@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_core::clock;
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::time::Partition;
+use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::partition::OF_STANDING;
 use clickhouse::Row;
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::day::last_closed;
-use super::run::{Job, Session, read, removed, statement};
+use super::run::{Job, Session, failed, open, read, removed, statement};
 use super::sql;
 use crate::Error;
 
@@ -300,8 +301,9 @@ fn second_of(at: SystemTime) -> u64 {
 
 /// The first insert day that the counts lack; 0 before the first closed day is counted, as a count of the open day is no
 /// base for the next one.
-pub async fn lacks(job: Job<'_>) -> Result<u16, Error> {
-    let last: Option<Last> = read(job, sql::load(LAST)?, &[], LAST).await?.pop();
+pub async fn lacks(store: &Store) -> Result<u16, Error> {
+    let last = open(store, sql::load(LAST)?, &[], LAST)?;
+    let last: Option<Last> = last.fetch_all().await.map_err(failed(LAST))?.pop();
     let last = last.filter(|last| !last.is_open);
     Ok(last.map_or(0, |last| last.day.saturating_add(1)))
 }

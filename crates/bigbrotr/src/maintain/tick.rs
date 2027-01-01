@@ -828,7 +828,8 @@ impl Maintain<'_> {
         let told = self.work.told(unix_ms(now));
         fields.insert(told::FIELD.into(), serde_json::json!(told));
         let next = status_1::next(&told);
-        status_1::write(&told, &next, &mut fields);
+        let night = (self.work.quiet_ms(), unix_ms(now));
+        status_1::write(&told, &next, night, &mut fields);
         let (notify, heartbeat) = self.courier.on();
         let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.work.ranks());
         fields.insert(SETUP.into(), serde_json::json!(gaps));

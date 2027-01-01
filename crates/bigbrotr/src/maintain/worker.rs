@@ -823,7 +823,7 @@ impl Worker {
         let lacks = match machine.free > machine.history {
             false => u16::MAX,
             true if is_behind() => 0,
-            true => counts::lacks(self.job(Full::Ends)).await?,
+            true => counts::lacks(store).await?,
         };
         let (rule, _) = door::rule(store).await?;
         let turn = fit::step(store, &rule, lacks, min, now).await?;
@@ -1122,6 +1122,11 @@ impl Work {
             lines: lines.collect(),
             kept: (board.rule.as_ref()).map(|rule| told::Kept::of(rule, board.night.as_ref())),
         }
+    }
+
+    /// When a night begins, after midnight UTC.
+    pub(crate) fn quiet_ms(&self) -> i64 {
+        self.worker.quiet_ms
     }
 
     /// Whether the file has `[rank] seeds`.

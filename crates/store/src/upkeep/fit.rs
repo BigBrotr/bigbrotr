@@ -170,6 +170,21 @@ pub async fn step(
     })
 }
 
+/// Whether some of what `rule` takes came in on the insert day `lacks` or later, and so stays until it is counted (`step`).
+pub async fn waits(store: &Store, rule: &Rule, lacks: u16) -> Result<bool, Error> {
+    let months = old_months(rule, &disk::partitions(store).await?);
+    let months = months
+        .iter()
+        .map(|m| format!("_partition_id = '{}'", m.value()));
+    for taken in months.chain(Misfit::of(rule).gone) {
+        let newest = newest(store, &taken).await?;
+        if newest.iter().any(|(_, day)| *day >= lacks) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The months that `rule` takes whole and that have rows in a table of the record, the oldest first.
 fn old_months(rule: &Rule, partitions: &[PartitionSize]) -> Vec<Partition> {
     let of_record = partitions
