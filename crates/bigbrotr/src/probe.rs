@@ -2027,7 +2027,7 @@ pub(crate) mod tests {
     // each step; with `-q` the class only. Source of truth: the "Pipe" and `-q` rows of docs/spec/cli.md#output.
     #[test]
     fn text_in_a_pipe_and_quiet() {
-        let [doc, _, empty, invalid, down, ..] = checks();
+        let [doc, empty, _, invalid, down, ..] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
             "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\twritten\n\

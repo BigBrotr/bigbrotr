@@ -1359,8 +1359,8 @@ async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
 
 // maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
-// go-ahead rebuild them with no command, `ids` first: the event is then found and the unknown id is "not found",
-// while the four others wait. A backup that is due goes between two of them. At the end each is `ok`.
+// go-ahead rebuild them with no command, `lists` first and `ids` after it: the event is then found and the unknown id is
+// "not found", while the four others wait. A backup that is due goes between two of them. At the end each is `ok`.
 // Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/code.md#maintain-jobs (the order of the table), the
 // events written here, the rows of `derived`.
 #[tokio::test]
@@ -1398,17 +1398,15 @@ async fn locators_after_a_restore() {
     };
     let first = with_go_ahead(&b, async {
         let mut names = Vec::new();
-        while names.last() != Some(&"locators") {
+        while !names.ends_with(&["locators", "locators"]) {
             let now = NOW + i64::try_from(names.len()).unwrap() * TICK_MS;
             names.push(step(&mut m, now).await.unwrap());
         }
         names
     });
-    assert_eq!(first.await, ["relay_map", "keep", "locators"]);
-    assert_eq!(
-        open().await,
-        ["by_arrival", "by_author", "by_time", "lists", "tags"]
-    );
+    assert_eq!(first.await, ["relay_map", "keep", "locators", "locators"]);
+    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
+    assert_eq!(b.lists_differ().await, [(0, 0); 2]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
