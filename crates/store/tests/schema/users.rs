@@ -1,6 +1,6 @@
 //! The SQL users and their grants (docs/spec/code.md#roles, docs/spec/security.md).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
@@ -8,7 +8,6 @@ use bigbrotr_store::governor::{Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::watch;
@@ -305,12 +304,10 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
     .unwrap()
 }
 
-// Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and the active
-// parts of the record, with and without `--full`, and exits 0 on a migrated database with a record row and the part
-// snapshot of it; a snapshot row that no active part holds is found by the same reads. Source of truth: system.disks as
-// the admin user gives the size of the disk of the record and derived policies, which does not change while the test
-// runs, and system.parts as the admin user the range of the part; without the grants on the system tables the engine
-// refuses the reads with ACCESS_DENIED (issue #1180).
+// Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and the parts of
+// the record, with and without `--full`, and exits 0 on a migrated database with a record row. Source of truth:
+// system.disks as the admin user gives the size of the disk of the record and derived policies, which does not change
+// while the test runs; without the grants on the system tables the engine refuses the reads with ACCESS_DENIED.
 #[tokio::test]
 async fn collect_runs_doctor() {
     let db = TempDb::new().await;
@@ -319,21 +316,6 @@ async fn collect_runs_doctor() {
         .execute()
         .await
         .unwrap();
-    let (partition, block): (String, i64) = ch
-        .query(
-            "SELECT partition_id, min_block_number FROM system.parts \
-             WHERE database = currentDatabase() AND table = 'config_log' AND active",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    let part = |block: i64| Part {
-        tbl: "config_log".to_owned(),
-        partition: partition.clone(),
-        min_block: block,
-        max_block: block,
-        rows: 1,
-    };
     let collect = store_as(&db, "collect").await;
     let total: u64 = ch
         .query(
@@ -343,14 +325,7 @@ async fn collect_runs_doctor() {
         .fetch_one()
         .await
         .unwrap();
-    for (full, parts, uncovered) in [
-        (false, vec![part(block)], 0),
-        (true, vec![part(block)], 0),
-        (true, vec![part(block), part(block + 1)], 1),
-    ] {
-        part_snapshot::replace(db.postgres(), SystemTime::now(), &parts)
-            .await
-            .unwrap();
+    for full in [false, true] {
         let report = OpsCmd::Doctor {
             full,
             strict: false,
@@ -361,12 +336,11 @@ async fn collect_runs_doctor() {
         .run(&collect)
         .await
         .unwrap();
-        assert_eq!(report.exit_code() == 0, uncovered == 0, "{report:?}");
+        assert_eq!(report.exit_code(), 0, "{report:?}");
         let OpsReport::Doctor(doc) = report else {
             panic!("not a doctor document")
         };
         assert!(doc.disk.free_bytes > 0);
-        assert_eq!(doc.parts.unwrap().uncovered, uncovered);
         assert_eq!(doc.detached_parts, Some(0));
     }
     assert_eq!(disk::volume(&collect).await.unwrap().total, total);

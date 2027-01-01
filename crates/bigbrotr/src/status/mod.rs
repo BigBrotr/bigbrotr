@@ -15,7 +15,6 @@ macro_rules! format_word {
     };
 }
 
-pub(crate) mod backup;
 pub(crate) mod parts;
 pub(crate) mod relays;
 
@@ -464,7 +463,6 @@ enum Reading {
     History(Box<parts::HistoryDoc>),
     Relays(Box<relays::RelaysDoc>),
     Disk(Box<parts::DiskDoc>),
-    Backup(Box<backup::BackupDoc>),
     Census(Box<bigbrotr_census::status::CensusStatusDoc>),
 }
 
@@ -544,7 +542,6 @@ impl Source {
                 let doc = v.disk_part(config.disk_free_min);
                 Reading::Disk(Box::new(doc.map_err(Failed::Read)?))
             }
-            Some(StatusPart::Backup) => Reading::Backup(Box::new(v.backup_part())),
         })
     }
 }
@@ -571,7 +568,6 @@ impl Reading {
             Reading::History(d) => give(d, |style| text::history(d, style), out, again),
             Reading::Relays(d) => give(d, |style| text::relays_part(d, style), out, again),
             Reading::Disk(d) => give(d, |style| text::disk(d, style), out, again),
-            Reading::Backup(d) => give(d, |style| text::backup_part(d, style), out, again),
             Reading::Census(d) => give(
                 d,
                 |style| crate::render::census::status(d, style),

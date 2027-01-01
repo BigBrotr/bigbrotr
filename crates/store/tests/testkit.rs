@@ -380,8 +380,7 @@ async fn a_reader_is_made_once() {
 
 // Property: the drop of a pair leaves no database whose name starts with its name, in either engine, no user of the pair,
 // also none that the test made by hand, and no grant on one of them, also of another user; and the pair beside it stays
-// whole. The companions are those that `backup verify` leaves and that a killed `backup run` leaves. Source of truth:
-// the system tables of both engines, read through the pair beside it.
+// whole. Source of truth: the system tables of both engines, read through the pair beside it.
 #[tokio::test]
 async fn drop_leaves_nothing_of_its_name() {
     /// The databases of both engines whose name starts with `name`, and the user of each grant on them.
@@ -408,7 +407,7 @@ async fn drop_leaves_nothing_of_its_name() {
     let name = db.name().to_owned();
     db.reader().await;
     db.reader_public().await;
-    let companion = format!("{name}_verify");
+    let companion = format!("{name}_seeds");
     for sql in [
         format!("CREATE DATABASE {companion}"),
         format!("CREATE TABLE {companion}.x (a UInt8) ENGINE = MergeTree ORDER BY a"),
@@ -427,7 +426,7 @@ async fn drop_leaves_nothing_of_its_name() {
         users(&beside, &own_beside).await,
     );
     let roles = ["collect", "census", "reader", "reader_public"];
-    let mut made: Vec<String> = ["", "_verify"]
+    let mut made: Vec<String> = ["", "_seeds"]
         .iter()
         .flat_map(|s| {
             [
@@ -438,7 +437,7 @@ async fn drop_leaves_nothing_of_its_name() {
         .chain(roles.map(|r| format!("grant on {name} to {}", db.own(r))))
         .chain([
             format!("grant on {name} to canon_loader"),
-            format!("grant on {name}_verify to canon_loader"),
+            format!("grant on {name}_seeds to canon_loader"),
         ])
         .collect();
     made.sort();

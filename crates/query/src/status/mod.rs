@@ -15,7 +15,7 @@ use bigbrotr_core::doc::{
     Governor as GovernorDoc, HistoryLeft, Imported, IndexStep, Lag, Link, MaintainStatus, Memory,
     MemoryLimit, MemoryUse, MissingWord, NetworkPace, RoleState, Roles, SchemaVersions, Seen,
     ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop,
-    Traffic, Verdict, VerdictState, VerifyCycle, failed_first,
+    Traffic, Verdict, VerdictState, failed_first,
 };
 use bigbrotr_core::num::{disk_sizes, float, whole};
 use bigbrotr_core::path::Kept;
@@ -34,7 +34,7 @@ use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, History, Live};
-use bigbrotr_store::pg::rows::job::{self, BackupStatus};
+use bigbrotr_store::pg::rows::installation::Copies;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
@@ -92,7 +92,7 @@ pub struct Rows {
     pub alerts: Vec<Alert>,
     /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
     pub growth_per_day: Option<u64>,
-    pub backup: BackupStatus,
+    pub copies: Copies,
     /// What collect has written since its first epoch.
     pub seen: Option<seen::Seen>,
     /// The events that the record has got: those of `seen` and of the imports.
@@ -105,8 +105,8 @@ pub struct Rows {
 const NO_GRANT: &str = "42501";
 
 /// Reads the rows from one committed state, so a document never mixes two ticks of collect. The ledger is read
-/// apart: only `migrate` changes it, never a tick. `now` bounds the readings of the growth and the ends of the backups:
-/// a later one comes from a clock that was ahead.
+/// apart: only `migrate` changes it, never a tick. `now` bounds the readings of the growth: a
+/// later one comes from a clock that was ahead.
 pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
     let ledger = match c.postgres_ledger().await {
@@ -130,7 +130,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         open_epoch: s.open_epoch,
         alerts: c.alerts().await?,
         growth_per_day: c.growth_per_day(now).await?,
-        backup: c.backup_status(now).await?,
+        copies: c.copies().await?,
         seen: s.seen,
         stored: s.stored,
         path: Kept::at(s.path, unix_ms(now)),
@@ -610,7 +610,6 @@ pub struct View {
     /// The transfer of the month as of the reading; `None` when the row holds no count.
     pub transfer: Option<MonthCount>,
     pub growth_per_day: Option<u64>,
-    pub backup: BackupStatus,
 }
 
 impl View {
@@ -778,15 +777,11 @@ pub struct Rule {
 
 impl Rule {
     /// The fix of its firing row: that of a rule of the roles names the role that its value names first, that of a rule on
-    /// relays the relay, a `BackupLate` of a proof has its own one, since a new backup does not prove one, and a
-    /// `StatisticFailed` or a `DiscoveryFailed` names the disk only when it has no room.
+    /// relays the relay, and a `StatisticFailed` or a `DiscoveryFailed` names the disk only when it has no room.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
             Some(value) if self.name == ROLE_DOWN => down_fix(value),
             Some(value) if self.name == ROLE_LATE => late_fix(std::slice::from_ref(self), value),
-            Some(value) if self.name == "BackupLate" && value.contains("proof") => {
-                vec!["bigbrotr status backup".to_owned()]
-            }
             // more space helps a run that lacks space alone
             Some(value)
                 if ["StatisticFailed", "DiscoveryFailed"].contains(&self.name)
@@ -1087,16 +1082,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
     let maintain_row = own(Role::Maintain);
-    let mut setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
-    let refused = rows.backup.refused.as_ref();
-    if let (Some(gaps), Some(refused)) = (&mut setup, refused.filter(|r| r.by == job::BACKUP_RUN))
-        && gaps.iter().all(|g| g.id != SetupId::Backup)
-    {
-        // Each daily backup is refused until a person acts, so this installation makes none.
-        let fix = refused.fix.clone();
-        let (id, state) = (SetupId::Backup, SetupState::Off);
-        gaps.insert(0, SetupGap { id, state, fix });
-    }
+    let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);
         let beat = id == SetupId::Heartbeat;
@@ -1136,19 +1122,11 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         fired,
         now_ms,
     );
-    let cycle = rows.backup.cycle.as_ref();
-    let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
     let backup = backup.map(|target| BackupStatusDoc {
         target,
-        last_ok_ms: rows.backup.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
-        verify: VerifyCycle {
-            cycle_done: part(cycle.map(|c| c.done)),
-            cycle_total: part(cycle.map(|c| c.total)),
-            last_failure_ms: rows.backup.last_failure.map(unix_ms),
-            last_proven_ms: cycle.and_then(job::Cycle::proven_ms),
-            unproven: part(cycle.map(|c| c.unproven)),
-        },
+        last_ok_ms: rows.copies.saved.map(unix_ms),
+        restored_copies: rows.copies.back,
     });
     let doc = StatusDoc {
         format: StatusFormat::V1,
@@ -1222,7 +1200,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         limits: limits.clone(),
         transfer,
         growth_per_day: rows.growth_per_day,
-        backup: rows.backup.clone(),
     })
 }
 

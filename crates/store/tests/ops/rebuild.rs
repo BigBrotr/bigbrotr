@@ -451,7 +451,7 @@ async fn lacking_names_each_open_locator() {
     let lacking = async || rebuild::lacking(db.store()).await.unwrap();
     let write = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
     write(
-        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('backup', 'queued'), \
+        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('canon', 'queued'), \
            ('rebuild:deletion', 'queued'), ('rebuild:ids', 'running'); \
          UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:ids'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \

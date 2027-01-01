@@ -12,12 +12,8 @@ use bigbrotr_core::kinds::{Family, LINES, Line};
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
-    POSTGRES, SCHEMA_WAIT, STATISTICS, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
+    POSTGRES, SCHEMA_WAIT, STATISTICS, SchemaLock, Target, VIEWS, migrate, statements,
 };
-use bigbrotr_store::ops::backup::manifest::{
-    Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
-};
-use bigbrotr_store::ops::backup::target::Target as BackupTarget;
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -817,10 +813,10 @@ async fn mark_fences_a_writer_with_no_session() {
     assert_eq!(batches, 0);
 }
 
-// Property: a file takes no advisory lock, so step 3 of `backup verify` holds none on the live database: every
-// PostgreSQL file runs in a scratch schema inside one open transaction, as that step runs them, and before the rollback
-// its session holds no advisory lock, collect takes its lock, and the live mark and token are as they were. Source of
-// truth: docs/spec/data.md#migrations ("Search path only"), `pg_locks` read on the session of the transaction.
+// Property: a file takes no advisory lock, so a run of it in a schema of its own on the live database stops no role: every
+// PostgreSQL file runs in a scratch schema inside one open transaction, and before the rollback its session holds no
+// advisory lock, collect takes its lock, and the live mark and token are as they were. Source of truth:
+// docs/spec/data.md#migrations ("Search path only"), `pg_locks` read on the session of the transaction.
 #[tokio::test]
 async fn replay_takes_no_lock() {
     let db = TempDb::new().await;
@@ -1044,8 +1040,8 @@ async fn waits_for_shared_holders() {
     assert_eq!(holder.announced().await.unwrap(), None);
 }
 
-// Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, reads no backup
-// target, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes.
+// Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, asks for no
+// backup, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes.
 // `--dry-run` writes nothing either. Source of truth: a trigger of PostgreSQL that refuses the insert, and the ledgers
 // read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1059,12 +1055,9 @@ async fn nothing_pending_writes_nothing() {
     let (ch, pg) = (ch_ledger(&db).await, pg_ledger(&db).await);
     // A clock that never moves: a run that waited for the lock would never end.
     let clock = Manual::new(0);
-    // A target that cannot be read: nothing pending needs none.
-    let unreadable =
-        || -> Result<BackupTarget, Error> { panic!("the target is read with nothing pending") };
     let o = Options {
         clock: &clock,
-        backup: Some(&unreadable),
+        has_target: true,
         ..Options::new()
     };
     let doc = timeout(HANG, migrations::run(db.store(), &o))
@@ -1489,387 +1482,89 @@ async fn new_session(db: &TempDb) -> tokio_postgres::Client {
     client
 }
 
-/// A folder of the test machine as a `file://` target, removed when the test ends.
-struct Folder(std::path::PathBuf);
-
-impl Folder {
-    fn new(db: &TempDb) -> Folder {
-        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("bb-migrate-{}", db.name()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Folder(dir)
-    }
-
-    fn target(&self) -> BackupTarget {
-        BackupTarget::File {
-            root: self.0.clone(),
-            url: "file:///mnt/usb/backups".to_owned(),
-        }
-    }
-
-    /// A complete backup as `backup run` leaves it: `backups/<id>/BACKUP.json`, here with the manifest `m`.
-    fn manifest(&self, folder: &str, m: &Manifest) {
-        let dir = self.0.join("backups").join(folder);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("BACKUP.json"), serde_json::to_vec(m).unwrap()).unwrap();
-    }
-
-    fn mode(&self, sub: &str, mode: u32) {
-        let path = self.0.join(sub);
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, mode);
-        std::fs::set_permissions(&path, perms).unwrap();
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn manifest(id: &str, tag: Option<&str>) -> Manifest {
-    Manifest {
-        format: ManifestFormat::V1,
-        id: id.to_owned(),
-        number: 1,
-        tag: tag.map(str::to_owned),
-        installation: "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11".to_owned(),
-        bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
-        database: "bigbrotr".to_owned(),
-        bytes_written: 0,
-        rebuilt_bytes: 0,
-        schema: SchemaVersions {
-            clickhouse: 1,
-            postgres: 1,
-        },
-        schema_files: SchemaFiles::default(),
-        epoch: Cut {
-            last_acked: None,
-            insert_day: None,
-        },
-        tables: Vec::new(),
-        files: std::collections::BTreeMap::new(),
-        postgres: Vec::new(),
-        config: Vec::new(),
-    }
-}
-
-// Property: with a backup target and record rows, a pending migration needs a complete backup tagged
-// `pre-<version of this binary>`: without one migrate exits 2, names `backup run --tag pre-<version>`, and writes
-// nothing; with it, with `--no-backup`, or with an empty record it applies. A manifest of another tag, of another
-// folder, a folder with no manifest, a file that is no manifest, or a manifest that only another build reads is no such
-// backup (hostile), and the message says "that this build reads"; a target that cannot be read is exit 1 with nothing
-// written (restricted). Sources of truth: the layout of docs/spec/deploy.md#backup
-// (`backups/<id>/BACKUP.json`, the manifest bigbrotr.backup/1) written here, and the rows of system.tables.
+// Property: with a backup target and rows of the record, a pending migration wants a backup of the last day: without one
+// migrate exits 2, names `backup now`, and writes nothing, and `--dry-run` says it and goes on; with one, with
+// `--no-backup`, with no target or with an empty record it applies. Source of truth: the time written here, and the
+// ledgers, tables and announcement read with SQL of this test.
 #[tokio::test]
-async fn pre_backup_required() {
+async fn a_migration_wants_a_backup_of_the_last_day() {
     let db = TempDb::new().await;
-    let folder = Folder::new(&db);
-    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
-    let tag = format!("pre-{}", env!("CARGO_PKG_VERSION"));
     let extra = [
         after(1, "probe", PROBE),
         after(2, "probe_two", PROBE_TWO),
         after(3, "probe_three", PROBE_THREE),
+        after(
+            4,
+            "probe_four",
+            "CREATE TABLE IF NOT EXISTS probe_four (x UInt8) ENGINE = Null;",
+        ),
     ];
     let chain = with(&extra);
-    let run = async |n: usize, no_backup: bool, dry_run: bool| -> Result<MigrateDoc, Error> {
-        let o = Options {
-            files: files(&chain[..CLICKHOUSE.len() + n]),
-            backup: Some(&target),
-            no_backup,
-            dry_run,
-            ..Options::new()
-        };
-        migrations::run(db.store(), &o).await
+    let run = async |n: usize, with: Options<'_>| -> Result<MigrateDoc, Error> {
+        let files = files(&chain[..CLICKHOUSE.len() + n]);
+        migrations::run(db.store(), &Options { files, ..with }).await
     };
-
-    // a. An empty record needs no backup.
-    let doc = run(1, false, false).await.unwrap();
+    let target = || Options {
+        has_target: true,
+        ..Options::new()
+    };
+    let doc = run(1, target()).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::NoRecordRows);
     assert_eq!(doc.applied.len(), 1);
 
-    // b. Record rows and no backup with the tag: refused, also with the hostile neighbours of one.
     db.clickhouse()
         .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), '{}', 0, [])")
         .execute()
         .await
         .unwrap();
-    folder.manifest(
-        "2026-12-18T0900Z",
-        &manifest("2026-12-18T0900Z", Some("pre-0.0.1")),
-    );
-    folder.manifest(
-        "2026-12-18T0901Z",
-        &manifest("2026-12-18T0800Z", Some(&tag)),
-    );
-    folder.manifest("2026-12-18T0902Z", &manifest("2026-12-18T0902Z", None));
-    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0903Z")).unwrap();
-    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0904Z")).unwrap();
-    std::fs::write(
-        folder.0.join("backups/2026-12-18T0904Z/BACKUP.json"),
-        format!("{{\"tag\":\"{tag}\"}}"),
-    )
-    .unwrap();
-    // The backup of a build with another form of the manifest: it has the tag, and this build cannot restore it.
-    let mut other = serde_json::to_value(manifest("2026-12-18T0905Z", Some(&tag))).unwrap();
-    other.as_object_mut().unwrap().remove("number").unwrap();
-    std::fs::create_dir_all(folder.0.join("backups/2026-12-18T0905Z")).unwrap();
-    std::fs::write(
-        folder.0.join("backups/2026-12-18T0905Z/BACKUP.json"),
-        other.to_string(),
-    )
-    .unwrap();
-    let ledger = ch_versions(&db).await;
-    let e = run(2, false, false).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    assert!(
-        e.to_string().contains(&format!(
-            "no complete backup tagged {tag} that this build reads: run bigbrotr backup run --tag {tag} first"
-        )),
-        "{e}"
-    );
-    assert!(
-        matches!(&e, Error::MigrateRefused { fix, .. } if fix.contains("--no-backup")),
-        "{e}"
-    );
-    let doc = run(2, false, true).await.unwrap();
-    assert_eq!(
-        doc.backup.result,
-        BackupResult::Missing,
-        "--dry-run says it and goes on"
-    );
-    assert_eq!(ch_versions(&db).await, ledger);
-    assert!(!has_table(&db, "probe_two").await);
-    assert_eq!(announcement(&db).await, None);
-
-    // c. A target that this process cannot read: exit 1, nothing written.
-    folder.mode("backups", 0o000);
-    let e = run(2, false, false).await.unwrap_err();
-    folder.mode("backups", 0o700);
-    assert_eq!(e.exit_code(), 1, "{e}");
-    assert_eq!(ch_versions(&db).await, ledger);
-
-    // d. The backup with the tag: applied.
-    folder.manifest(
-        "2026-12-18T1000Z",
-        &manifest("2026-12-18T1000Z", Some(&tag)),
-    );
-    let doc = run(2, false, false).await.unwrap();
-    assert_eq!(doc.backup.result, BackupResult::Found);
-    assert_eq!(doc.backup.id.as_deref(), Some("2026-12-18T1000Z"));
-    assert_eq!(doc.applied[0].name, "probe_two");
-
-    // e. --no-backup, with no backup at all: applied.
-    std::fs::remove_dir_all(folder.0.join("backups")).unwrap();
-    let doc = run(3, true, false).await.unwrap();
-    assert_eq!(doc.backup.result, BackupResult::Skipped);
-    assert_eq!(doc.applied[0].name, "probe_three");
-}
-
-// Property: an installation that `restore` made needs no backup `pre-<version>` before the first migration after it:
-// the mark of the restore is newer than both ledgers and every epoch, and the document names that backup. After that
-// migration, or once collect has written an epoch, the exception is over. Hostile: a mark older than the ledgers (a
-// restore before the last migration), a mark with no id, and a `restore` row that is not done are no such mark. The
-// target is not read for an installation with the mark (its closure fails here). Source of truth:
-// docs/spec/deploy.md#upgrade, the job and batch rows planted here, and the ledgers.
-#[tokio::test]
-async fn restored_installation_needs_no_pre_backup() {
-    let db = TempDb::new().await;
-    let folder = Folder::new(&db);
-    let here = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
-    let gone = || -> Result<BackupTarget, Error> {
-        Err(Error::BackupFailed {
-            detail: "the test gives no target".to_owned(),
-            fix: String::new(),
-        })
-    };
-    db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), '{}', 0, [])")
-        .execute()
-        .await
-        .unwrap();
-    let chain = with(&[after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)]);
-    let run = async |n: usize, target: &TargetOf<'_>, dry_run: bool| {
-        let o = Options {
-            files: files(&chain[..CLICKHOUSE.len() + n]),
-            backup: Some(target),
-            dry_run,
-            ..Options::new()
-        };
-        migrations::run(db.store(), &o).await
-    };
-    let mark = async |values: &str| {
-        db.postgres()
-            .batch_execute(&format!(
-                "INSERT INTO job (name, args, state, started, ended) VALUES ('restore', {values})"
-            ))
-            .await
-            .unwrap();
-    };
-
-    mark("'{\"id\": \"old\"}', 'done', to_timestamp(1796774400), to_timestamp(1796774400)").await;
-    mark("'{}', 'done', now(), now()").await;
-    mark("'{\"id\": \"cut\"}', 'failed', now(), now() + interval '1 day'").await;
-    mark("'{\"id\": \"now\"}', 'running', now(), NULL").await;
-    let e = run(1, &here, false).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
-
-    mark("'{\"id\": \"2026-12-18T1000Z\"}', 'done', now(), now()").await;
-    let epoch = async |n: i64, w: &str| {
-        db.postgres()
-            .batch_execute(&format!(
-                "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ({n}, 'live', {w}, 20796, 1, 1)"
-            ))
-            .await
-            .unwrap();
-    };
-    epoch(1, "to_timestamp(1796774400)").await;
-    let doc = run(1, &gone, true).await.unwrap();
-    assert_eq!(doc.backup.result, BackupResult::Restored);
-    epoch(2, "now()").await;
-    let e = run(1, &here, false).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "collect wrote since the restore: {e}");
-    assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
-    db.postgres()
-        .batch_execute("DELETE FROM batch WHERE epoch = 2")
-        .await
-        .unwrap();
-    for plan in [true, false] {
-        let doc = run(1, &gone, plan).await.unwrap();
-        assert_eq!(doc.backup.result, BackupResult::Restored);
-        assert_eq!(doc.backup.id.as_deref(), Some("2026-12-18T1000Z"));
-    }
-    assert!(has_table(&db, "probe").await);
-
-    let e = run(2, &here, false).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "a migration ran since the restore: {e}");
-    assert!(!has_table(&db, "probe_two").await);
-}
-
-/// The rows of `migration_announce` as text, read with SQL of this test.
-async fn announce_rows(db: &TempDb) -> Vec<String> {
-    db.postgres()
-        .query("SELECT t::text FROM migration_announce t ORDER BY 1", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect()
-}
-
-// Property: a build whose version has a suffix asks for the backup of its version without the suffix, the tag that
-// `upgrade` takes: `0.2.0-next` needs `pre-0.2.0`, and so does `0.2.0-rc-1` (the part before the first `-`). Hostile:
-// a complete backup tagged with the suffix, `pre-0.2.0-next`, is not that backup: the pending migration exits 2, names
-// `bigbrotr backup run --tag pre-0.2.0`, and leaves the ledgers, the tables and the announcement as they were. With a
-// backup tagged `pre-0.2.0`, `--dry-run` finds it and the migration applies; a newer backup tagged `pre-0.2.0-rc` is
-// not the one of `0.2.0-rc-1`. Sources of truth: docs/spec/deploy.md#upgrade and docs/spec/cli.md#upgrade (the tag
-// without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this test.
-#[tokio::test]
-async fn pre_backup_suffix() {
-    let db = TempDb::new().await;
-    let folder = Folder::new(&db);
-    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
-    let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
-    let chain = with(&extra);
-    let run = async |release: &'static str, n: usize, dry_run: bool| -> Result<MigrateDoc, Error> {
-        let o = Options {
-            files: files(&chain[..CLICKHOUSE.len() + n]),
-            backup: Some(&target),
-            release,
-            dry_run,
-            ..Options::new()
-        };
-        migrations::run(db.store(), &o).await
+    let saved = async |ago: &str| {
+        let sql = format!("UPDATE installation SET saved_at = now() - interval '{ago}'");
+        db.postgres().batch_execute(&sql).await.unwrap();
     };
     let state = async || {
+        let pg = pg_ledger(&db).await;
         (
             ch_ledger(&db).await,
-            pg_ledger(&db).await,
+            pg,
             tables(&db).await,
-            announce_rows(&db).await,
+            announcement(&db).await,
         )
     };
-    db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), '{}', 0, [])")
-        .execute()
-        .await
-        .unwrap();
-
-    // a. Only the tag with the suffix: refused, nothing written.
-    folder.manifest(
-        "2026-12-18T0900Z",
-        &manifest("2026-12-18T0900Z", Some("pre-0.2.0-next")),
-    );
     let before = state().await;
-    let e = run("0.2.0-next", 1, false).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    assert!(
-        e.to_string()
-            .contains("run bigbrotr backup run --tag pre-0.2.0 first"),
-        "{e}"
-    );
-    assert!(
-        matches!(&e, Error::MigrateRefused { fix, .. } if fix.starts_with("bigbrotr backup run --tag pre-0.2.0;")),
-        "{e}"
-    );
-    assert_eq!(state().await, before);
-    let plan = run("0.2.0-next", 1, true).await.unwrap();
-    assert_eq!(
-        (plan.backup.result, plan.backup.tag.as_str()),
-        (BackupResult::Missing, "pre-0.2.0")
-    );
-
-    // b. The tag without the suffix: found, and the migration applies.
-    folder.manifest(
-        "2026-12-18T1000Z",
-        &manifest("2026-12-18T1000Z", Some("pre-0.2.0")),
-    );
-    let plan = run("0.2.0-next", 1, true).await.unwrap();
-    assert_eq!(
-        (
-            plan.backup.result,
-            plan.backup.tag.as_str(),
-            plan.backup.id.as_deref()
-        ),
-        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
-    );
-    assert_eq!(state().await, before, "--dry-run writes nothing");
-    let doc = run("0.2.0-next", 1, false).await.unwrap();
+    for of_old in [false, true] {
+        if of_old {
+            saved("25 hours").await;
+        }
+        let e = run(2, target()).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        assert!(
+            matches!(&e, Error::MigrateRefused { fix, .. }
+                if fix.contains("bigbrotr backup now") && fix.contains("--no-backup")),
+            "{e}"
+        );
+        let dry = Options {
+            dry_run: true,
+            ..target()
+        };
+        let plan = run(2, dry).await.unwrap().backup;
+        assert_eq!(
+            (plan.result, plan.saved_ms.is_some()),
+            (BackupResult::Missing, of_old)
+        );
+        assert_eq!(state().await, before);
+    }
+    let doc = run(2, Options::new()).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::NoTarget);
+    let without = Options {
+        no_backup: true,
+        ..target()
+    };
+    let doc = run(3, without).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Skipped);
+    saved("23 hours").await;
+    let doc = run(4, target()).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::Found);
-    assert_eq!(
-        doc.applied
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>(),
-        ["probe"]
-    );
-    assert!(has_table(&db, "probe").await);
-
-    // c. A version with two dashes: the part before the first one.
-    folder.manifest(
-        "2026-12-18T1100Z",
-        &manifest("2026-12-18T1100Z", Some("pre-0.2.0-rc")),
-    );
-    let plan = run("0.2.0-rc-1", 2, true).await.unwrap();
-    assert_eq!(
-        (
-            plan.backup.result,
-            plan.backup.tag.as_str(),
-            plan.backup.id.as_deref()
-        ),
-        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
-    );
-    let doc = run("0.2.0-rc-1", 2, false).await.unwrap();
-    assert_eq!(
-        doc.applied
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>(),
-        ["probe_two"]
-    );
+    assert_eq!(doc.applied[0].name, "probe_four");
 }
 
 // Property: a ledger row whose SHA-256 differs from the file makes migrate exit 2 with a message that names the

@@ -25,10 +25,9 @@ use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
-use bigbrotr_store::ops::backup::verify;
-use bigbrotr_store::ops::doctor;
 use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
+use bigbrotr_store::pg::rows::installation::LastSaved;
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, Samples, hour_of};
@@ -38,8 +37,7 @@ use tokio::task::JoinHandle;
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
-    self, BACKUP_LATE_MS, BACKUP_STANDS_MS, Backup, Behind, Beside, Busy, Change, Evaluation,
-    Inputs, Previous, RelayDown,
+    self, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown,
 };
 use crate::config::FromKeys;
 use crate::date::unix_ms;
@@ -70,7 +68,7 @@ pub(crate) struct Maintain<'a> {
     /// The canonical URLs of an explicit `[collect] relays` list; `None` without one.
     pub(crate) listed: Option<BTreeSet<String>>,
     /// The kind of the backup target (`Address::kind`; `unknown` for a value that names none); `None` with no target:
-    /// the backup rules do not exist.
+    /// the rule `BackupLate` does not exist.
     pub(crate) target: Option<&'static str>,
     pub(crate) disk_free_min: DiskFreeMin,
     /// The free-space thresholds of the last evaluation; `None` before one that had the row of a governor.
@@ -595,37 +593,23 @@ impl Maintain<'_> {
         Ok(())
     }
 
-    /// The facts of the backup rules at `now`; `None` without a target.
+    /// What `BackupLate` judges at `now`; `None` without a target.
     async fn backup(&mut self, now: SystemTime) -> Result<Option<Backup>, Error> {
         if self.target.is_none() {
             return Ok(None);
         }
-        if let Err(e) = self.coordination.backup_target_seen(now).await {
-            tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
-        }
-        let facts = self.coordination.backup_facts(now).await?;
-        self.work.backed_up(facts.done_at);
-        if let Some(done_at) = facts.done_at {
-            let seconds = unix_ms(done_at).div_euclid(1_000);
+        let last = self.coordination.last_saved(now).await?;
+        let (since, none_done) = match last {
+            LastSaved::State(at) => (at, false),
+            LastSaved::Target(at) => (at, true),
+        };
+        if !none_done {
+            let seconds = unix_ms(since).div_euclid(1_000);
             self.courier.metrics.last_backup.set(seconds);
         }
-        let from_ms = facts.done_at.or(facts.target_at).map(unix_ms);
-        // A run that began after the alert was due is a new try: it says nothing of the end of the fault.
-        let in_time = from_ms
-            .zip(facts.began_ms)
-            .is_some_and(|(from_ms, began_ms)| began_ms.saturating_sub(from_ms) <= BACKUP_LATE_MS);
         Ok(Some(Backup {
-            age_ms: from_ms.map(|from_ms| unix_ms(now).saturating_sub(from_ms)),
-            none_done: facts.done_at.is_none(),
-            moves: in_time
-                && facts.moved_ms.is_some_and(|at_ms| {
-                    unix_ms(now).abs_diff(at_ms) <= BACKUP_STANDS_MS.unsigned_abs()
-                }),
-            chain_bad: Some(facts.bad_chains),
-            record_bad: facts.record_bad,
-            late_proof: facts
-                .cycle
-                .and_then(|cycle| verify::late(&cycle, unix_ms(now))),
+            age_ms: unix_ms(now).saturating_sub(unix_ms(since)),
+            none_done,
         }))
     }
 
@@ -770,7 +754,7 @@ impl Maintain<'_> {
             map_broken,
             hosts,
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
-            record_parts_broken: match engine.of(doctor::broken_parts(self.store)).await {
+            record_parts_broken: match engine.of(repair::lost_parts(self.store)).await {
                 Some(Ok(n)) => Some(n),
                 Some(Err(e)) => {
                     tracing::warn!(error = %e, "the broken parts were not read; the next tick reads them");

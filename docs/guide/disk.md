@@ -77,8 +77,7 @@ docker compose up -d
 ./bigbrotr doctor
 ```
 
-`doctor` compares the parts of the database with the list of before the move. When it says that the record is whole,
-delete the old folder `data/` by hand.
+When `doctor` says that the record is whole, delete the old folder `data/` by hand.
 
-To go to another host, use a backup: `./bigbrotr backup run --tag move`, then `docker compose down` here, then
-[Restore](restore.md) there. Its last step turns the backups on for the new host.
+To go to another host, use a backup: `docker compose stop collect census`, `./bigbrotr backup now`, then `docker compose down`
+here, then [Restore](restore.md) there.

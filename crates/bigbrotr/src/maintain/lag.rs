@@ -76,11 +76,11 @@ impl Lag {
         let now_ms = unix_ms(now);
         let tables = day::tables_of_insert_days();
         let jobs = OF_STATISTICS.map(|(row, _)| row);
-        let done = coordination.jobs_done(&tables, &jobs, now).await?;
+        let done = coordination.jobs_done(&tables, &jobs).await?;
         let waits = done.waits_since.map_or(0, |since| now_ms - since);
         self.set(COMPACT, Some(waits));
-        let backup = done.backup.filter(|_| target);
-        self.set(BACKUP, backup.map(|at| now_ms - unix_ms(at)));
+        let saved = done.saved.filter(|_| target);
+        self.set(BACKUP, saved.map(|at| now_ms - unix_ms(at)));
         let for_ms = |since: SystemTime| now_ms - unix_ms(since);
         let mut behind = Behind {
             statistics_ms: 0,

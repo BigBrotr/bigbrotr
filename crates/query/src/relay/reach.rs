@@ -105,7 +105,6 @@ fn why_cut_short(reason: &str) -> &'static str {
         "turn-ended" => "its time was over, it goes on later",
         "our-limit" => "a limit of this installation",
         "program-stopped" => "this installation was stopped",
-        "lost-in-restore" => "lost when a backup was restored",
         "auth-required" | "restricted" | "http-401" => "the relay asked for auth",
         "payment-required" | "http-402" => "the relay asked for payment",
         "rate-limited" | "http-429" | "http-503" => "too many requests, says the relay",

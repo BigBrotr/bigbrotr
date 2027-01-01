@@ -107,7 +107,7 @@ pub struct SqlCmd {
     /// Print what the statement would read and the limits of reader, and do not run it
     #[arg(long, requires = "statement", conflicts_with = "out")]
     pub dry_run: bool,
-    /// The folder of the secret file `ch_reader`: the one of `restore` (`BIGBROTR_SECRETS_DIR`).
+    /// The folder of the secret file `ch_reader`: `BIGBROTR_SECRETS_DIR`.
     #[arg(skip = crate::ops::Facts::default().secrets)]
     pub secrets: PathBuf,
 }

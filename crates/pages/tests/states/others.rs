@@ -483,9 +483,6 @@ fn installation() -> Installation {
         backup: Some(Backup {
             last_at: Some(NOW - 155_000),
             goes_to: Date::new(2026, 12, 29),
-            was_checked: true,
-            failed_at: Some(NOW - 25_000),
-            failed_why: Some("access denied (403)".into()),
             size: Some(268 * GB),
             outside_this_machine: true,
             target: None,
@@ -541,7 +538,7 @@ fn for_operator() -> Installation {
                 title: "Backup refused".into(),
                 words: "The target answers 403: the key is not taken any more. Put a new one in secrets/backup_credentials, then:".into(),
                 since: Some(NOW - 25_000),
-                commands: vec!["bigbrotr backup run".into()],
+                commands: vec!["bigbrotr backup now".into()],
             }],
             readers: Some(Readers { pages: 41_204, api: 18_402, refused: 212, searches: 2_204 }),
             tokens: list(2, vec![token("operator", "everything", Some(NOW)), token("study", "SQL", None)]),
@@ -615,9 +612,6 @@ fn small_installation() -> Installation {
         backup: Some(Backup {
             last_at: None,
             goes_to: None,
-            was_checked: false,
-            failed_at: None,
-            failed_why: None,
             size: None,
             outside_this_machine: false,
             target: None,

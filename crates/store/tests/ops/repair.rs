@@ -8,10 +8,11 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk_sync::SYNCED;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError};
-use bigbrotr_store::ops::doctor::broken_parts;
 use bigbrotr_store::ops::rebuild as whole;
 use bigbrotr_store::ops::repair;
+use bigbrotr_store::ops::repair::lost_parts;
 use bigbrotr_store::ops::{Hooks, check_day};
+use bigbrotr_store::save::{self, Mended, Month};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 
 use super::compact::ROOM;
@@ -79,7 +80,7 @@ async fn a_stop_of_clickhouse_alone_loses_nothing() {
         }
         let check = repair::run(&store, &boot, None, now).await.unwrap();
         assert_eq!((check.cut, check.queued), (vec![], vec![]), "{stop}");
-        assert_eq!(broken_parts(&store).await.unwrap(), 0, "{stop}");
+        assert_eq!(lost_parts(&store).await.unwrap(), 0, "{stop}");
     }
 }
 
@@ -231,7 +232,7 @@ async fn a_part_that_a_stop_cut_is_removed() {
         );
         assert_eq!(aside(&db).await.len(), if lost { 2 } else { 0 }, "{case}");
         assert_eq!(
-            broken_parts(db.store()).await.unwrap(),
+            lost_parts(db.store()).await.unwrap(),
             u64::from(lost),
             "{case}"
         );
@@ -263,7 +264,7 @@ async fn a_part_set_aside_after_the_check_is_judged_by_the_boot() {
         for table in ["events", "tags"] {
             break_a_part(&db, table).await;
         }
-        assert_eq!(broken_parts(db.store()).await.unwrap(), u64::from(lost));
+        assert_eq!(lost_parts(db.store()).await.unwrap(), u64::from(lost));
         let check = tick().await;
         let rebuilds: &[&str] = if lost { &["rebuild:tags"] } else { &[] };
         assert_eq!(check.queued, rebuilds, "{epoch}");
@@ -412,6 +413,36 @@ async fn broken_derived_part() {
     assert_eq!(states(&db, Locator::Tags).await, ok("ok"));
 }
 
+// Property: a part of the record that the engine set aside goes only once its month is whole again. Of one that no copy can
+// make whole it stays, and counts as lost, and the month is not mended again for it, but for the next part that it loses.
+// Source of truth: the parts that this test breaks, with no target that has a copy of them.
+#[tokio::test]
+async fn a_lost_part_stays_until_its_month_is_whole() {
+    let db = TempDb::new().await;
+    let month = Month {
+        table: "events",
+        partition: 202_412,
+    };
+    let lost = async || {
+        let months = repair::lost_months(db.store()).await.unwrap();
+        (months, lost_parts(db.store()).await.unwrap())
+    };
+    commit(&db, 1, &synthetic_at(6, BASE), D).await;
+    assert_eq!(lost().await, (vec![], 0));
+    break_a_part(&db, "events").await;
+    assert_eq!(lost().await, (vec![month], 1));
+    let came = save::mend(db.store(), None, month).await.unwrap();
+    assert_eq!(came, Mended::InPart);
+    repair::kept(db.store(), month).await.unwrap();
+    assert_eq!(lost().await, (vec![], 1));
+
+    commit(&db, 2, &synthetic_at(6, BASE + 100), D).await;
+    break_a_part(&db, "events").await;
+    assert_eq!(lost().await, (vec![month], 2));
+    repair::mended(db.store(), month).await.unwrap();
+    assert_eq!(lost().await, (vec![], 0));
+}
+
 // Property (#2744): after a start, a broken part of a statistics table queues its rebuild and leaves its state
 // `rebuilding` in both engines, with the last day that it had, by which its rebuild copies the rows of a removed month;
 // the row of another table stays, and a table with no row gets none. That of a table that a step fills queues nothing:
@@ -470,6 +501,23 @@ async fn broken_statistics_part() {
     assert_eq!(copied, ["write_relay_span 20000 rebuilding"]);
 }
 
+/// The run `run` of the ranking, which converged, with two keys in `rank`, as the ranking job leaves it.
+async fn ranking_run(db: &TempDb, run: u32) {
+    let of_the_run = format!(
+        "INSERT INTO rank_runs SELECT {run}, 20800, '2026-12-13 02:00:00.000', '2026-12-13 02:00:1{run}.500', \
+         [unhex(repeat('01', 32)), unhex(repeat('02', 32))], unhex(repeat('ee', 32)), 1, 3, 2, 1, 4, 1, 80, 0.5, \
+         1, 2, 0.625, unhex(repeat('00', 32))"
+    );
+    let keys = format!(
+        "INSERT INTO rank SELECT {run}, number, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
+         number + 1, {run}, 77, 3, 2, 1, 1, 4 FROM numbers(2)",
+        n = 1 + run % 2
+    );
+    for sql in [of_the_run, keys] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
 // Property: a run of the ranking that lost a part, in one table or in both, loses its keys and its follows whole and is
 // named once; its row in `rank_runs` and the other run stay, and no rebuild is queued, as none makes them. The next start
 // meets the same broken parts and does nothing. Source of truth: docs/spec/data.md#unclean-stop, step 2, the rows
@@ -480,7 +528,7 @@ async fn broken_part_of_a_run() {
     let now = at(noon(D));
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
     for run in [1, 2, 3] {
-        super::backup::ranking_run(&db, run, true).await;
+        ranking_run(&db, run).await;
         let edge = format!("INSERT INTO rank_edges VALUES ({run}, 0, 1)");
         db.clickhouse().query(&edge).execute().await.unwrap();
     }

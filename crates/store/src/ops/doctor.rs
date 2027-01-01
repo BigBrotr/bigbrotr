@@ -5,10 +5,8 @@
 //! day. Without `--full` each read has a bound, and over it `doctor` reads a part and names it
 //! (docs/spec/cli.md#doctor-bound).
 
-mod backup;
 mod day;
 mod open;
-mod parts;
 mod probe;
 
 use std::collections::HashSet;
@@ -20,18 +18,16 @@ use bigbrotr_core::service::{self, Service};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub(super) use day::without_copy_from;
 use day::{CHECKS, Days, Limits};
 pub use day::{Day, closed_days, is_closed, last_closed, last_removal, put_checks, unread_folder};
 pub use open::InvariantsPart;
-pub use parts::{Parts, broken_parts};
 pub use probe::{DiskSpeed, DiskState, HostProbe, MemoryRoom, ProcessorSpeed};
 
 use super::apply_steps;
 use super::progress::{self, Bar};
-use super::prune::{Run, kept};
+use super::prune::Run;
 use super::stop::Stop;
-use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
+use super::{Facts, PER_PARTITION, rebuild, repair};
 use crate::applied::{self, Applied, File};
 use crate::calendar;
 use crate::canon;
@@ -47,6 +43,7 @@ use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::role_status;
+use crate::save;
 use crate::writer::live_journals;
 use crate::writer::{Lane, Lanes};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
@@ -79,11 +76,6 @@ pub struct DoctorDoc {
     pub data: Option<Data>,
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
-    // docs/spec/data.md#prune-kept.
-    /// The events that a restore left without a copy, as the backup had lost it: `events_without_copy` counts none of
-    /// them. Absent when there is none, and while a migration is pending.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub events_left_by_restore: Option<u64>,
     /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on
     /// the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
     /// record.
@@ -100,16 +92,10 @@ pub struct DoctorDoc {
     /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_parts: Option<u64>,
-    /// The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parts: Option<Parts>,
     pub disk: DiskFree,
     /// The speed of this host against the need of the configured relays; only with `--probe`, which measures it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe: Option<HostProbe>,
-    /// Absent with no backup target.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub backup: Option<BackupState>,
     /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<Vec<SetupGap>>,
@@ -277,39 +263,12 @@ pub struct DiskFree {
     /// Below it every live subscription closes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_guard_bytes: Option<u64>,
-    /// Below it history, rebuilds, compaction and `backup verify` stop.
+    /// Below it history, rebuilds and compaction stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_guard_bytes: Option<u64>,
     /// How the rows of an epoch come onto the disk; absent while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch_sync: Option<EpochSync>,
-}
-
-// docs/spec/deploy.md#backup-verify.
-/// The backup at its target and the `backup verify` cycle; absent with no target.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct BackupState {
-    /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
-    pub target: String,
-    /// The start of the newest complete backup, to the minute of its id; `null` with none.
-    pub last_ok_ms: Option<i64>,
-    /// The daily proof of the newest backup.
-    pub verify: VerifyState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct VerifyState {
-    /// The partitions of the newest backup proven in the current cycle, and all its partitions.
-    pub cycle_done: u64,
-    /// The partitions of the newest backup.
-    pub cycle_total: u64,
-    /// The newest failed proof; `null` with none.
-    pub last_failure_ms: Option<i64>,
-    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
-    /// a later one. `null` while a partition has no passed proof.
-    pub last_proven_ms: Option<i64>,
-    /// The partitions of the newest backup with no passed proof.
-    pub unproven: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -353,9 +312,6 @@ pub struct Summary {
 
 /// A finding names at most this many stored insert days one by one.
 const STORED_DAYS_NAMED: usize = 5;
-/// The fix of the two invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
-pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
-const RECONCILE_AGAIN: &str = "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
 const REPORT: &str = "bigbrotr doctor --report > report.json: open an issue and attach the file";
 
@@ -373,12 +329,10 @@ pub struct Args {
     /// The ClickHouse share of `[resources] memory` in bytes, which sets the memory limit of the reads of the record
     /// checks (`day::memory`); `None` with no checked configuration file.
     pub clickhouse_share: Option<u64>,
-    /// The backup target, or the error that reading it gave; `None` with no target.
-    pub target: Option<Result<crate::ops::backup::target::Target, Error>>,
 }
 
 impl Args {
-    /// The run of a test: today, no `--full`, `disk_free_min` "auto", no ClickHouse share, no backup target, and
+    /// The run of a test: today, no `--full`, `disk_free_min` "auto", no ClickHouse share, and
     /// `wait` in place of `ACK_WAIT`, so a test takes the bound away, or reaches it, with no wall clock.
     #[cfg(feature = "testkit")]
     pub fn waiting(wait: Duration) -> Args {
@@ -390,13 +344,12 @@ impl Args {
             sample: Duration::from_secs(3_600),
             disk_free_min: Some(disk::DiskFreeMin::Auto),
             clickhouse_share: None,
-            target: None,
         }
     }
 }
 
 /// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the ClickHouse share of
-/// the checked configuration file, the backup target, and what stands in front of serve.
+/// the checked configuration file, and what stands in front of serve.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
     let mut doc = check(
         store,
@@ -408,10 +361,6 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             sample: open::TIME,
             disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
             clickhouse_share: facts.config.as_ref().map(|c| c.clickhouse_share),
-            target: match facts.target() {
-                Err(Error::NoBackupTarget) => None,
-                read => Some(read),
-            },
         },
     )
     .await?;
@@ -500,8 +449,6 @@ struct Record {
     invariants: Invariants,
     /// The part of the open days that was checked, when not all of them were.
     part: Option<InvariantsPart>,
-    /// The events that a restore left with no copy (`prune::kept`).
-    kept: u64,
     checked_to: Option<Day>,
     /// The closed days with no stored check, oldest first.
     not_checked: Vec<Day>,
@@ -514,7 +461,6 @@ struct Record {
     detached: u64,
     /// The error code with which the relay map did not load.
     map_failed: Option<String>,
-    parts: Option<Parts>,
     prune: Option<Run>,
     /// The locators that lack rows of stored events until their whole rebuild ends (`rebuild::due`).
     incomplete: Vec<Locator>,
@@ -534,7 +480,6 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         sample,
         disk_free_min,
         clickhouse_share,
-        target,
     } = args;
     let engines = engines(store).await?;
     let pending = migrations::migrate(store, Mode::Check).await?;
@@ -557,10 +502,8 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             Checked::Every => (None, Vec::new()),
             Checked::Open { stored, left, .. } => (stored, left),
         };
-        let kept = kept::count(&limits.client(store.clickhouse())).await?;
-        let detached = broken_parts(store).await?;
+        let detached = repair::lost_parts(store).await?;
         let map_failed = canon::failure(store).await?;
-        let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
         let incomplete = rebuild::due(store.postgres()).await?;
         let cut_blocks = open_epoch::left_by_imports(store.postgres()).await?;
@@ -569,7 +512,6 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             data,
             invariants,
             part: found.part,
-            kept,
             checked_to,
             not_checked,
             stored_days,
@@ -577,7 +519,6 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             unread: found.unread,
             detached,
             map_failed,
-            parts,
             prune: after.or(before),
             incomplete,
             cut_blocks,
@@ -586,20 +527,13 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
     } else {
         None
     };
-    let restoring = match restore::marked(store.postgres()).await? {
-        Some(id) => Some((id, lock::held(store.postgres(), &lock::Key::BACKUP).await?)),
-        None => None,
-    };
+    let restoring = save::is_restoring(store).await?;
     let volume = disk::volume(store).await?;
     let guards = match disk_free_min {
         Some(min) => Some(disk::thresholds(
             min.value(volume, &disk::partitions(store).await?),
         )),
         None => None,
-    };
-    let backup = match target {
-        None => None,
-        Some(target) => Some(backup::read(store, target).await),
     };
     Ok(DoctorDoc::new(
         engines,
@@ -614,7 +548,6 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             history_guard_bytes: guards.as_ref().map(|g| g.history),
             epoch_sync: EpochSync::read(store.clickhouse()).await?,
         },
-        backup,
     ))
 }
 
@@ -707,36 +640,18 @@ impl DoctorDoc {
         engines: Engines,
         schema: Schemas,
         record: Option<Record>,
-        // The backup of the mark `restore_mark`, and whether its restore runs now.
-        restoring: Option<(String, bool)>,
+        restoring: bool,
         disk: DiskFree,
-        backup: Option<backup::Read>,
     ) -> DoctorDoc {
         let mut findings = schema.findings();
         let mut checks = 4;
-        let backup = backup.map(|read| {
-            checks += 1;
-            findings.extend(read.finding);
-            read.state
-        });
-        match &restoring {
-            Some((id, true)) => findings.push(Finding {
+        if restoring {
+            findings.push(Finding {
                 key: "data".to_owned(),
                 severity: Severity::Warning,
-                detail: restore::running(id),
-                fix: vec!["wait for its end, then run doctor again".to_owned()],
-            }),
-            // The record is whole by none of the checks below: a partition that was not restored leaves no trace in it.
-            Some((id, false)) => {
-                checks += 1;
-                findings.push(Finding {
-                    key: "data".to_owned(),
-                    severity: Severity::Problem,
-                    detail: restore::stopped(id),
-                    fix: vec![restore::AGAIN.to_owned()],
-                });
-            }
-            None => {}
+                detail: "a restore goes on: a part of the record is not here yet".to_owned(),
+                fix: vec![Service::Maintain.start(), "bigbrotr backup".to_owned()],
+            });
         }
         let running = record.as_ref().and_then(|r| r.prune.clone());
         if let Some(run) = &running {
@@ -751,7 +666,7 @@ impl DoctorDoc {
             });
         }
         if let Some(r) = &record {
-            checks += 7 + u32::from(r.parts.is_some()) + u32::from(r.map_failed.is_some());
+            checks += 7 + u32::from(r.map_failed.is_some());
             for invariant in Invariant::ALL {
                 let n = r.invariants.get(invariant);
                 // A prune removes the rows that point to an event before the event: between its steps the two
@@ -864,24 +779,7 @@ impl DoctorDoc {
                         r.detached
                     ),
                     fix: vec![
-                        "delete nothing; if the rows matter, restore into a new data folder: bigbrotr restore"
-                            .to_owned(),
-                        REPORT.to_owned(),
-                    ],
-                });
-            }
-            if let Some(p) = r.parts.as_ref().filter(|p| p.uncovered > 0) {
-                findings.push(Finding {
-                    key: "parts.uncovered".to_owned(),
-                    severity: Severity::Problem,
-                    detail: format!(
-                        "{} block ranges of the part snapshot of {} lie in no active part: a part was lost in a move",
-                        p.uncovered, calendar::utc(p.snapshot_ms)
-                    ),
-                    fix: vec![
-                        "delete nothing; after a move, compare the folders: rsync -aHAXn --itemize-changes <old>/ <new>/"
-                            .to_owned(),
-                        "else restore into a new data folder: bigbrotr restore".to_owned(),
+                        Service::Maintain.start(),
                         REPORT.to_owned(),
                     ],
                 });
@@ -899,19 +797,16 @@ impl DoctorDoc {
                 to: day::date(*last),
             })
         });
-        let (data, invariants, part, kept, invariants_checked_to, detached_parts, parts) =
-            match record {
-                Some(r) => (
-                    Some(r.data),
-                    Some(r.invariants),
-                    r.part,
-                    (r.kept > 0).then_some(r.kept),
-                    r.checked_to.map(day::date),
-                    Some(r.detached),
-                    r.parts,
-                ),
-                None => (None, None, None, None, None, None, None),
-            };
+        let (data, invariants, part, invariants_checked_to, detached_parts) = match record {
+            Some(r) => (
+                Some(r.data),
+                Some(r.invariants),
+                r.part,
+                r.checked_to.map(day::date),
+                Some(r.detached),
+            ),
+            None => (None, None, None, None, None),
+        };
         DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
@@ -923,15 +818,12 @@ impl DoctorDoc {
             schema,
             data,
             invariants,
-            events_left_by_restore: kept,
             invariants_checked_to,
             invariants_not_checked,
             invariants_part: part,
             detached_parts,
-            parts,
             disk,
             probe: None,
-            backup,
             setup: None,
             wrong_folders: None,
             prune: running.map(|r| PruneInProgress {
@@ -1030,13 +922,13 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
             format!(
                 "{n} relays are cited by record rows and have no copy in the ClickHouse table relays"
             ),
-            &[RECONCILE, RECONCILE_AGAIN][..],
+            &[REPORT][..],
         ),
         Invariant::IdentitySequencesBehindData => (
             format!(
                 "{n} PostgreSQL sequences give an id that ClickHouse already holds, so an id can be used twice"
             ),
-            &[RECONCILE, RECONCILE_AGAIN][..],
+            &[REPORT][..],
         ),
     };
     let detail = match days {
@@ -1098,8 +990,8 @@ impl Schemas {
         }
     }
 
-    /// One problem per engine whose schema is behind this binary. `scrub` and `reconcile` give the same and run
-    /// nothing (docs/spec/cli.md#short-commands).
+    /// One problem per engine whose schema is behind this binary. Each other command of the record
+    /// gives the same and runs nothing.
     pub(crate) fn findings(&self) -> Vec<Finding> {
         // A schema that is behind has no file of this binary beside it either: one problem says it.
         let is_beside = self.clickhouse.applied == self.clickhouse.expected;
@@ -1323,10 +1215,18 @@ async fn invariants(
     Ok((invariants, [copies_days, events_days], found))
 }
 
-/// The highest number of an import, with or without the read of every copy.
+/// The highest number of an import that the record names, with or without the read of every copy. Of one that
+/// `prune --import` removed only the `prune_log` row is left.
 async fn import_max(ch: &Client, copies: bool, limits: Limits) -> Result<u16, Error> {
-    let highest = reconcile::highest_import(copies);
-    ch.query(&limits.on(&format!("SELECT {highest}")))
+    let copies = match copies {
+        true => "UNION ALL SELECT max(import_id) FROM copy_changes ",
+        false => "",
+    };
+    let highest = format!(
+        "SELECT assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {copies}\
+         UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) FROM prune_log WHERE what = 'import')))"
+    );
+    ch.query(&limits.on(&highest))
         .fetch_one()
         .await
         .map_err(ch_error("read the highest import"))

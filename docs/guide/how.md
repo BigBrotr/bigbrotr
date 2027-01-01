@@ -9,7 +9,7 @@ BigBrotr is one program that runs in four roles, and two databases, on one machi
 | `collect` | holds a connection to each relay, takes the new events as they come, and reads the past from the newest day backwards |
 | `census` | checks the relays: are they up, how fast do they answer, what do they say about themselves; and it finds new ones |
 | `serve` | gives the pages, the HTTP API, and the archive to other Nostr programs; it reads and never changes the record |
-| `maintain` | counts each day when it has closed, makes the backups and checks them, and sends you a message when something is wrong |
+| `maintain` | counts each day when it has closed, makes the backups, and sends you a message when something is wrong |
 
 **ClickHouse holds the record:** each event once, and beside it one row for each relay that gave it, with the first time and
 the way it came. **PostgreSQL holds the work in progress:** the list of relays, and how far each one has been read.

@@ -33,12 +33,11 @@ sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/usb/bigbrotr-backups
 sed -i 's|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file:///mnt/usb/bigbrotr-backups|' .env
 ./bigbrotr config env
 docker compose up -d
-./bigbrotr status backup
+./bigbrotr backup now
 ```
 
 `config env` can say that the folder is not mounted here, and print a `sudo install` line: the first command of the
-block has done that. The first backup starts by itself within a minute, and `status backup` says when it has ended: look
-again when it still says that there is none.
+block has done that. The last command makes the first backup, which is as large as the data; without it the next night does.
 
 A folder on the disk of the data is refused: it would be lost with the data.
 
@@ -51,14 +50,14 @@ BIGBROTR_BACKUP_URL=s3://my-bucket/bigbrotr?endpoint=https://s3.example.com&regi
 
 Then write the key id and the secret, on one line with a space between them, into the file `secrets/backup_credentials`:
 `umask 077`, then `cat > secrets/backup_credentials`, paste the line, press Enter, then Ctrl-D. A secret file that others
-can read is refused. Go on with `config env` as above. Give this key access to the backup bucket only: ClickHouse keeps it
-in the data folder.
+can read is refused. Go on with `config env` as above. Give this key access to the backup bucket only.
 
-One target belongs to one installation. The backup of a second one there is refused, because each would delete the old
-backups of the other. `./bigbrotr status` says `backup off` while each backup is refused, as [after a
-restore](restore.md#take-over), and `./bigbrotr status backup` says why.
+More than one installation can share a target: each has a folder of its own there.
 
-From now on there is a backup every day ([Backup](backup.md)).
+To change the target later, write the new line and make a whole backup there with `./bigbrotr backup now --all`. Without it the
+night refuses the new one, as a disk that is not mounted looks the same.
+
+From now on there is a backup every night ([Backup](backup.md)).
 
 ## Messages when something is wrong { #notify }
 

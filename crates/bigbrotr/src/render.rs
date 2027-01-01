@@ -8,7 +8,6 @@ use bigbrotr_core::doc::ProblemDoc;
 
 use crate::cli::Style;
 
-pub(crate) mod backup;
 pub(crate) mod census;
 pub(crate) mod checked;
 mod config;

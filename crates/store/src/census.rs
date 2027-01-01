@@ -288,7 +288,7 @@ impl Store {
     /// `relay_state_log` rows before its `rounds` row, and the PostgreSQL row of a change before its ClickHouse copy,
     /// so a census that stopped in a round leaves its number in one of them. Read: `rounds`; the census rows of
     /// `checks` (`method` below 128) from the `started` of the newest `rounds` row on, or all of them with no `rounds`
-    /// row; the `relay_state_log` of PostgreSQL; and its ClickHouse copy, for a PostgreSQL that `reconcile` rebuilt.
+    /// row; the `relay_state_log` of PostgreSQL; and its ClickHouse copy, for a PostgreSQL that came back from an earlier night.
     /// The census reads it after `census_lock`, which stopped every insert of an earlier census, so no row of an
     /// earlier round lands after this read.
     pub async fn last_round(&self) -> Result<u32, Error> {

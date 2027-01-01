@@ -84,8 +84,7 @@ async fn check(db: &TempDb, day: Day) {
             Invariant::EventsWithoutCopy,
             format!(
                 "SELECT uniqExact(created_at, id) FROM events WHERE insert_day = {day} \
-                   AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes) \
-                   AND (insert_day, created_at, id) NOT IN (SELECT insert_day, created_at, id FROM prune_kept)"
+                   AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes)"
             ),
         ),
     ] {

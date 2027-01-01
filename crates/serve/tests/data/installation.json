@@ -1,14 +1,11 @@
 {
   "as_of": 1798750691,
   "backup": {
-    "failed_at": null,
-    "failed_why": null,
     "goes_to": null,
     "last_at": null,
     "outside_this_machine": false,
     "size": null,
-    "target": null,
-    "was_checked": false
+    "target": null
   },
   "contact": null,
   "copies": null,

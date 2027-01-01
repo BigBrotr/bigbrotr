@@ -38,7 +38,7 @@ impl Stop {
         }
     }
 
-    /// `scrub` and `doctor --full`.
+    /// `doctor --full`.
     pub fn read_only() -> Stop {
         Stop::safe("it writes nothing")
     }

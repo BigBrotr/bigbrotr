@@ -134,9 +134,6 @@ pub struct Backup {
     #[serde(serialize_with = "crate::shape::some_day")]
     #[schemars(with = "Option<String>")]
     pub goes_to: Option<Date>,
-    pub was_checked: bool,
-    pub failed_at: Option<u64>,
-    pub failed_why: Option<String>,
     pub size: Option<u64>,
     pub outside_this_machine: bool,
     /// Only for the operator.
@@ -635,24 +632,13 @@ fn well(i: &Installation, at: At) -> Vec<Vec<Section>> {
 
 fn backup_facts(b: &Backup, now: u64) -> Vec<Fact> {
     let mut facts = vec![match b.last_at {
-        Some(last) => {
-            let checked = if b.was_checked {
-                "checked"
-            } else {
-                "not checked"
-            };
-            Fact::new("Last copy", say::near(last, now)).more(quiet(checked))
-        }
+        Some(last) => Fact::new("Last copy", say::near(last, now)),
         None => Fact::new("Last copy", "none yet").more(quiet("the first one tonight")),
     }];
     facts.extend(
         b.goes_to
             .map(|day| Fact::new("Goes to", format!("the end of {}", say::day(day)))),
     );
-    facts.extend(b.failed_at.map(|at| {
-        let why = b.failed_why.clone().unwrap_or_default();
-        Fact::new("Last try", care(format!("failed {}", say::near(at, now)))).more(quiet(why))
-    }));
     facts.extend(b.size.map(|size| Fact::new("Size", bytes(size))));
     let place = if b.outside_this_machine {
         text("outside this machine")

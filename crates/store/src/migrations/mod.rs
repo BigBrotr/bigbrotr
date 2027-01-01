@@ -50,7 +50,6 @@ use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;
 use crate::disk_sync::set_form;
-use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
 use crate::pg::rows::collect_stop;
 use crate::reach::NOW;
@@ -226,9 +225,6 @@ const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
 /// belongs to one database, so test databases never wait for each other.
 pub(crate) const LOCK: i64 = 0x6262_6d69_6772_6174;
 
-/// How a run reads its backup target.
-pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
-
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
@@ -238,17 +234,10 @@ pub struct Options<'a> {
     pub dry_run: bool,
     /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
     pub confirm: Option<&'a str>,
-    /// The target of `BIGBROTR_BACKUP_URL`, read only when the backup check needs it, so a target that cannot be read
-    /// fails no run with nothing pending; `None`: no target, so no backup check.
-    pub backup: Option<&'a TargetOf<'a>>,
-    /// `--no-backup`: apply without the backup `pre-<release>`; a rollback is then impossible.
+    /// The installation has a target of backups: a migration wants a backup of the last day.
+    pub has_target: bool,
+    /// `--no-backup`: apply without one; a rollback is then impossible.
     pub no_backup: bool,
-    /// The version of this binary: the backup before its migrations has the tag `pre-<release>`, with no suffix
-    /// (`pre-0.2.0` for `0.2.0-next`).
-    pub release: &'a str,
-    /// `restore` runs the files on empty engines: the `job` rows of the backup say which rewrite is done, so the run
-    /// writes none.
-    pub restore: bool,
     /// The longest wait for the schema lock in exclusive mode.
     pub wait: Duration,
     pub clock: &'a dyn Clock,
@@ -262,10 +251,8 @@ impl Options<'static> {
             kinds: &LINES,
             dry_run: false,
             confirm: None,
-            backup: None,
+            has_target: false,
             no_backup: false,
-            release: env!("CARGO_PKG_VERSION"),
-            restore: false,
             wait: SCHEMA_WAIT,
             clock: &Wall,
         }
@@ -406,9 +393,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     if !o.files.clickhouse.is_empty() {
         kinds::set(store, o.kinds).await?;
     }
-    if !o.restore {
-        rewrite::settle(store, o.files).await?;
-    }
+    rewrite::settle(store, o.files).await?;
     if let Some(m) = confirm {
         rewrite::queue(store, m).await?;
     }

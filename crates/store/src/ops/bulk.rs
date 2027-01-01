@@ -1,8 +1,7 @@
 //! The bulk statements of the operations in the engine, and their cancel when a `migrate` is announced
 //! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
-//! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
-//! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild,
-//! the reads of a scrub, those of a discovery pass (`Store::mentions`), and each statement of
+//! the record in bulk carries a query id of its record database (`Ids`): the reads of a file of a backup, the inserts of
+//! a rebuild, the reads of a discovery pass (`Store::mentions`), and each statement of
 //! `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The `OPTIMIZE`s of compaction have their
 //! ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a
 //! killed maintain), so only an id finds each one.
@@ -24,9 +23,8 @@ const PROFILE: &str = "bb_jobs";
 
 /// `ch` for the `SELECT`s and the `INSERT … SELECT`s of a job: each one runs under the limits of `PROFILE`, or of the
 /// profile that `ch` names (`TempDb::store_limited`). The settings of a client reach the engine in no order, so a
-/// statement with a memory limit of its own names it in its text, which the engine reads last. A `BACKUP`, a `RESTORE`
-/// and an `OPTIMIZE` go on the client of the store: the engine runs them outside the query, where no setting of it
-/// reaches.
+/// statement with a memory limit of its own names it in its text, which the engine reads last. An
+/// `OPTIMIZE` goes on the client of the store: the engine runs it outside the query, where no setting of it reaches.
 pub(crate) fn limited(ch: &Client) -> Client {
     match ch.get_setting("profile") {
         Some(_) => ch.clone(),
@@ -36,7 +34,7 @@ pub(crate) fn limited(ch: &Client) -> Client {
 
 /// The query ids of the bulk statements of one record database: `bulk:<database>:<kind>.<16 hex digits>`, random per
 /// statement. The engine refuses a query with the id of a running one (code 216), and two runs can send the same kind
-/// at once: a `bigbrotr scrub` beside maintain's sample. A kind holds no `:`, so the ids of a database named
+/// at once: a `bigbrotr backup now` beside that of maintain. A kind holds no `:`, so the ids of a database named
 /// `<database>:<more>` are not these.
 #[derive(Clone, Debug)]
 pub(crate) struct Ids {
@@ -189,8 +187,7 @@ impl Store {
 }
 
 /// True when the engine answered that it cancelled the statement (code 394, `QUERY_WAS_CANCELLED`): a `KILL QUERY`,
-/// never a fault of the data. A step that reads a failed `RESTORE` as a damaged piece asks this first, so a cancel never
-/// starts a new base, writes a failed proof or sends another statement.
+/// never a fault of the data.
 pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
     matches!(e, clickhouse::error::Error::BadResponse(text) if text.starts_with("Code: 394."))
 }
@@ -201,7 +198,7 @@ pub(crate) fn cancelled(e: &clickhouse::error::Error) -> bool {
 /// at the kill is cancelled by the next round, and a round that finds none ends the cancel. The run of a cancelled
 /// statement gets the engine's code 394, and the job `locators` then goes on with the next table: the
 /// caller stops its jobs first, and starts none until this returns (docs/spec/deploy.md#upgrade). maintain and
-/// the backup commands are the one user `admin`, so a `bigbrotr backup run` on the same database is cancelled too. A
+/// the backup commands are the one user `admin`, so a `bigbrotr backup now` on the same database is cancelled too. A
 /// statement of another user never is: a user that can choose a query id can neither make this kill its statements nor
 /// keep it running. It needs `SELECT` on `system.processes`, which `admin` has; another user gets the engine's
 /// `ACCESS_DENIED`, never 0. A statement that the engine cannot cancel (`cant_cancel`) is an error that names it, since

@@ -46,9 +46,9 @@ OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+|(?<=toml[: ])[0
                  # The hash of what ClickHouse starts with, which has the sum of each password; the files of it are compared.
                  r"|(?<=BIGBROTR_APPLIED: \")[0-9a-f]{16}\b|(?<= clickhouse:)[0-9a-f]{16}\b"
                  r"|(?<= on )\d{4}-\d\d-\d\d|[\d.]+ GB available|[\d.]+ [GT]B free")
-# restore asks for the id of the backup that it names above the question.
-CONFIRM = re.compile(r"Type the backup id to confirm: $")
-BACKUP = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z")
+# restore asks for the night that it names above the question.
+CONFIRM = re.compile(r"Type the night to confirm: $")
+NIGHT = re.compile(r"night +(\d{4}-\d\d-\d\d)")
 # A command that reads what a person pastes: cat > secrets/notify_url
 PASTED = re.compile(r"cat > (secrets/\w+)")
 # A hang guard for a whole session, never a wait.
@@ -299,7 +299,7 @@ def play(blocks, folder, env, receiver, own, document=None):
         new = said[asked:]
         if CONFIRM.search(new):
             asked = len(said)
-            os.write(terminal, (BACKUP.findall(new)[-1] + "\n").encode())
+            os.write(terminal, (NIGHT.findall(new)[-1] + "\n").encode())
         elif ASKS.search("\n".join(blocks[max(block, 0)][1])) and replies and PROMPT.search(new):
             asked = len(said)
             os.write(terminal, (replies.pop(0) + "\n").encode())

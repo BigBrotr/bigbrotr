@@ -19,13 +19,9 @@ use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::ops::backup::run;
-use bigbrotr_store::ops::backup::verify::{self, Scope};
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
-use bigbrotr_store::ops::prune::{
-    self, Action, Args, HeldDoc, History, KindList, Month, Poorer, PruneDoc,
-};
-use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
+use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, rebuild};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportWriter, PresenceChange, Writer};
 use bigbrotr_store::{Error, Store};
@@ -346,70 +342,23 @@ async fn names_lists_and_requests_outlive_their_month() {
     }
 }
 
-// Property (docs/spec/cli.md#prune): the plan of a prune names the newest complete backup, which holds what goes, until
-// when it stays at least, 35 days after its start, how many of its partitions passed no proof and how many of its parts
-// failed their last one, also when an older backup of them passed; with no backup it names none. The run itself says the same. Source of truth: the manifest at the target, and the partitions proven here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plan_names_the_backup() {
+// Property: the plan of a prune and the run itself say when the last night was saved, which still holds what goes; with none
+// they say nothing. Source of truth: the time written here.
+#[tokio::test]
+async fn a_prune_says_when_the_last_night_was_saved() {
     let (db, _, _) = setup().await;
-    let target = super::backup::target(&db).await;
-    let held = async |dry_run: bool| {
-        let since_m = History::From(m_start());
+    let saved_ms = async |dry_run: bool| {
         let confirm = (!dry_run).then_some(M);
-        let doc = prune::before(db.store(), month(M), since_m, confirm, dry_run).await;
-        doc.unwrap().held
+        let since = History::From(m_start());
+        let doc = prune::before(db.store(), month(M), since, confirm, dry_run).await;
+        doc.unwrap().saved_ms
     };
-    assert_eq!(held(true).await, None);
-
-    let collect = db.store().collect_lock().await.unwrap();
-    let at = super::backup::start();
-    let backup = async |at: i64| {
-        let of = super::backup::plan(at);
-        let id = run(db.store(), &target, of).await.unwrap().id;
-        let m = super::backup::manifest(&target, &id).await;
-        let partitions = u64::try_from(m.tables.len()).unwrap();
-        let held = HeldDoc {
-            id,
-            kept_days: 35,
-            until_ms: (at - at % 60 + 35 * 86_400) * 1000,
-            partitions,
-            unproven: partitions,
-            damaged: 0,
-        };
-        (m, held)
-    };
-    let v = super::verify::v();
-    let passes = async |id: &str| {
-        let all = verify::run(db.store(), &target, Some(id), Scope::All, &v);
-        let all = super::governor::with_go_ahead(&db, &collect, all).await;
-        all.unwrap().into_doc().unwrap().ok
-    };
-    let (_, first) = backup(at).await;
-    assert_eq!(held(true).await, Some(first.clone()));
-    assert!(passes(&first.id).await);
-    let proven = HeldDoc {
-        unproven: 0,
-        ..first
-    };
-    assert_eq!(held(true).await, Some(proven));
-
-    // The new rows of a month that passed on the first backup are damaged in the second.
-    super::backup::insert(&db, super::backup::DEC, 2, 9_000).await;
-    let (m, second) = backup(at + 60).await;
-    let piece = &super::backup::entry(&m, "events", "202412").piece;
-    let file = super::verify::data_file(&target, piece).await;
-    super::verify::damage(&target, &file, |b| b.truncate(b.len() - 9)).await;
-    assert!(!passes(&second.id).await);
-    drop(collect);
-    let damaged = HeldDoc {
-        unproven: 0,
-        damaged: 1,
-        ..second
-    };
+    assert_eq!(saved_ms(true).await, None);
+    let sql = "UPDATE installation SET saved_at = to_timestamp(1796774400)";
+    db.postgres().batch_execute(sql).await.unwrap();
     for dry_run in [true, false] {
-        assert_eq!(held(dry_run).await, Some(damaged.clone()));
+        assert_eq!(saved_ms(dry_run).await, Some(1_796_774_400_000));
     }
-    super::backup::clean(&target).await;
 }
 
 // Property: with `since = "all"`, with a `since` before the month, without `--confirm` outside a dry run, with a
@@ -2124,23 +2073,15 @@ async fn imports(db: &TempDb) -> Vec<u16> {
 // `bb.event_by_id` finds none of them; every row of collect and of import 1 has the
 // checksum that it had, also the events that import 2 saw as well. One `prune_log` row is `done` with the rows removed,
 // no key is left, the touched partitions are marked for compaction, the four locators are queued, and `doctor` exits 0.
-// The `imports` row and the job row of the run are gone, and its number is never given again, also when a restore lost
-// the sequence. The same prune again finds nothing. The next import of the same rows is a new run that stores every
+// The `imports` row and the job row of the run are gone, and its number is never given again. The same prune again
+// finds nothing. The next import of the same rows is a new run that stores every
 // body again. Source of truth: docs/spec/data.md#prune ("One import run"), docs/spec/cli.md#import, the events written
 // here and the checksums before the prune.
 #[tokio::test]
 async fn import_removes_one_run() {
     let (db, one, two) = Box::pin(two_imports()).await;
     let before = checksums(&db).await;
-    compact::snapshot(db.store()).await.unwrap();
-    let snapped = async || -> i64 {
-        let sql = "SELECT count(*) FROM part_snapshot WHERE tbl = 'imports'";
-        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-    };
-    assert!(snapped().await > 0);
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    // A merge of the emptied part is no lost part.
-    assert_eq!(snapped().await, 0);
     assert_eq!(checksums(&db).await, without_two(&before, &two));
     assert_eq!(
         ids_in(&db, "copy_changes", "import_id = 2").await,
@@ -2194,15 +2135,6 @@ async fn import_removes_one_run() {
         (imports(&db).await, import_jobs(&db).await),
         (vec![1], vec!["import:1 done".to_owned()])
     );
-    db.postgres()
-        .batch_execute("SELECT setval('import_id', 1, false)")
-        .await
-        .unwrap();
-    let moved = bigbrotr_store::ops::reconcile::sequences(db.store())
-        .await
-        .unwrap();
-    let moved = moved.iter().find(|m| m.name == "import").unwrap();
-    assert_eq!(moved.to, 3);
     let again = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!((again.id, again.rows), (None, 0));
     let of = again.import.unwrap();
@@ -2365,38 +2297,6 @@ async fn import_that_did_not_end() {
         }
         doctor_clean(&db).await;
     }
-}
-
-// Property: an event of collect that a restore left with no copy stays when an import is removed: one that stopped on its
-// insert day, and one that brought the only copy that it has now. `prune_kept` names it, and nothing else tells it from
-// the events of an import. Source of truth: the event whose copies are deleted here, and its row.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_import_takes_an_event_that_lost_its_copies() {
-    let (db, events, relays) = setup().await;
-    let id = hex::encode(events[0].id.0);
-    for sql in [
-        format!(
-            "INSERT INTO prune_kept SELECT toUInt32(_partition_id), insert_day, created_at, id FROM events WHERE id = unhex('{id}')"
-        ),
-        format!("DELETE FROM copy_changes WHERE id = unhex('{id}')"),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
-    let own = synthetic_at(3, month("2024-12").start_s() + 70_000);
-    let importing = another_store(&db).await;
-    let mut writer = import(&db, &importing, TWO).await;
-    let block = bodies_alone(&own, relays[0]);
-    writer.block(block, |_| Checkpoint::new()).await.unwrap();
-    stopped(&db, TWO, writer, importing).await;
-    let doc = confirmed(db.store(), Action::Import(TWO)).await;
-    assert_eq!(doc.events, Some(3));
-    assert_eq!(ids_in(&db, "events", "1").await, ids(&events));
-
-    let three = NonZeroU16::new(3).unwrap();
-    imported(&db, three, import_block(&events[..1], relays[0])).await;
-    let doc = confirmed(db.store(), Action::Import(three)).await;
-    assert_eq!((doc.events, doc.import.unwrap().copies), (Some(0), 1));
-    assert_eq!(ids_in(&db, "events", "1").await, ids(&events));
 }
 
 // Property (fault injection): an import whose block was cut between its bodies and its acknowledgement is removed whole,

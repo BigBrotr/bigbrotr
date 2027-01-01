@@ -503,68 +503,45 @@ async fn store_body_only(db: &TempDb, e: &Event, level: &str, insert_day: u16) {
         .unwrap();
 }
 
-/// The ways in which a stored body has no copy.
-const NO_COPY: [&str; 2] = [
-    "import cut before its copies",
-    "left without one by a restore",
-];
-
-/// Writes what `case` leaves in the record beside a body of `e` with no copy.
-async fn leave_no_copy(db: &TempDb, case: &str, e: &Event) {
-    if case == NO_COPY[0] {
-        let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
-        db.postgres().batch_execute(job).await.unwrap();
-        return;
-    }
-    let month = "multiIf(c < 1577836800, 0, c >= 2208988800, 1, toYYYYMM(toDateTime(c, 'UTC')))";
-    let sql = format!(
-        "INSERT INTO prune_kept SELECT {month}, 20000, c, unhex('{}') FROM (SELECT toUInt64({}) AS c)",
-        hex::encode(e.id.0),
-        e.created_at
-    );
-    db.clickhouse().query(&sql).execute().await.unwrap();
+/// An import that was cut before its copies: a body that is stored can have no copy.
+async fn an_import_is_open(db: &TempDb) {
+    let job = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
+    db.postgres().batch_execute(job).await.unwrap();
 }
 
 // dedupe::stored_id_is_never_new. Property: a copy of an event whose body is stored writes no second body, also when the
-// record holds no copy of it: with an import that was cut before its copies, and where a restore left it without one. In a record with none of these
-// an id with no copy is new with no read of `events`, and an event with a copy is known by it. Source of truth:
-// docs/spec/collect.md#dedupe-map ("Loose months"); the body rows with merges stopped, the copies and the query log
-// of ClickHouse.
+// record holds no copy of it: with an import that was cut before its copies. With no import an id with no copy is new with
+// no read of `events`, and an event with a copy is known by it. Source of truth: the body rows with merges stopped, the
+// copies and the query log of ClickHouse.
 #[tokio::test]
 async fn stored_id_is_never_new() {
     let events = synthetic(2);
     let (old, new) = (&events[0], &events[1]);
-    for case in NO_COPY {
-        let db = TempDb::new().await;
-        stop_merges(&db).await;
-        let relays = relays(&db, 1).await;
-        store_body_only(&db, old, "full", 20_000).await;
-        leave_no_copy(&db, case, old).await;
-        let collect = db.store_as("collect").await;
-        let mut w = db.writer().await;
-        let mut map = Recent::default();
-        let mut epoch = testkit::epoch(1);
-        for (e, known) in [(old, true), (new, false)] {
-            let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
-            let seen = stage(&mut map, &collect, a, &mut epoch).await;
-            assert_eq!(matches!(seen, Seen::Known { .. }), known, "{case}: {e:?}");
-        }
-        w.commit(&sealed(epoch)).await.unwrap();
-        for e in [old, new] {
-            assert_eq!(body_rows(&db, &e.id).await, 1, "{case}: {e:?}");
-            assert_eq!(
-                copy_relays(&db, &e.id).await,
-                [relays[0].0],
-                "{case}: {e:?}"
-            );
-        }
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    let relays = relays(&db, 1).await;
+    store_body_only(&db, old, "full", 20_000).await;
+    an_import_is_open(&db).await;
+    let collect = db.store_as("collect").await;
+    let mut w = db.writer().await;
+    let mut map = Recent::default();
+    let mut epoch = testkit::epoch(1);
+    for (e, known) in [(old, true), (new, false)] {
+        let a = admit_by(&map, e, relays[0], NOW_MS).unwrap();
+        let seen = stage(&mut map, &collect, a, &mut epoch).await;
+        assert_eq!(matches!(seen, Seen::Known { .. }), known, "{e:?}");
+    }
+    w.commit(&sealed(epoch)).await.unwrap();
+    for e in [old, new] {
+        assert_eq!(body_rows(&db, &e.id).await, 1, "{e:?}");
+        assert_eq!(copy_relays(&db, &e.id).await, [relays[0].0], "{e:?}");
     }
 
     let db = TempDb::new().await;
-    let relays = relays(&db, 1).await;
+    let relay = self::relays(&db, 1).await[0];
     let collect = db.store_as("collect").await;
     let mut epoch = testkit::epoch(1);
-    let a = admit_by(&Recent::default(), old, relays[0], NOW_MS).unwrap();
+    let a = admit_by(&Recent::default(), old, relay, NOW_MS).unwrap();
     let seen = stage(&mut Recent::default(), &collect, a, &mut epoch).await;
     assert_eq!(seen, Seen::New);
     db.writer().await.commit(&sealed(epoch)).await.unwrap();
@@ -577,47 +554,45 @@ async fn stored_id_is_never_new() {
 }
 
 // Property: a live copy, which the chain alone judges, of an event whose body is stored with no copy is no new event:
-// it writes no second body, and a richer one keeps the insert day of the stored row. So in each loose month. Source of truth: docs/spec/collect.md#dedupe-map ("Loose
-// months"), and the body rows with merges stopped.
+// it writes no second body, and a richer one keeps the insert day of the stored row. Source of truth: the body rows with
+// merges stopped.
 #[tokio::test]
 async fn a_live_copy_of_a_body_with_no_copy_is_no_new_event() {
     let events = synthetic(3);
     let today = u16::try_from(SEAL_MS / 86_400_000).unwrap();
-    for case in NO_COPY {
-        let db = TempDb::new().await;
-        stop_merges(&db).await;
-        let relay = relays(&db, 1).await[0];
-        store_body_only(&db, &events[0], "full", 20_000).await;
-        store_body_only(&db, &events[1], "lean", 20_000).await;
-        let mut epoch = testkit::epoch(1);
-        leave_no_copy(&db, case, &events[0]).await;
-        for e in &events {
-            let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
-            epoch.push(a, Seen::Unsure);
-        }
-        let ack = db.writer().await.commit(&sealed(epoch)).await.unwrap();
-        let unsure = (ack.unsure.asked, ack.unsure.known, ack.unsure.repeated);
-        assert_eq!(unsure, (3, 1, 1), "{case}");
-        for (e, rows) in events.iter().zip([
-            vec![("full", 20_000)],
-            vec![("full", 20_000), ("lean", 20_000)],
-            vec![("full", today)],
-        ]) {
-            let stored: Vec<(String, u16)> = db
-                .clickhouse()
-                .query(
-                    "SELECT toString(level) AS l, insert_day FROM events WHERE id = unhex(?) ORDER BY l",
-                )
-                .bind(hex::encode(e.id.0))
-                .fetch_all()
-                .await
-                .unwrap();
-            let stored: Vec<_> = stored
-                .iter()
-                .map(|(l, insert_day)| (l.as_str(), *insert_day))
-                .collect();
-            assert_eq!(stored, rows, "{case}");
-        }
+    let db = TempDb::new().await;
+    stop_merges(&db).await;
+    let relay = relays(&db, 1).await[0];
+    store_body_only(&db, &events[0], "full", 20_000).await;
+    store_body_only(&db, &events[1], "lean", 20_000).await;
+    let mut epoch = testkit::epoch(1);
+    an_import_is_open(&db).await;
+    for e in &events {
+        let a = admit_by(&Recent::default(), e, relay, NOW_MS).unwrap();
+        epoch.push(a, Seen::Unsure);
+    }
+    let ack = db.writer().await.commit(&sealed(epoch)).await.unwrap();
+    let unsure = (ack.unsure.asked, ack.unsure.known, ack.unsure.repeated);
+    assert_eq!(unsure, (3, 1, 1));
+    for (e, rows) in events.iter().zip([
+        vec![("full", 20_000)],
+        vec![("full", 20_000), ("lean", 20_000)],
+        vec![("full", today)],
+    ]) {
+        let stored: Vec<(String, u16)> = db
+            .clickhouse()
+            .query(
+                "SELECT toString(level) AS l, insert_day FROM events WHERE id = unhex(?) ORDER BY l",
+            )
+            .bind(hex::encode(e.id.0))
+            .fetch_all()
+            .await
+            .unwrap();
+        let stored: Vec<_> = stored
+            .iter()
+            .map(|(l, insert_day)| (l.as_str(), *insert_day))
+            .collect();
+        assert_eq!(stored, rows);
     }
 }
 

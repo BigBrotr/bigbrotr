@@ -533,8 +533,12 @@ const FUZZED: &[(&str, &str)] = &[
 ];
 /// The one function of `store::lookup` that the binary calls itself: it gives a number for a notification and no document.
 const LOOKUPS: &[&str] = &["silent"];
-/// Rule 5: the only files that may insert into `events` or `copy_changes`.
-const WRITER_FILES: &[&str] = &["crates/store/src/writer.rs", "crates/store/src/writer/"];
+/// Rule 5: the only files that may insert into `events` or `copy_changes`: the writer, and what brings its rows back.
+const WRITER_FILES: &[&str] = &[
+    "crates/store/src/writer.rs",
+    "crates/store/src/writer/",
+    "crates/store/src/save/",
+];
 const RECORD_TABLES: &[&str] = &["events", "copy_changes"];
 
 fn workspace_root() -> PathBuf {
@@ -661,12 +665,14 @@ fn fuzz_findings(root: &Path, table: &[(&str, &str)]) -> Vec<String> {
     found
 }
 
-/// The statements that ask an engine for its time, to hold it against its own start, parts or errors.
+/// The statements that ask an engine for its time, to hold it against its own start, parts or errors, or the day that it
+/// gives each row of the tray.
 const OF_THE_ENGINE: &[&str] = &[
     "crates/store/src/lib.rs",
     "crates/store/src/ops/compact.rs",
     "crates/store/src/ops/repair.rs",
     "crates/store/src/ops/text_index.rs",
+    "crates/store/src/save/out.rs",
 ];
 
 /// One clock on a tree: a read of the host's time outside `core::clock`, and a statement that asks an engine for the

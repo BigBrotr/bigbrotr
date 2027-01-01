@@ -14,8 +14,8 @@ use std::path::{Component, Path};
 
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
-use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::doctor::HostProbe;
+use bigbrotr_store::save::Address;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -410,10 +410,7 @@ fn document(
             .chain(answers.short(host.seeds))
             .chain(misfits.iter().map(|m| m.sentence(true)))
             .collect(),
-        backup: backup.map(|target| match target {
-            Address::File { .. } => "file".to_owned(),
-            Address::S3 { .. } => "s3".to_owned(),
-        }),
+        backup: backup.map(|target| target.kind().to_owned()),
         hash: installed.hash,
         active: active(answers, draft),
         files,
@@ -442,10 +439,9 @@ fn document(
                         "./bigbrotr open",
                     ][..],
                     Some(_) => &[
-                        "./bigbrotr backup list",
-                        "./bigbrotr restore <id>",
+                        "./bigbrotr restore",
                         "docker compose up -d",
-                        "./bigbrotr doctor --full",
+                        "./bigbrotr status",
                     ],
                 }
                 .iter()

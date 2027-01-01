@@ -44,6 +44,7 @@ use bigbrotr_store::evidence::Span;
 use bigbrotr_store::governor;
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
+use bigbrotr_store::save;
 use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
 use serde_json::{Map, Value};
 use tokio::sync::{Notify, mpsc, watch};
@@ -465,8 +466,15 @@ pub async fn start(
     clock: &dyn Clock,
     of: Installation,
 ) -> Result<Held, bigbrotr_store::Error> {
-    let lock = store.census_lock().await?;
-    let schema = schema(store, clock).await?;
+    let (lock, schema) = loop {
+        let lock = store.census_lock().await?;
+        let schema = schema(store, clock).await?;
+        if !save::is_restoring(store).await? {
+            break (lock, schema);
+        }
+        drop((lock, schema));
+        save::after_restore(store).await?;
+    };
     let last = store.last_round().await?;
     Ok(Held {
         lock,

@@ -35,8 +35,9 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
-    RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, TokenCmd, UpgradeArgs,
+    BackupArgs, BackupCmd, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs,
+    RelayBlockArgs, RelayDiscoverArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, RestoreArgs,
+    Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, LIVE_COMES_FIRST,
@@ -106,7 +107,7 @@ pub(crate) enum Command {
     Import(ImportArgs),
     /// Read the relays and write the record
     Collect,
-    /// Compaction, backups, verify, alerts, statistics, repairs
+    /// Backups, alerts, statistics, repairs, and what is kept
     Maintain,
     #[command(flatten)]
     Serve(ServeCmd),
@@ -114,6 +115,10 @@ pub(crate) enum Command {
     Init(InitArgs),
     /// Rebuild one derived table from the record
     Rebuild(RebuildArgs),
+    /// What is saved of this installation, and a backup now
+    Backup(BackupArgs),
+    /// Bring an installation back from its backup; with no installation named, show those of the target
+    Restore(RestoreArgs),
     /// The configuration file and what the engines read from it
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -254,8 +259,6 @@ pub(crate) enum StatusPart {
     Census,
     /// The free space, what stops when it is low, and how to get more
     Disk,
-    /// The last good backup, and what went wrong with a failed one
-    Backup,
 }
 
 impl StatusPart {
@@ -266,7 +269,6 @@ impl StatusPart {
             StatusPart::Relays => "relays",
             StatusPart::Census => "census",
             StatusPart::Disk => "disk",
-            StatusPart::Backup => "backup",
         }
     }
 }

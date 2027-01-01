@@ -4,15 +4,12 @@
 name what changes for you.
 
 > **Before 1.0.0 an installation is for trying BigBrotr.** A later build may need new databases. It says so, writes nothing
-> and never guesses: from 1.0.0 on, an upgrade keeps your data. Its backups may have a new form too. Then it does not read
-> the older ones, which only the version that made them restores, and the first backup after the upgrade copies everything
-> again. Make that one at once, with `./bigbrotr backup run`, and keep the `compose.yaml` of the old version until it is
-> whole. Both are at the target for the [days that backups stay](backup.md), so it needs room for two copies of your data.
+> and never guesses: from 1.0.0 on, an upgrade keeps your data.
 
 ## The steps
 
-1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a backup
-   with the tag `pre-0.2.0`, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
+1. `./bigbrotr upgrade 0.2.0`, with the version that you want. It gets the new `compose.yaml`, checks it, makes a
+   backup, and keeps the old file as `compose.yaml.0.1.0`. Then `config env` runs in the new version: it
    writes what this version needs, and names a key of `bigbrotr.toml` that it does not know. The installation runs on as
    before.
 2. Did you start a `./bigbrotr rebuild` or a `./bigbrotr prune` that still runs? Let it end first: beside it the next step can

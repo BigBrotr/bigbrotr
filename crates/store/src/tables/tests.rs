@@ -32,6 +32,7 @@ fn every_table_says_how_it_is_saved() {
         let made = schema(engine);
         let ours: Vec<_> = TABLES.iter().filter(|t| t.engine == engine).collect();
         let mut names: Vec<&str> = ours.iter().map(|t| t.name).collect();
+        let names_in_order = names.clone();
         names.sort_unstable();
         assert_eq!(names, made.keys().collect::<Vec<_>>());
         for t in ours {
@@ -52,6 +53,29 @@ fn every_table_says_how_it_is_saved() {
             }
             if t.saved == Saved::Month {
                 assert!(sql.contains("PARTITION BY"), "{} has no months", t.name);
+            }
+            // So each row is of one count; and a table of the counts that says another word would come back with half of it.
+            let is_counted = engine == Engine::ClickHouse && sql.contains("counted.number.");
+            if t.saved != Saved::Again {
+                assert_eq!(t.saved == Saved::Count, is_counted, "{}", t.name);
+            }
+            if t.saved == Saved::Count {
+                assert!(
+                    sql.contains("\n  number ") && sql.contains("PARTITION BY month"),
+                    "{}",
+                    t.name
+                );
+            }
+            if engine == Engine::Postgres && t.saved == Saved::Whole {
+                // A restore fills them in this order, and a foreign key wants its row first.
+                for named in sql.split("REFERENCES ").skip(1) {
+                    let named = named
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                        .unwrap();
+                    let place = |name: &str| names_in_order.iter().position(|n| *n == name);
+                    assert!(place(named) <= place(t.name), "{} before {named}", t.name);
+                }
             }
         }
     }

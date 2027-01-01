@@ -9,6 +9,14 @@ use super::*;
 use crate::cli::Style;
 use crate::render::screens::{PIPE, TTY};
 
+/// The backup before an upgrade.
+fn before_it() -> PreBackup {
+    PreBackup {
+        target: "s3://bucket/attic".into(),
+        night: Date::parse_day("2027-05-18"),
+    }
+}
+
 /// The document of an upgrade from 1.4.0 to 1.5.0 with a backup.
 fn upgraded() -> UpgradeDoc {
     let image = |name: &str, version: &str, was: Option<&str>| Image {
@@ -31,13 +39,7 @@ fn upgraded() -> UpgradeDoc {
             image("clickhouse", "26.8.62.4", Some("26.8.59.11")),
             image("postgres", "18.1", None),
         ],
-        backup: Some(PreBackup {
-            tag: "pre-1.5.0".into(),
-            target: "s3://bucket/attic".into(),
-            id: Some("2027-05-18T0911Z".into()),
-            bytes_written: Some(700_000_000),
-            elapsed_s: Some(31),
-        }),
+        backup: Some(before_it()),
         dry_run: false,
         kept: Some("compose.yaml.1.4.0".into()),
         wrote: Some(COMPOSE.into()),
@@ -381,13 +383,7 @@ async fn release_takes_the_place() {
         files(&[(COMPOSE, NEW), ("compose.yaml.1.4.0", OLD)])
     );
 
-    planned.doc.backup = Some(PreBackup {
-        tag: "pre-1.5.0".into(),
-        target: "s3://bucket/attic".into(),
-        id: Some("2027-05-18T0911Z".into()),
-        bytes_written: Some(700_000_000),
-        elapsed_s: Some(31),
-    });
+    planned.doc.backup = Some(before_it());
     assert_eq!(planned.doc, upgraded());
 
     // In a pipe each line is one tab-separated record, with a word for each mark.
@@ -399,13 +395,13 @@ async fn release_takes_the_place() {
          fetch\tcompose.yaml, SHA256SUMS\tchecksum ok\tfrom github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0\n\
          images\tbigbrotr 1.5.0\tclickhouse 26.8.62.4 (was 26.8.59.11)\tpostgres 18.1\n\
          images\twarning: no digest: bigbrotr\n\
-         backup\tpre-1.5.0 -> s3\t2027-05-18T0911Z\t700 MB written\t31 s ok\n\
+         backup\tthat of 2027-05-18 at s3 ok\n\
          compose\tkept compose.yaml.1.4.0\twrote compose.yaml (1.5.0)\n\
          next\tbigbrotr config env\t(now runs 1.5.0: deploy/, the .env block, missing secrets, the key check)\n\
          next\tbigbrotr migrate --dry-run\t(optional: what the migrations do)\n\
          next\tdocker compose up -d\n\
          next\tbigbrotr doctor\n\
-         roll back:\tcompose.yaml.1.4.0 and the backup pre-1.5.0\n\
+         roll back:\tcompose.yaml.1.4.0 and the backup of 2027-05-18\n\
          docs\thttps://bigbrotr.com/docs/1.5/restore#rollback\n"
     );
     // On a terminal the mark of an image with no digest is the first of its own line.
@@ -491,21 +487,13 @@ async fn folder_that_cannot_be_written() {
     let late = late.unwrap_err();
     says(&late);
     assert_eq!(folder.files(), files(&[(COMPOSE, OLD)]));
-    let mut taken = PreBackup {
-        tag: "pre-1.5.0".into(),
-        target: "s3://bucket/attic".into(),
-        id: Some("2027-05-18T0911Z".into()),
-        bytes_written: None,
-        elapsed_s: None,
-    };
+    let mut taken = before_it();
     let named = after_backup(late, Some(&taken)).problem.detail;
     assert!(
-        named.ends_with(
-            "; the backup 2027-05-18T0911Z (pre-1.5.0) is complete and stays at s3://bucket/attic"
-        ),
+        named.ends_with("; the backup of 2027-05-18 is whole and stays at s3://bucket/attic"),
         "{named}"
     );
-    taken.id = None;
+    taken.night = None;
     let refusal = || refused("t".into(), "d", Vec::new());
     for none in [None, Some(&taken)] {
         let detail = after_backup(refusal(), none).problem.detail;

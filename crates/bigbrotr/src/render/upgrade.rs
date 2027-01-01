@@ -1,7 +1,6 @@
 //! `upgrade` (docs/spec/cli.md#upgrade): with no argument the release to take next; with one what was checked, then
 //! what was written and the commands that follow.
 
-use super::form::bytes;
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
@@ -97,11 +96,10 @@ pub(crate) fn done(doc: &UpgradeDoc, style: &Style) -> String {
         let backup = match &doc.backup {
             Some(b) => {
                 let scheme = b.target.split_once("://").map_or("target", |(s, _)| s);
-                let mut facts = vec![format!("{} {} {scheme}", b.tag, Mark::To.show(style))];
-                facts.extend(b.id.clone());
-                facts.extend(b.bytes_written.map(|n| format!("{} written", bytes(n))));
-                facts.extend(b.elapsed_s.map(|secs| format!("{secs} s {}", style.ok())));
-                facts
+                match b.night {
+                    Some(night) => vec![format!("that of {night} at {scheme} {}", style.ok())],
+                    None => vec![format!("would save what is new to {scheme}")],
+                }
             }
             None => vec![format!(
                 "none, because no backup target is set {}",
@@ -133,7 +131,10 @@ pub(crate) fn done(doc: &UpgradeDoc, style: &Style) -> String {
     match &doc.backup {
         Some(b) => {
             let page = docs(&to, "restore#rollback");
-            s.text("roll back: ", &format!("{kept} and the backup {}", b.tag));
+            let night = b
+                .night
+                .map_or_else(|| "before it".to_owned(), |n| format!("of {n}"));
+            s.text("roll back: ", &format!("{kept} and the backup {night}"));
             if style.tty {
                 s.line(&format!("  {page}"));
             } else {

@@ -282,7 +282,6 @@ async fn lowered_leaves() {
         db.clickhouse().query(sql).fetch_all().await.unwrap()
     };
     assert_eq!(content().await, ["", "text 1", "text 2"]);
-    let from = SystemTime::now() - Duration::from_secs(2);
     let report = with_go_ahead(&db, &collect, run(db.store(), ROOM))
         .await
         .unwrap();
@@ -290,11 +289,8 @@ async fn lowered_leaves() {
     assert_eq!(content().await, ["", "text 2"]);
     let read = repeats::list(db.postgres()).await.unwrap();
     let ended: Vec<_> = read.iter().map(|r| (r.part, r.pruned_at)).collect();
-    assert_eq!(ended, [(part(m), None), (part("2025-02"), None)]);
-    for r in read {
-        let at = r.compacted_at.unwrap();
-        assert!(from <= at && at <= SystemTime::now(), "{r:?}");
-    }
+    // The other month had too many parts, and no row that stood twice.
+    assert_eq!(ended, [(part(m), None)]);
 }
 
 // Property: a run killed after its rewrite and before the reset leaves the record whole (the exact counts as before)

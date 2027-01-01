@@ -1,5 +1,5 @@
 //! The metrics that say what `status` says (docs/spec/flow.md#metrics, the rows `verdict` and `alerts`): the verdict,
-//! what fires, whether the notification reaches its target, and the last good backup.
+//! what fires, whether the notification reaches its target, and the last backup.
 
 use std::collections::BTreeMap;
 use std::fmt::Error;
@@ -22,7 +22,7 @@ pub(crate) struct AlertMetrics {
     /// The posts that failed, each attempt counted once.
     pub(crate) notify_failed: Counter,
     pub(crate) heartbeat_sent: Counter,
-    /// The end of the last good backup, Unix seconds; 0 before the first.
+    /// The last night that was saved, Unix seconds; 0 before the first.
     pub(crate) last_backup: Gauge,
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn register(registry: &mut Registry) -> AlertMetrics {
     );
     r.register(
         "backup_last_success_timestamp_seconds",
-        "End of the last good backup, in Unix seconds; 0 before the first",
+        "Last night that was saved, in Unix seconds; 0 before the first",
         m.last_backup.clone(),
     );
     m

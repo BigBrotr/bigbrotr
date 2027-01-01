@@ -13,7 +13,7 @@ use super::form::{count, counted, disk_size, gb1, minute, second, span, thousand
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::{Next, answer as answered, not_proven, setup_facts, sightings};
+use super::status::{Next, answer as answered, setup_facts, sightings};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -252,21 +252,8 @@ fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
             n,
         )]],
     }));
-    groups.extend(doc.parts.as_ref().map(|p| Group {
-        name: "parts",
-        keys: &["parts"],
-        lines: vec![vec![
-            Item::fact(
-                "snapshot",
-                format!("snapshot of {} UTC", minute(p.snapshot_ms)),
-                p.snapshot_ms.to_string(),
-            ),
-            Item::count("uncovered", "block ranges in no part", p.uncovered),
-        ]],
-    }));
     groups.push(disk(doc));
     groups.extend(doc.probe.as_ref().map(|probe| host(doc, probe, style)));
-    groups.extend(backup(doc, style));
     groups
 }
 
@@ -491,14 +478,6 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
             Item::count(key, &name(key), n)
         }
     }));
-    items.extend(doc.events_left_by_restore.map(|n| {
-        let note = "with no copy, not counted";
-        Item::fact(
-            "events_left_by_restore",
-            format!("events left by a restore {} ({note})", thousands(n)),
-            format!("{n}\t{note}"),
-        )
-    }));
     // The first two and the last two stand alone; the others are short.
     let mut lines: Vec<Vec<Item>> = Vec::new();
     for item in items {
@@ -669,50 +648,4 @@ fn disk(doc: &DoctorDoc) -> Group {
         keys: &["disk"],
         lines,
     }
-}
-
-fn backup(doc: &DoctorDoc, style: &Style) -> Option<Group> {
-    let b = doc.backup.as_ref()?;
-    let v = &b.verify;
-    let failed = doc.findings.iter().any(|f| f.key.starts_with("backup"));
-    let last = b.last_ok_ms.map_or_else(
-        || "none is complete".to_owned(),
-        |ms| format!("last {} UTC", minute(ms)),
-    );
-    let mut items = vec![
-        Item::check("target", inert(&b.target), inert(&b.target), !failed),
-        Item::fact(
-            "last_ok",
-            last,
-            b.last_ok_ms
-                .map_or_else(|| "none".to_owned(), |ms| ms.to_string()),
-        ),
-    ];
-    // While a partition has no passed proof there is no last proven backup.
-    items.extend(match not_proven(style, v.unproven, v.cycle_total) {
-        Some(text) => Some(Item::fact(
-            "not_proven",
-            text,
-            format!("{}\t{}", v.unproven, v.cycle_total),
-        )),
-        None => v.last_proven_ms.map(|ms| {
-            Item::fact(
-                "last_proven",
-                format!("last proven {} UTC", minute(ms)),
-                ms.to_string(),
-            )
-        }),
-    });
-    items.extend(v.last_failure_ms.map(|ms| {
-        Item::fact(
-            "last_failure",
-            format!("last failed proof {} UTC", minute(ms)),
-            ms.to_string(),
-        )
-    }));
-    Some(Group {
-        name: "backup",
-        keys: &["backup"],
-        lines: vec![items],
-    })
 }

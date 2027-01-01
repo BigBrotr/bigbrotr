@@ -31,10 +31,6 @@ pub(in crate::maintain) fn work(db: &TempDb, store: Store, list: &'static [Act],
     let settings = Settings {
         keep: Keep::ALL,
         target: None,
-        facts: Facts {
-            backup_url: None,
-            ..Facts::default()
-        },
         arrivals: ARRIVALS,
         quiet_hour: QuietHour::default(),
         rank: None,

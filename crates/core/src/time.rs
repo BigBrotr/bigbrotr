@@ -336,7 +336,16 @@ pub fn month(text: &str) -> Result<(u64, u64), String> {
 
 /// A calendar day in UTC; `YYYY-MM-DD` in a document.
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 #[serde(into = "String", try_from = "String")]
 pub struct Date {

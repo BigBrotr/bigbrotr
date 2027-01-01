@@ -178,7 +178,7 @@ pub struct SetupGap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SetupId {
-    /// `none`: no backup target. `off`: a check refuses each backup before it starts, as after a restore.
+    /// No backup target.
     Backup,
     /// No `notify_url`.
     Notify,
@@ -999,32 +999,16 @@ pub struct MemoryUse {
     pub limit_bytes: u64,
 }
 
-// docs/spec/deploy.md#backup-verify.
-/// The backup target, the last good backup and the `backup verify` cycle.
+/// The backup target, the last backup, and a restore that goes on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupStatus {
     /// The target kind, `s3` or `file`; null when no target is set.
     pub target: Option<String>,
-    /// The end of the last backup that is complete, in Unix milliseconds; null before the first.
-    #[schemars(title = "Last good backup")]
+    /// The time of the last backup, in Unix milliseconds: all that came before it is saved. Null before the first.
+    #[schemars(title = "Last backup")]
     pub last_ok_ms: Option<i64>,
-    /// The daily proof of the newest backup.
-    pub verify: VerifyCycle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct VerifyCycle {
-    /// The partitions of the newest backup that this cycle proved.
-    pub cycle_done: u32,
-    /// The partitions of the newest backup.
-    pub cycle_total: u32,
-    /// The newest failed proof, in Unix milliseconds; null with none.
-    pub last_failure_ms: Option<i64>,
-    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
-    /// a later one. Null while a partition has no passed proof.
-    pub last_proven_ms: Option<i64>,
-    /// The partitions of the newest backup with no passed proof.
-    pub unproven: u32,
+    /// The copies that the restore that goes on has brought back; null when none goes on.
+    pub restored_copies: Option<u64>,
 }
 
 // docs/spec/deploy.md#monitoring.

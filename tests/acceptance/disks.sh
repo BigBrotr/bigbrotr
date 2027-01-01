@@ -2,8 +2,7 @@
 # Does it hold on the disks it is made for: two mirrored SATA SSDs? On a host of the owner, never on the development
 # host: it drops the page cache, and it fills the disks, so it ends at once when another
 # installation runs on this one. The checkout is at the commit under test.
-#   sh tests/acceptance/disks.sh BACKUPS ID   BACKUPS a copy of the backup folder of the 7-day run, ID the backup that
-#                                              restore.sh proved (restore-backup.id in the folder of the run)
+#   sh tests/acceptance/disks.sh BACKUPS   a copy of the backup folder of the 7-day run
 #   ACC_WORK    a folder on the mirror; the data folder of Docker is on the mirror too
 # 1. crash.sh;
 # 2. a new installation with the record of that backup: an event by its id, with cold disks, p95 at most 200 ms over
@@ -15,10 +14,10 @@ set -eu
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git jq curl sudo fio awk
-{ [ $# = 2 ] && [ -s "$1/backups/$2/BACKUP.json" ]; } || acc_fail "usage: disks.sh BACKUPS ID, with BACKUPS/backups/ID/BACKUP.json"
+{ [ $# = 1 ] && [ -d "$1" ]; } || acc_fail "usage: disks.sh BACKUPS"
 other=$(docker ps --filter label=com.docker.compose.service=clickhouse --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
 [ -z "$other" ] || acc_fail "the installation in $other runs on this host: this script drops the page cache and fills the disks"
-backups=$(cd "$1" && pwd); id=$2
+backups=$(cd "$1" && pwd)
 # shellcheck disable=SC2119 # no argument: the artefact of the commit under test
 candidate
 mkdir -p "$ACC_WORK"
@@ -35,11 +34,14 @@ hold "$DIR" collect census
 sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=file://$backups|" "$DIR/.env"
 up "$DIR" clickhouse postgres
 t0=$(date +%s)
-bb "$DIR" restore "$id" --confirm="$id" > "$ACC_WORK/disks-restore.log" 2>&1 || { tail -n 20 "$ACC_WORK/disks-restore.log" >&2; acc_fail "restore $id failed"; }
-restore_s=$(($(date +%s) - t0))
-sed -i "s|^BIGBROTR_BACKUP_URL=.*|BIGBROTR_BACKUP_URL=|" "$DIR/.env"   # it never writes into the copy
+night=$(bb "$DIR" restore --json | jq -er .plan.night) || acc_fail "$backups has not the nights of one installation"
+bb "$DIR" restore --confirm="$night" > "$ACC_WORK/disks-restore.log" 2>&1 || { tail -n 20 "$ACC_WORK/disks-restore.log" >&2; acc_fail "restore of $night failed"; }
 up "$DIR"
-# No backup holds the locators: maintain makes them again, and an event is read by its id only then.
+# maintain brings the events back, and then makes the indexes again: an event is read by its id only then.
+until bb "$DIR" backup --json | jq -e '.restoring == null' > /dev/null; do
+  [ $(($(date +%s) - t0)) -lt 86400 ] || acc_fail "the restore goes on a day after it began"; sleep 30
+done
+restore_s=$(($(date +%s) - t0))
 until [ "$(pg "$DIR" "SELECT count(*) FROM derived WHERE tbl = 'ids' AND state = 'ok'")" = 1 ]; do
   [ $(($(date +%s) - t0)) -lt 86400 ] || acc_fail "ids is not whole a day after the restore began"; sleep 30
 done
@@ -83,4 +85,4 @@ fio --output-format=json --output="$ACC_WORK/disks-fio.json" --directory="$ACC_W
 stall=$(jq -e '[.jobs[] | select(.jobname == "fsync4k") | .sync.lat_ns.max / 1e9] | if length == 1 then .[0] else error("no job") end' "$ACC_WORK/disks-fio.json") \
   || acc_fail "$ACC_WORK/disks-fio.json has no job fsync4k"
 echo "$ACC_NAME: event by id with cold disks: p95 $p95 ms over 1,000 ids"
-echo "$ACC_NAME: reported, for the release notes: restore of $id $restore_s s; OPTIMIZE FINAL of events $month $merge_s s; longest 4 KiB fsync $stall s"
+echo "$ACC_NAME: reported, for the release notes: restore of $night $restore_s s; OPTIMIZE FINAL of events $month $merge_s s; longest 4 KiB fsync $stall s"

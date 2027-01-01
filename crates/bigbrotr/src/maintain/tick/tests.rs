@@ -12,7 +12,6 @@ use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
 use bigbrotr_store::pg::rows::seen;
@@ -38,14 +37,11 @@ mod schema;
 const HOUR: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR;
 
-/// The key `backups` of a test: another number than the default.
-pub(in crate::maintain) const BACKUP_DAYS: u32 = 141;
-
 /// What the worker of a test takes from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
         disk_free_min: DiskFreeMin::Bytes(1),
-        backup_days: BACKUP_DAYS,
+        nights: 141,
         clickhouse_share: derived().split.clickhouse,
     }
 }
@@ -172,7 +168,7 @@ fn doc(got: &Got) -> NotifyDoc {
 // other rule has its series at 0, also before the first tick; the next maintain, whose first evaluation waits for
 // collect, shows the alert that still fires. Each post that the webhook refuses, and each heartbeat that is sent, adds 1
 // to its counter, and a post that is accepted adds none. `bb_verdict` has 1 for the verdict of each tick and 0 for the
-// four others, and no series before the first tick; the time of the last backup is 0 before the first and then its end,
+// four others, and no series before the first tick; the time of the last backup is 0 before the first and then its own,
 // in Unix seconds. Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the
 // rule list, the requests that the two receivers read.
 #[tokio::test]
@@ -262,18 +258,12 @@ async fn alert_metrics() {
     assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
     next.stop(at(late + 11 * 60_000)).await;
 
-    pg.execute(
-        "INSERT INTO job (name, args, state, started, ended) \
-         VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)",
-        &[&at(late + 30 * 60_000)],
-    )
-    .await
-    .unwrap();
+    saved(&db, late + 30 * 60_000).await;
     let (post, beat) = read(&mut m, late + 40 * 60_000).await;
     assert!(post > 0);
     assert_eq!(rules(), []);
-    let ended = u64::try_from(late + 30 * 60_000).unwrap() / 1000;
-    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0, 0], ended));
+    let last = u64::try_from(late + 30 * 60_000).unwrap() / 1000;
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0, 0], last));
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
@@ -690,246 +680,58 @@ async fn state_survives_a_restart() {
     }
 }
 
-// alerts::backup_rules_read_the_jobs. Property: with a backup target and no backup, maintain writes the first sight of
-// the target, and `BackupLate` counts 26 h from it, also after a restart; with a backup run that ended 27 h ago it
-// fires, with the value in hours, and the end of a later run resolves it. A chain that a failed verify marked bad fires
-// `BackupVerifyFailed` until the mark goes; partitions that a verify leaves with no proof for 34 days fire `BackupLate`,
-// with their count, until a verify leaves none. Without a target neither rule has a row and no first sight is written.
-// Source of truth: docs/spec/flow.md#alerts (`BackupLate`, `BackupVerifyFailed`), docs/spec/data.md#postgresql ("Backup
-// runs"), the rows planted here by SQL.
+/// Writes that the last night was saved at `ms`.
+async fn saved(db: &TempDb, ms: i64) {
+    let sql = "UPDATE installation SET saved_at = $1";
+    db.postgres().execute(sql, &[&at(ms)]).await.unwrap();
+}
+
+// Property: `BackupLate` counts 26 h from the last night that was saved, and with none from the first sight of the target,
+// also after a restart; a night that is saved ends it. A night of a clock that was a year ahead does not silence it for a
+// year. Without a target there is no such rule. Source of truth: the times
+// written here.
 #[tokio::test]
-async fn backup_rules_read_the_jobs() {
+async fn backup_late_counts_from_the_last_night() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    let pg = db.postgres();
-    let run = async |m: &mut Maintain<'_>, ms: i64| {
-        row::upsert(pg, &collect(ms, ms)).await.unwrap();
+    let told = async |m: &mut Maintain<'_>, ms: i64| {
+        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
         m.tick(at(ms)).await;
+        let rows = stored(&db).await.into_iter();
+        let mut firing =
+            rows.filter(|r| r.alert.starts_with("Backup") && r.state == alert_state::State::Firing);
+        firing.next().map(|r| r.value.unwrap())
     };
-    let jobs = async || -> i64 {
-        let sql = "SELECT count(*) FROM job WHERE name = 'backup'";
-        pg.query_one(sql, &[]).await.unwrap().get(0)
-    };
-    let mut m = maintain(&db, &url, courier(None, None)).await;
-    run(&mut m, NOW).await;
-    assert_eq!(jobs().await, 0);
+    let mut first = maintain(&db, &url, courier(None, None)).await;
+    assert_eq!(told(&mut first, NOW - 30 * HOUR).await, None);
     assert!(
         stored(&db)
             .await
             .iter()
             .all(|r| !r.alert.starts_with("Backup"))
     );
-    unlock(m).await;
+    first.target = Some("file");
+    assert_eq!(told(&mut first, NOW).await, None, "since now there is one");
+    unlock(first).await;
 
-    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let m = &mut maintain(&db, &url, courier(None, None)).await;
     m.target = Some("file");
-    run(&mut m, NOW).await;
-    assert_eq!(jobs().await, 1);
-    run(&mut m, NOW + 26 * HOUR).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    unlock(m).await;
-    let mut m = maintain(&db, &url, courier(None, None)).await;
-    m.target = Some("file");
+    assert_eq!(told(m, NOW + 26 * HOUR).await, None);
     let late = NOW + 26 * HOUR + 1;
-    run(&mut m, late).await;
-    assert_eq!(firing(&db).await, ["BackupLate"]);
+    let none = Some("no backup since the target was set 26 h ago".to_owned());
+    assert_eq!(told(m, late).await, none);
+
+    saved(&db, late - 27 * HOUR).await;
     assert_eq!(
-        stored_row(&db, "BackupLate").await.value.as_deref(),
-        Some("no backup since the target was set 26 h ago")
+        told(m, late + 10_000).await,
+        Some("last backup 27 h ago".to_owned())
     );
+    saved(&db, late + 15_000).await;
+    assert_eq!(told(m, late + 20_000).await, None);
 
-    let done = async |ended: i64| {
-        pg.execute(
-            "INSERT INTO job (name, args, state, started, ended) \
-             VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)",
-            &[&at(ended)],
-        )
-        .await
-        .unwrap();
-    };
-    done(late - 27 * HOUR).await;
-    run(&mut m, late + 10_000).await;
-    let r = stored_row(&db, "BackupLate").await;
-    assert_eq!(
-        (r.state, r.since, r.value.as_deref()),
-        (
-            alert_state::State::Firing,
-            Some(at(late)),
-            Some("last backup 27 h ago")
-        )
-    );
-    done(late + 15_000).await;
-    run(&mut m, late + 20_000).await;
-    let r = stored_row(&db, "BackupLate").await;
-    assert_eq!(
-        (r.state, r.resolved_at),
-        (alert_state::State::Resolved, Some(at(late + 20_000)))
-    );
-
-    pg.batch_execute(
-        "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) \
-         VALUES ('events', '202705', 'b', 'p', 1, now(), 'fail', true)",
-    )
-    .await
-    .unwrap();
-    run(&mut m, late + 30_000).await;
-    assert_eq!(firing(&db).await, ["BackupVerifyFailed"]);
-    pg.batch_execute("UPDATE backup_proof SET chain_bad = false")
-        .await
-        .unwrap();
-    run(&mut m, late + 40_000).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-
-    let verified = async |oldest_ms: i64, n: u64| {
-        let cycle = serde_json::json!({
-            "cycle": 1, "done": 3, "total": 5, "unproven": n, "oldest_ms": oldest_ms, "late": n,
-        });
-        let end = serde_json::json!({ "cycle": cycle, "waits": null, "error": null }).to_string();
-        pg.execute(
-            "INSERT INTO job (name, args, state, started, ended, checkpoint) \
-             VALUES ('backup', '{\"by\": \"backup verify\"}', 'done', $1, $1, $2::text::jsonb)",
-            &[&at(late), &end],
-        )
-        .await
-        .unwrap();
-    };
-    verified(late - 34 * 24 * HOUR, 2).await;
-    run(&mut m, late + 50_000).await;
-    assert_eq!(firing(&db).await, ["BackupLate"]);
-    assert_eq!(
-        stored_row(&db, "BackupLate").await.value.as_deref(),
-        Some(
-            "2 partitions of the backup have had no passed proof for 33 days, the first of them for 34"
-        )
-    );
-    verified(late, 0).await;
-    run(&mut m, late + 60_000).await;
-    assert_eq!(firing(&db).await, Vec::<String>::new());
-    unlock(m).await;
-}
-
-/// Writes the row of a run of the command `by` that began at `ms` and has no end.
-async fn begins(db: &TempDb, by: &str, ms: i64) -> i64 {
-    let sql = "INSERT INTO job (name, args, state, started) \
-               VALUES ('backup', jsonb_build_object('by', $1::text), 'running', $2) RETURNING id";
-    let row = db.postgres().query_one(sql, &[&by, &at(ms)]).await.unwrap();
-    row.get(0)
-}
-
-// Property: with no good backup for 26 h `BackupLate` leaves out a run that began before that, goes on and moves, and
-// fires for one that never began, for one that gave no sign for more than 30 min, whether it stands or its process is
-// dead, and beside a verify that runs. Source of truth: docs/spec/flow.md#alerts (`BackupLate`), the rows planted here by
-// SQL.
-#[tokio::test]
-async fn a_backup_that_moves_is_not_late() {
-    let db = TempDb::new().await;
-    let url = db.postgres_url();
-    let pg = db.postgres();
-    let mut m = maintain(&db, &url, courier(None, None)).await;
-    m.target = Some("file");
-    let mut fires = async |ms: i64| {
-        row::upsert(pg, &collect(ms, ms)).await.unwrap();
-        m.tick(at(ms)).await;
-        firing(&db).await == ["BackupLate"]
-    };
-    assert!(!fires(NOW).await);
-    let mut now = NOW + 27 * HOUR;
-    assert!(fires(now).await, "it never began");
-    begins(&db, "backup verify", now).await;
-    now += 10_000;
-    assert!(fires(now).await, "a verify makes no backup");
-    let id = begins(&db, "backup run", NOW + 26 * HOUR).await;
-    job::backup_moved(pg, id, at(now)).await.unwrap();
-    now += 30 * 60_000;
-    assert!(!fires(now).await, "the last moment with no sign");
-    assert!(fires(now + 1).await, "it stands");
-    now += 10_000;
-    job::backup_moved(pg, id, at(now)).await.unwrap();
-    assert!(!fires(now + 10_000).await, "it moves again");
-    assert!(fires(now + 31 * 60_000).await, "its process is dead");
-    unlock(m).await;
-}
-
-// Property: a backup that fails at each try, and one whose process dies in each run, is one `BackupLate`, from 26 h after
-// the last good one until a backup is done: a new try that moves neither ends the alert nor keeps it from starting.
-// Source of truth: docs/spec/flow.md#one-message and #alerts (`BackupLate`), the rows planted here by SQL.
-#[tokio::test]
-async fn a_backup_that_never_ends_well_is_one_alert() {
-    // How long a try takes, and the pause after it: a failed one is due again in an hour, a killed one at once.
-    for (takes, pause) in [(20 * 60_000, HOUR), (20 * 60_000, 0)] {
-        let db = TempDb::new().await;
-        let pg = db.postgres();
-        let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
-        m.target = Some("file");
-        let mut tick = async |ms: i64| {
-            row::upsert(pg, &collect(ms, ms)).await.unwrap();
-            m.tick(at(ms)).await;
-            let row = stored_row(&db, "BackupLate").await;
-            (row.state, row.since)
-        };
-        tick(NOW).await;
-        let late = NOW + 26 * HOUR;
-        let (mut now, mut since) = (NOW + 24 * HOUR, None);
-        while now < late + 6 * HOUR {
-            let began = now;
-            let id = begins(&db, "backup run", began).await;
-            for ms in [began + 10_000, began + takes - 10_000] {
-                job::backup_moved(pg, id, at(ms)).await.unwrap();
-                let (state, fired) = tick(ms).await;
-                let fires = began > late;
-                assert_eq!(state == alert_state::State::Firing, fires, "{pause}: {ms}");
-                since = since.or(fired.filter(|_| fires));
-                assert!(!fires || fired == since, "{pause}: a second alert at {ms}");
-            }
-            now += takes;
-            job::end(pg, &[id], false, at(now)).await.unwrap();
-            if pause > 0 {
-                tick(now).await;
-            }
-            now += pause;
-        }
-        assert!(since.is_some());
-        let done = "INSERT INTO job (name, args, state, started, ended) \
-                    VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)";
-        pg.execute(done, &[&at(now)]).await.unwrap();
-        assert_eq!(tick(now + 10_000).await.0, alert_state::State::Resolved);
-        unlock(m).await;
-    }
-}
-
-// Property: after a backup that ended a year from now, by a clock that was ahead, `BackupLate` is not silent until that
-// date: it counts 26 h from the first tick on the right clock, a backup that is done then resolves it, and it fires
-// again 26 h after that one. Source of truth: docs/spec/data.md#postgresql ("Backup runs"), docs/spec/flow.md#alerts
-// (`BackupLate`), the rows planted here by SQL.
-#[tokio::test]
-async fn backup_late_speaks_after_a_clock_ahead() {
-    let db = TempDb::new().await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
-    m.target = Some("file");
-    let mut tick = async |ms: i64| {
-        row::upsert(db.postgres(), &collect(ms, ms)).await.unwrap();
-        m.tick(at(ms)).await;
-        let row = stored_row(&db, "BackupLate").await;
-        (row.state, row.value)
-    };
-    let done = async |ended: i64| {
-        let sql = "INSERT INTO job (name, args, state, started, ended) \
-                   VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)";
-        db.postgres().execute(sql, &[&at(ended)]).await.unwrap();
-    };
-    done(NOW + 365 * 24 * HOUR).await;
-    assert_eq!(tick(NOW).await.0, alert_state::State::Resolved);
-    let late = NOW + 26 * HOUR + 1;
-    let (state, value) = tick(late).await;
-    assert_eq!(state, alert_state::State::Firing);
-    let text = "no backup since the target was set 26 h ago";
-    assert_eq!(value.as_deref(), Some(text));
-    done(late).await;
-    assert_eq!(tick(late + 10_000).await.0, alert_state::State::Resolved);
-    let (state, value) = tick(late + 27 * HOUR).await;
-    assert_eq!(state, alert_state::State::Firing);
-    assert_eq!(value.as_deref(), Some("last backup 27 h ago"));
-    unlock(m).await;
+    saved(&db, late + 30_000 + 365 * DAY_MS).await;
+    let ahead = "last backup 8760 h later than the clock of this machine".to_owned();
+    assert_eq!(told(m, late + 30_000).await, Some(ahead));
 }
 
 /// Writes one event and its appearance on a relay through the writer, the one door to these tables: one acknowledged epoch.

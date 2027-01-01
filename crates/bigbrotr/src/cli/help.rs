@@ -63,7 +63,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
         ],
     ),
     ("Data in and out", &["export", "import"]),
-    ("Care", &["backup", "restore", "upgrade", "prune", "scrub"]),
+    ("Care", &["backup", "restore", "upgrade", "prune"]),
     ("Reference", &["guide", "schema"]),
     (
         "Roles (Compose runs them, one per service)",
@@ -73,12 +73,11 @@ const GROUPS: [(&str, &[&str]); 8] = [
 
 /// What the first help does not have: the healthcheck of Docker, and the commands that another text names when they are
 /// the way forward.
-const NOT_FIRST: [&str; 7] = [
+const NOT_FIRST: [&str; 6] = [
     "wait",
     "health",
     "migrate",
     "rebuild",
-    "reconcile",
     "relay check",
     "relay sync",
 ];
@@ -123,7 +122,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("status relays", &[("status relays", "")]),
     ("status census", &[("status census", "")]),
     ("status disk", &[("status disk", "")]),
-    ("status backup", &[("status backup", "")]),
     (
         "doctor",
         &[
@@ -398,39 +396,24 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("import - --name old-relay", "from standard input"),
         ],
     ),
+    ("backup", &[("backup", "")]),
     (
-        "backup run",
+        "backup now",
         &[
-            ("backup run", ""),
-            (
-                "backup run --tag before-disk-swap",
-                "kept longer than the daily ones",
-            ),
-            (
-                "backup run --take-over",
-                "the target of a machine that is gone",
-            ),
+            ("backup now", ""),
+            ("backup now --all", "everything anew, as at a new target"),
         ],
     ),
-    (
-        "backup list",
-        &[
-            ("backup list", ""),
-            ("backup list --json --all | jq -c '.items[]'", ""),
-        ],
-    ),
-    (
-        "backup verify",
-        &[
-            ("backup verify", "the next partition of the newest"),
-            ("backup verify 2027-05-16T0911Z --all", ""),
-        ],
-    ),
+    ("backup check", &[("backup check", "")]),
     (
         "restore",
         &[
-            ("restore 2027-05-16T0911Z --dry-run", "the plan"),
-            ("restore pre-0.5.0", "by its tag"),
+            (
+                "restore",
+                "the newest night of this target, after a question",
+            ),
+            ("restore --to 2026-12-20", "an earlier one"),
+            ("restore s3://bucket/attic", "what another target has"),
         ],
     ),
     (
@@ -454,14 +437,6 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("rebuild", &[("rebuild ids", "")]),
-    ("reconcile", &[("reconcile", "")]),
-    (
-        "scrub",
-        &[
-            ("scrub --sample 10000", ""),
-            ("scrub", "every event of the record"),
-        ],
-    ),
     (
         "schema json",
         &[
@@ -840,7 +815,12 @@ pub(crate) mod tests {
         let mut now: BTreeSet<String> = names(shown).into_iter().collect();
         for path in NOT_FIRST {
             match path.split_once(' ') {
-                Some((_, under)) => assert!(!shown.contains(&format!("| {under}")), "{shown}"),
+                Some((of, under)) => {
+                    let (_, rows) = shown.split_once(&format!("\n  {of} ")).unwrap();
+                    let row = rows.lines().enumerate();
+                    let mut row = row.take_while(|(n, l)| *n == 0 || l.starts_with("    "));
+                    assert!(row.all(|(_, l)| !l.contains(under)), "{shown}");
+                }
                 None => assert!(now.insert(path.to_owned()), "{path} is in the first help"),
             }
         }

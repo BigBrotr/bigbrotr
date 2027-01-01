@@ -6,7 +6,6 @@ use bigbrotr_core::service::Service;
 
 use crate::migrations::OTHER_SCHEMA;
 use crate::ops::APPLY;
-use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
 use crate::{Engine, Error};
 
@@ -221,9 +220,6 @@ impl Error {
                 "this release cannot use the record of this installation",
                 OLD_RELEASE,
             ),
-            Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
-                return ProblemDoc::cursor_of_another_list();
-            }
             Error::NoBackupTarget => {
                 return ProblemDoc::new(
                     ProblemType::NoBackupTarget,
@@ -360,7 +356,7 @@ impl Error {
                 ProblemType::Internal,
                 "PostgreSQL holds a row that this binary cannot read".into(),
                 self.to_string(),
-                vec!["bigbrotr backup list".into()],
+                vec!["bigbrotr doctor".into()],
             );
         }
         match source.as_db_error() {
@@ -460,7 +456,7 @@ fn clickhouse_refusal(at: &str, text: &str) -> ProblemDoc {
         // A table that is gone comes back from a backup only.
         (
             "a table of the record is missing in ClickHouse",
-            &["bigbrotr doctor", "bigbrotr backup list"],
+            &["bigbrotr doctor", "bigbrotr backup"],
         )
     } else if DAMAGED.iter().any(|name| text.contains(name)) {
         // maintain takes a part that the disk never had out of its table (docs/spec/data.md#unclean-stop): `status` says
@@ -759,7 +755,7 @@ mod errors {
                 ("store-refused", 503, 1),
                 "a table of the record is missing in ClickHouse",
                 Some("code 60: Unknown table 'bb.events'. (UNKNOWN_TABLE)\n(count)"),
-                &["bigbrotr doctor", "bigbrotr backup list"],
+                &["bigbrotr doctor", "bigbrotr backup"],
             ),
             (
                 answered("Code: 47. DB::Exception: Unknown identifier `x`. (UNKNOWN_IDENTIFIER)"),
@@ -958,18 +954,6 @@ mod errors {
                 "the restore was refused",
                 own,
                 &["do this"],
-            ),
-            (
-                Error::BackupRefused {
-                    reason: NOT_ITS_CURSOR.into(),
-                    fix: fix(),
-                },
-                ("cursor-filter-mismatch", 400, 2),
-                "the cursor is not one of this list",
-                Some(
-                    "a cursor holds the filter of its list: give the filters of the page that printed it",
-                ),
-                &["run the command again without --cursor"],
             ),
             (
                 Error::BackupFailed {

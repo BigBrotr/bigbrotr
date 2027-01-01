@@ -145,7 +145,7 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
         backup.push(one("first write secrets/backup_credentials, mode 0600"));
     }
     backup.push(one(
-        "no backup of this host yet: the restore says the two ways",
+        "after the restore the backups of this host go there too",
     ));
     s.row("backup", &backup);
     s.row(

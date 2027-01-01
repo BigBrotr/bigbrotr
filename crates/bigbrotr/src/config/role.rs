@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use bigbrotr_store::ops::APPLY;
-use bigbrotr_store::ops::backup::target::Address;
+use bigbrotr_store::save::Address;
 use sha2::{Digest, Sha256};
 
 use super::Service;

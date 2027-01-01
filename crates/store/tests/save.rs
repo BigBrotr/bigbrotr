@@ -1,0 +1,1029 @@
+//! Saving and bringing back on real engines, with a folder as the target: what stands there after a night, also after one
+//! that was stopped at many places, and what comes back of it.
+//!
+//! A test over 10 s is one of whole nights and restores that are stopped at 15 to 30 places each: 1,000 to 3,000 statements,
+//! with nothing that waits. A decision of the plan has its table in `save/plan/tests.rs`, with no engine.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::task::Poll;
+
+use bigbrotr_core::clock;
+use bigbrotr_core::time::{Date, unix_ms};
+use bigbrotr_store::save::{self, Mended, Month, Restore, Target};
+use bigbrotr_store::tables::{Saved, TABLES};
+use bigbrotr_store::testkit::{TempDb, object_store};
+use bigbrotr_store::upkeep::{Turn, Waits};
+use bigbrotr_store::{Engine, Error, Store};
+use serde_json::Value;
+
+/// A folder of the test that goes with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(db: &TempDb, name: &str) -> Folder {
+        Folder(std::env::temp_dir().join(format!("bigbrotr-save-{}-{name}", db.name())))
+    }
+
+    fn target(&self) -> Target {
+        Target::folder(self.0.clone())
+    }
+
+    /// The paths of its files, sorted.
+    fn files(&self) -> Vec<String> {
+        fn walk(root: &Path, at: &Path, files: &mut Vec<String>) {
+            for entry in std::fs::read_dir(at).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                match path.is_dir() {
+                    true => walk(root, &path, files),
+                    false => files.push(path.strip_prefix(root).unwrap().display().to_string()),
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&self.0, &self.0, &mut files);
+        files.sort_unstable();
+        files
+    }
+
+    /// The rows by table of each copy that counts, by what it is of: `days/2026-12-30`.
+    fn copies(&self) -> BTreeMap<String, Vec<BTreeMap<String, u64>>> {
+        let mut copies: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for path in self.files().iter().filter(|p| p.ends_with("/list.json")) {
+            let list: Value =
+                serde_json::from_slice(&std::fs::read(self.0.join(path)).unwrap()).unwrap();
+            let rows = |engine: &str| {
+                let tables = list[engine].as_array().cloned().unwrap_or_default();
+                let rows = tables.into_iter().map(|t| {
+                    (
+                        t["table"].as_str().unwrap().to_owned(),
+                        t["rows"].as_u64().unwrap(),
+                    )
+                });
+                rows.collect::<BTreeMap<_, _>>()
+            };
+            let names: Vec<&str> = path.split('/').collect();
+            let what = names[1..names.len() - 2].join("/");
+            copies.entry(what).or_default().push(rows("clickhouse"));
+        }
+        copies
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn run(db: &TempDb, sql: &str) {
+    let done = db.clickhouse().query(sql).execute().await;
+    done.unwrap_or_else(|e| panic!("{e}: {sql}"));
+}
+
+async fn number(db: &TempDb, sql: &str) -> u64 {
+    let n = db.clickhouse().query(sql).fetch_one::<u64>().await;
+    n.unwrap_or_else(|e| panic!("{e}: {sql}"))
+}
+
+fn today() -> Date {
+    Date::from_days(unix_ms(clock::now()).div_euclid(86_400_000))
+}
+
+/// The events of a day, two thirds of them of months gone by and one third profiles; each on two relays of three; the
+/// reading that gave them; a check; and the count of the day before. Each id ends with a zero byte, and so does each short
+/// form of a pubkey: the engine compares two texts of different types as different there.
+async fn work(db: &TempDb, day: Date) {
+    let d = day.days();
+    let events = format!(
+        "WITH SHA256(toString(number % 7)) AS of, SHA256(toString(({d}, number))) AS any \
+         SELECT [1, 7, 0][number % 3 + 1] AS kind, \
+           toFixedString(substring(of, 1, 3) || '\\0abc\\0' || substring(of, 9), 32) AS pubkey, \
+           1792000000 + number * 200000 AS created_at, toFixedString(substring(any, 1, 31) || '\\0', 32) AS id, \
+           SHA256('a') || SHA256('b') AS sig, [['t', toString(number)]] AS tags, 'text ' || toString(number) AS content, \
+           length(content) AS content_len, {d} AS insert_day FROM numbers(30)"
+    );
+    let copies = format!(
+        "SELECT created_at, id, 1 + (number + r) % 3 AS relay_url_id, 0 AS change_number, 'live' AS method, 0 AS with_auth, \
+           0 AS import_id, ({d}, fromUnixTimestamp64Milli(toInt64({d}) * 86400000 + 5000), \
+           toFixedString(substring(pubkey, 1, 8), 8)) AS first, kind FROM (SELECT *, number FROM ({events})) \
+           ARRAY JOIN [0, 1] AS r"
+    )
+    .replace("FROM numbers(30)", ", number FROM numbers(30)");
+    let readings = format!(
+        "SELECT 1 + number AS relay_url_id, fromUnixTimestamp64Milli(toInt64({d}) * 86400000) AS started_at, \
+           'live' AS looks_at, [(0, 65535)] AS kinds, started_at + 3600 AS ended_at, 'interrupted' AS outcome, \
+           'timeout' AS reason, 20 AS events_received, {d} AS insert_day FROM numbers(3)"
+    );
+    for (table, rows, columns) in [
+        (
+            "events",
+            &events,
+            "kind, pubkey, created_at, id, sig, tags, content, content_len, insert_day",
+        ),
+        (
+            "copy_changes",
+            &copies,
+            "created_at, id, relay_url_id, change_number, method, with_auth, import_id, first, kind",
+        ),
+        (
+            "readings",
+            &readings,
+            "relay_url_id, started_at, looks_at, kinds, ended_at, outcome, reason, events_received, insert_day",
+        ),
+    ] {
+        run(
+            db,
+            &format!("INSERT INTO {table} ({columns}) SELECT {columns} FROM ({rows})"),
+        )
+        .await;
+        // The last event was on its way at midnight: its copy was written before, and it after.
+        let written = match table {
+            "events" => format!("{d} + (content = 'text 29')"),
+            _ => d.to_string(),
+        };
+        let tray = format!(
+            "INSERT INTO tray_{table} ({columns}, written) SELECT {columns}, {written} FROM ({rows})"
+        );
+        run(db, &tray).await;
+    }
+    run(
+        db,
+        &format!(
+            "INSERT INTO checks (type, host, relay_url_id, at, written_by, status) \
+             SELECT 'open', 1, 1 + number, fromUnixTimestamp64Milli(toInt64({d}) * 86400000), 1, 'ok' FROM numbers(3)"
+        ),
+    )
+    .await;
+    // The count of a day has its second as its number, and the newest row names all of them.
+    run(
+        db,
+        &format!(
+            "INSERT INTO relay_day SELECT 1 + number, 0, 202612, {d}, {d}, 10, 10 FROM numbers(3)"
+        ),
+    )
+    .await;
+    run(
+        db,
+        &format!(
+            "INSERT INTO counted (number, day, map, removal, month, wrong, numbers, ended) SELECT {d}, {d}, 1, 0, NULL, 0, \
+               arrayConcat((SELECT argMax(numbers, number) FROM counted), [({d}, {d})]), now64(3)"
+        ),
+    )
+    .await;
+    let epoch = day.start_ms() + 3_600_000;
+    let w = clock::now() - std::time::Duration::from_secs(86_400);
+    db.postgres()
+        .execute(
+            "INSERT INTO batch (epoch, writer, w, insert_day, rows, chain_ms) VALUES ($1, 'live', $2, $3, 30, 5)",
+            &[&epoch, &w, &i32::try_from(d).unwrap()],
+        )
+        .await
+        .unwrap();
+}
+
+/// An installation that worked on `days`, with two relays and a second address of the first.
+async fn installation(days: &[Date]) -> TempDb {
+    let db = TempDb::new().await;
+    run(
+        &db,
+        "INSERT INTO relay_urls SELECT 1 + number, 'wss://r' || toString(number) || '.example', 'clearnet', 1, 1, 0, \
+           now64(3), 'seed' FROM numbers(3)",
+    )
+    .await;
+    run(
+        &db,
+        "INSERT INTO relay_of_url SELECT 1 + number, 1 + number % 2, 1, now64(3), 'operator' FROM numbers(3)",
+    )
+    .await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (name, network) VALUES ('example', 'clearnet'); \
+             INSERT INTO relay_url (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             SELECT 'wss://r' || n || '.example', 1, 1, 'clearnet', 'active', now(), now(), 'seed \\ with a tab' || chr(9) \
+             FROM generate_series(0, 2) AS n",
+        )
+        .await
+        .unwrap();
+    for day in days {
+        work(&db, *day).await;
+    }
+    db
+}
+
+/// Saves as the worker does in a night, but for the days of the tray, which stay.
+async fn night(store: &Store, target: &Target, days: &[Date]) -> Result<Turn, Error> {
+    for day in days {
+        let turn = save::day(store, target, *day).await?;
+        if turn != Turn::Done {
+            return Ok(turn);
+        }
+    }
+    let settings = vec![("bigbrotr.toml".to_owned(), b"[keep]\n".to_vec())];
+    let turn = save::state(store, target, settings, Some(30)).await?;
+    if turn != Turn::Done {
+        return Ok(turn);
+    }
+    for what in save::due(store, target, today()).await? {
+        let turn = save::anew(store, target, what).await?;
+        if turn != Turn::Done {
+            return Ok(turn);
+        }
+    }
+    Ok(Turn::Done)
+}
+
+/// What `act` gives, but a stop before its poll of the number `polls` drops it where it stands, as a kill does.
+async fn stopped<T>(polls: usize, act: impl Future<Output = T>) -> Option<T> {
+    let (mut act, mut left) = (pin!(act), polls);
+    poll_fn(|cx| {
+        if left == 0 {
+            return Poll::Ready(None);
+        }
+        left -= 1;
+        act.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// Runs `act` again and again, each time stopped a little later, until it ends. The number of the stops.
+async fn through_stops<F: Future<Output = Result<Turn, Error>>>(act: impl Fn() -> F) -> usize {
+    let (mut polls, mut stops) = (1, 0);
+    loop {
+        match stopped(polls, act()).await {
+            Some(Ok(Turn::Done)) => return stops,
+            None => stops += 1,
+            // The session of the one before, which has the lock, ends a moment after it.
+            Some(Ok(Turn::Waits(_) | Turn::More)) => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await
+            }
+            Some(Err(e)) => panic!("{e}"),
+        }
+        polls += polls / 2 + 1;
+    }
+}
+
+// Property: a night that is stopped at many places and goes on has in the end a whole copy of each day, of each month, of each
+// count and of the state, whose lists have every row of the record once and whose files are those that were written; nothing is
+// left to save, and the next night makes no new copy of what did not change. Source of truth: the rows that the test wrote.
+#[tokio::test]
+async fn a_night_that_is_stopped_anywhere_saves_all() {
+    let days = [3, 2, 1].map(|n| today().days_ago(n));
+    let db = installation(&days).await;
+    let folder = Folder::new(&db, "a");
+    let target = folder.target();
+    let stops = through_stops(|| night(db.store(), &target, &days)).await;
+    assert!(stops > 10, "{stops}");
+
+    let copies = folder.copies();
+    let rows = |what: &str, table: &str| -> u64 {
+        let of = copies.iter().filter(|(name, _)| name.starts_with(what));
+        of.map(|(_, all)| all.last().unwrap().get(table).copied().unwrap_or(0))
+            .sum()
+    };
+    // An event that came after midnight is in the copies of both days: with the rest of its epoch, and with those of its night.
+    for (table, each, twice) in [
+        ("events", 30, 2),
+        ("copy_changes", 60, 0),
+        ("readings", 3, 0),
+    ] {
+        assert_eq!(rows("days/", table), 3 * each + twice, "{table}");
+        assert_eq!(rows("months/", table), 3 * each, "{table}");
+    }
+    assert_eq!(rows("months/checks", "checks"), 9);
+    assert_eq!(rows("counts/", "relay_day"), 9);
+    assert_eq!(
+        copies
+            .keys()
+            .filter(|what| what.starts_with("counts/"))
+            .count(),
+        3
+    );
+    assert_eq!(rows("state", "relay_urls"), 3);
+    for (what, all) in &copies {
+        assert!(
+            all.len() == 1 || what == "state",
+            "{what}: {} copies",
+            all.len()
+        );
+    }
+    let checked = save::check(db.store(), &target).await.unwrap();
+    assert_eq!(checked.damaged, [""; 0]);
+    assert!(
+        save::due(db.store(), &target, today())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Only the state is new, and the days go, as every month was saved after them.
+    let stays = |path: &String| !path.contains("/state/") && !path.contains("/days/");
+    let before: Vec<String> = folder.files().into_iter().filter(stays).collect();
+    assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
+    let mut after = folder.files();
+    assert!(
+        !after.iter().any(|path| path.contains("/days/")),
+        "{after:?}"
+    );
+    after.retain(stays);
+    assert_eq!(before, after);
+}
+
+// Property: at a target that has not the last state of this installation nothing is written, until a person lets go of the old
+// one; and a record that lost its events takes no copy away. Source of truth: the files of the folder.
+#[tokio::test]
+async fn nothing_goes_to_a_wrong_target_or_over_a_lost_record() {
+    let days = [today().days_ago(1)];
+    let db = installation(&days).await;
+    let (old, new) = (Folder::new(&db, "old"), Folder::new(&db, "new"));
+    assert_eq!(
+        night(db.store(), &old.target(), &days).await.unwrap(),
+        Turn::Done
+    );
+    let waits = night(db.store(), &new.target(), &days).await.unwrap();
+    assert!(
+        matches!(&waits, Turn::Waits(Waits::Target(why)) if why.contains("not the target of yesterday")),
+        "{waits:?}"
+    );
+    assert_eq!(new.files(), [""; 0]);
+    save::new_target(db.store()).await.unwrap();
+    assert_eq!(
+        night(db.store(), &new.target(), &days).await.unwrap(),
+        Turn::Done
+    );
+
+    // A clock that was wrong then or is now: what would be written now could lack what came in between.
+    let before = new.files();
+    let at = |sql: &'static str| db.postgres().execute(sql, &[]);
+    at("UPDATE installation SET saved_at = saved_at + interval '1 year'")
+        .await
+        .unwrap();
+    let waits = night(db.store(), &new.target(), &days).await.unwrap();
+    assert!(
+        matches!(&waits, Turn::Waits(Waits::Target(why)) if why.contains("later than the clock")),
+        "{waits:?}"
+    );
+    at("UPDATE installation SET saved_at = saved_at - interval '1 year'")
+        .await
+        .unwrap();
+
+    for table in ["events", "copy_changes", "readings"] {
+        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    let waits = save::state(db.store(), &new.target(), Vec::new(), None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&waits, Turn::Waits(Waits::Target(why)) if why.contains("the record has no event")),
+        "{waits:?}"
+    );
+    assert_eq!(new.files(), before);
+    assert_eq!(number(&db, "SELECT count() FROM events").await, 0);
+}
+
+// Property: `backup check` names a file that is not what was written, and the copy of it is made again in the next night.
+// Source of truth: the byte that the test changes.
+#[tokio::test]
+async fn a_damaged_copy_is_found_and_made_again() {
+    let days = [today().days_ago(1)];
+    let db = installation(&days).await;
+    let folder = Folder::new(&db, "a");
+    let target = folder.target();
+    assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
+    let is_month = |p: &&String| p.contains("/months/events-2026") && p.ends_with(".parquet");
+    let file = folder.files().iter().find(is_month).unwrap().clone();
+    let mut bytes = std::fs::read(folder.0.join(&file)).unwrap();
+    bytes[40] ^= 1;
+    std::fs::write(folder.0.join(&file), bytes).unwrap();
+    let checked = save::check(db.store(), &target).await.unwrap();
+    assert_eq!(checked.damaged, [file]);
+    assert_eq!(
+        save::due(db.store(), &target, today()).await.unwrap().len(),
+        1
+    );
+    assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
+    let checked = save::check(db.store(), &target).await.unwrap();
+    assert_eq!(checked.damaged, [""; 0]);
+}
+
+/// Every row that a backup brings back, by table: how many and the sum over their values. A row that stands there twice and
+/// joins with itself counts once; the results of a count that does not count are none.
+async fn all_rows(db: &TempDb) -> BTreeMap<&'static str, (u64, String)> {
+    let of = |engine| {
+        let saved = TABLES.iter().filter(|t| t.saved != Saved::Again);
+        saved.filter(move |t| t.engine == engine)
+    };
+    let columns: Vec<(String, String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT table, any(engine), arrayStringConcat(groupArray('`' || name || '`'), ', ') FROM ( \
+               SELECT c.table, t.engine, c.name FROM system.columns AS c \
+               INNER JOIN system.tables AS t ON t.database = c.database AND t.name = c.table \
+               WHERE c.database = currentDatabase() AND t.database = currentDatabase() \
+               AND c.default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY c.position) GROUP BY table",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let sums = of(Engine::ClickHouse).map(|table| {
+        let (name, engine, columns) = columns.iter().find(|(t, ..)| t == table.name).unwrap();
+        let joined = if engine == "MergeTree" { "" } else { " FINAL" };
+        let counts = match table.saved {
+            Saved::Count => " WHERE number IN (SELECT number FROM counted_now)",
+            _ => "",
+        };
+        format!(
+            "SELECT '{name}', count(), toString(sum(cityHash64(toString(tuple({columns}))))) FROM `{name}`{joined}{counts}"
+        )
+    });
+    let sums = sums.collect::<Vec<_>>().join(" UNION ALL ");
+    let sums: Vec<(String, u64, String)> = db.clickhouse().query(&sums).fetch_all().await.unwrap();
+    let texts = of(Engine::Postgres).map(|table| {
+        let name = table.name;
+        format!(
+            "SELECT '{name}', count(*), coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') FROM \"{name}\" AS t"
+        )
+    });
+    let texts = texts.collect::<Vec<_>>().join(" UNION ALL ");
+    let texts = db.postgres().query(&texts, &[]).await.unwrap();
+    let texts = texts.iter().map(|row| {
+        let rows = u64::try_from(row.get::<_, i64>(1)).unwrap();
+        (row.get(0), rows, row.get(2))
+    });
+    let all = sums.into_iter().chain(texts);
+    let named = |name: String| TABLES.iter().find(|t| t.name == name).unwrap().name;
+    all.map(|(name, rows, sum)| (named(name), (rows, sum)))
+        .collect()
+}
+
+/// The tables that a restore changes itself: the work that waits, the version of the rules, and its own id.
+const CHANGED: [&str; 4] = ["derived", "installation", "job", "rules_version"];
+
+fn assert_back(
+    before: &BTreeMap<&str, (u64, String)>,
+    mut after: BTreeMap<&'static str, (u64, String)>,
+    but: &[&'static str],
+) {
+    let mut before = before.clone();
+    for table in CHANGED.iter().chain(but) {
+        before.remove(table);
+        after.remove(table);
+    }
+    assert_eq!(before, after);
+}
+
+/// An installation after two nights, yesterday and today, with what it had at each: the months were saved yesterday, but for
+/// one, and the last day came since. A count goes on, whose rows count for nobody yet.
+struct TwoNights {
+    db: TempDb,
+    folder: Folder,
+    installation: String,
+    yesterday: BTreeMap<&'static str, (u64, String)>,
+    today: BTreeMap<&'static str, (u64, String)>,
+}
+
+async fn two_nights() -> TwoNights {
+    let days = [4, 3, 2].map(|n| today().days_ago(n));
+    let db = installation(&days).await;
+    let folder = Folder::new(&db, "a");
+    let target = folder.target();
+    let version = db
+        .postgres()
+        .execute("UPDATE rules_version SET version = 41", &[])
+        .await;
+    assert_eq!(version.unwrap(), 1);
+    let yesterday = all_rows(&db).await;
+    assert_eq!(night(db.store(), &target, &days).await.unwrap(), Turn::Done);
+
+    // The night was yesterday.
+    let installation = folder.files()[0].split('/').next().unwrap().to_owned();
+    let (now, then) = (today().to_string(), today().days_ago(1).to_string());
+    let copies: std::collections::BTreeSet<PathBuf> = (folder.files().iter())
+        .map(|path| folder.0.join(path).parent().unwrap().to_owned())
+        .collect();
+    for copy in copies {
+        let at = copy
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace(&now, &then);
+        std::fs::rename(&copy, copy.with_file_name(at)).unwrap();
+    }
+    let renamed = db
+        .postgres()
+        .execute(
+            "UPDATE installation SET saved_at = saved_at - interval '1 day'",
+            &[],
+        )
+        .await;
+    assert_eq!(renamed.unwrap(), 1);
+
+    work(&db, today().days_ago(1)).await;
+    run(
+        &db,
+        "INSERT INTO relay_day SELECT 7, 0, 202612, 20000, 4000000000, 10, 10",
+    )
+    .await;
+    let at_last = all_rows(&db).await;
+    let last = [today().days_ago(1)];
+    assert_eq!(night(db.store(), &target, &last).await.unwrap(), Turn::Done);
+    TwoNights {
+        db,
+        folder,
+        installation,
+        yesterday,
+        today: at_last,
+    }
+}
+
+/// A restore into a new installation, which is stopped at many places.
+async fn restored(of: &TwoNights, to: Option<Date>) -> TempDb {
+    let (db, target) = (TempDb::new().await, of.folder.target());
+    let found = Restore::find(db.store(), &target, &of.installation, to).await;
+    let found = found.unwrap();
+    let begins = through_stops(async || {
+        match found.begin(db.store(), &target).await {
+            Ok(()) => Ok(Turn::Done),
+            // The one before ended, and its answer was lost; or its session, with the lock, ends in a moment.
+            Err(Error::RestoreRefused { reason, .. }) if reason.contains("goes on here") => {
+                Ok(Turn::Done)
+            }
+            Err(Error::RestoreRefused { reason, .. })
+                if reason.contains("is being made") || reason.ends_with("runs") =>
+            {
+                Ok(Turn::More)
+            }
+            Err(e) => Err(e),
+        }
+    })
+    .await;
+    let loads = through_stops(async || save::bring_back(db.store(), &target).await).await;
+    assert!(begins > 10 && loads > 10, "{begins}, {loads}");
+    db
+}
+
+// Property: of an installation that is gone, a new one gets every row back that it had in its last night, and none that came
+// later; a restore that is stopped at many places loses none and makes none twice. Source of truth: a sum over every value of
+// every row of each table, before the night and after the restore.
+#[tokio::test]
+async fn a_dead_machine_comes_back_as_of_its_last_night() {
+    let all = two_nights().await;
+    work(&all.db, today()).await;
+    let later = save::day(all.db.store(), &all.folder.target(), today()).await;
+    assert_eq!(later.unwrap(), Turn::Done);
+    let db = restored(&all, None).await;
+    assert_back(&all.today, all_rows(&db).await, &[]);
+    assert_eq!(number(&db, "SELECT count() FROM not_read").await, 0);
+    // The one of the backup, in the place of the 0 of `migrate`, and one more: the removals are open again.
+    let version = "SELECT version FROM rules_version";
+    let version = db.postgres().query(version, &[]).await.unwrap();
+    assert_eq!(version.iter().map(|r| r.get(0)).collect::<Vec<i64>>(), [42]);
+    // The lists came with the events, and nothing but them is whole yet.
+    assert_eq!(db.lists_differ().await[0], (0, 0));
+    db.known_by_the_rule().await;
+    let whole = "SELECT string_agg(tbl, ' ' ORDER BY tbl) FROM derived WHERE state = 'ok'";
+    let whole = db.postgres().query_one(whole, &[]).await.unwrap();
+    assert_eq!(whole.get::<_, Option<&str>>(0), Some("lists"));
+    // Every read counts the second address with the first.
+    let of_third = "SELECT toUInt64(relay_id) FROM relay_of_url_now WHERE relay_url_id = 3";
+    assert_eq!(number(&db, of_third).await, 1);
+    // It saves from now on as one of its own, beside the old one.
+    let target = all.folder.target();
+    assert_eq!(night(db.store(), &target, &[]).await.unwrap(), Turn::Done);
+    assert_eq!(save::nights(&target).await.unwrap().len(), 2);
+}
+
+// Property: a restore goes into engines that only `migrate` has filled. With one row of any work, also of the census alone, it
+// is refused and changes nothing. Source of truth: every row of every table, before and after.
+#[tokio::test]
+async fn a_restore_never_joins_two_records() {
+    let of = installation(&[today().days_ago(1)]).await;
+    let folder = Folder::new(&of, "a");
+    let target = folder.target();
+    let saved = night(of.store(), &target, &[today().days_ago(1)]).await;
+    assert_eq!(saved.unwrap(), Turn::Done);
+    let name = save::nights(&target).await.unwrap().remove(0).installation;
+    let db = TempDb::new().await;
+    let found = Restore::find(db.store(), &target, &name, None).await;
+    let found = found.unwrap();
+    let check = "INSERT INTO checks (type, host, relay_url_id, at, written_by, status) SELECT 'dns', 1, 0, now64(3), 1, 'ok'";
+    let reading = "INSERT INTO readings (relay_url_id, started_at, ended_at, outcome, reason) \
+                   SELECT 1, now64(3), now64(3), 'interrupted', 'timeout'";
+    for (table, row) in [("checks", check), ("readings", reading)] {
+        run(&db, row).await;
+        let before = all_rows(&db).await;
+        let begun = found.begin(db.store(), &target).await;
+        let again = Restore::find(db.store(), &target, &name, None).await;
+        for refused in [begun, again.map(drop)] {
+            assert!(
+                matches!(&refused, Err(Error::RestoreRefused { reason, .. }) if reason.contains(table)),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(before, all_rows(&db).await);
+        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    found.begin(db.store(), &target).await.unwrap();
+}
+
+// Property: what a later version saved is refused and named, and nothing of it is loaded: a column, a table, and another form of
+// the whole target. Source of truth: the lists that the test changes.
+#[tokio::test]
+async fn a_restore_refuses_what_it_does_not_know() {
+    let of = installation(&[today().days_ago(1)]).await;
+    let folder = Folder::new(&of, "a");
+    let target = folder.target();
+    let saved = night(of.store(), &target, &[today().days_ago(1)]).await;
+    assert_eq!(saved.unwrap(), Turn::Done);
+    let name = save::nights(&target).await.unwrap().remove(0).installation;
+    let files = folder.files();
+    let list = files
+        .iter()
+        .find(|p| p.contains("/state/") && p.ends_with("list.json"));
+    let list = folder.0.join(list.unwrap());
+    let text = std::fs::read_to_string(&list).unwrap();
+    let db = TempDb::new().await;
+    let before = all_rows(&db).await;
+    let refused = async |named: &str| {
+        let found = Restore::find(db.store(), &target, &name, None).await;
+        let Err(Error::RestoreRefused { reason, .. }) = found.map(drop) else {
+            panic!("{named} is not refused");
+        };
+        assert!(reason.contains(named), "{reason}");
+        assert_eq!(before, all_rows(&db).await);
+    };
+    for (was, is, named) in [
+        ("\"form\": 1", "\"form\": 2", "form 2"),
+        ("\"table\": \"docs\"", "\"table\": \"later\"", "later"),
+        ("\"network\"", "\"later_column\"", "later_column"),
+    ] {
+        assert!(text.contains(was), "{was}");
+        std::fs::write(&list, text.replace(was, is)).unwrap();
+        refused(named).await;
+    }
+    std::fs::write(&list, text).unwrap();
+    let month = list.ancestors().nth(3).unwrap().join("months");
+    std::fs::create_dir_all(month.join("later-202601/2026-02-01T031000Z")).unwrap();
+    std::fs::write(
+        month.join("later-202601/2026-02-01T031000Z/list.json"),
+        "{}",
+    )
+    .unwrap();
+    refused("later").await;
+}
+
+// Property: `--to` brings back an earlier night, with no row of a later one, and with the numbers of that night. Source of
+// truth: the sums of that night.
+#[tokio::test]
+async fn an_earlier_night_comes_back_as_it_was() {
+    let all = two_nights().await;
+    let db = restored(&all, Some(today().days_ago(1))).await;
+    // `counted` has one row more, which names the counts up to that night.
+    assert_back(&all.yesterday, all_rows(&db).await, &["counted"]);
+}
+
+// Property: what comes in while a person makes a backup is in it whole or not at all. An epoch that was on its way at midnight
+// has all its rows in the day before, so none comes back in halves; an event whose copy was not written yet when the copies
+// were read does not come back, as no relay would have given it; and a relay that is entered meanwhile leaves no number that
+// the new installation gives again. Source of truth: the two events that are planted here, and the ids in ClickHouse.
+#[tokio::test]
+async fn what_came_in_while_it_was_saved_is_whole_or_not_there() {
+    let yesterday = today().days_ago(1);
+    let of = installation(&[yesterday]).await;
+    work(&of, today()).await;
+    let plant = async |table: &str, name: &str, day: Date| {
+        let (columns, values) = match table {
+            "events" => (
+                "kind, pubkey, created_at, id, sig, tags, content, content_len",
+                format!(
+                    "1, SHA256('p'), 1790000001, SHA256('{name}'), SHA256('a') || SHA256('b'), [], 'text', 4"
+                ),
+            ),
+            _ => (
+                "created_at, id, relay_url_id, change_number, method, with_auth, import_id, first, kind",
+                format!(
+                    "1790000001, SHA256('{name}'), 1, 0, 'live', 0, 0, \
+                     ({}, now64(3), toFixedString(substring(SHA256('p'), 1, 8), 8)), 1",
+                    day.days()
+                ),
+            ),
+        };
+        let (columns, values) = match table {
+            "events" => (
+                format!("{columns}, insert_day"),
+                format!("{values}, {}", day.days()),
+            ),
+            _ => (columns.to_owned(), values),
+        };
+        for table in [table.to_owned(), format!("tray_{table}")] {
+            run(
+                &of,
+                &format!("INSERT INTO {table} ({columns}) SELECT {values}"),
+            )
+            .await;
+        }
+    };
+    plant("events", "alone", today()).await;
+    let late = today().start_ms() - 1;
+    let pg = of.postgres();
+    let opens = "INSERT INTO open_epoch (epoch, writer) VALUES ($1, 'bulk')";
+    pg.execute(opens, &[&late]).await.unwrap();
+
+    let folder = Folder::new(&of, "a");
+    let target = folder.target();
+    let settings = vec![("bigbrotr.toml".to_owned(), b"[keep]\n".to_vec())];
+    let backup = save::now(of.store(), &target, settings, false, |_| ());
+    let writes = async {
+        for n in 0..30 {
+            let url = bigbrotr_core::url::canonical(&format!("wss://new{n}.example.com")).unwrap();
+            of.store().relay_id(&url, "operator").await.unwrap();
+        }
+        for table in ["events", "copy_changes"] {
+            plant(table, "late", yesterday).await;
+        }
+        let closes = "DELETE FROM open_epoch WHERE epoch = $1";
+        pg.execute(closes, &[&late]).await.unwrap();
+    };
+    let (night, ()) = tokio::join!(backup, writes);
+    assert_eq!(night.unwrap(), today());
+
+    let name = save::nights(&target).await.unwrap().remove(0).installation;
+    let db = TempDb::new().await;
+    let found = Restore::find(db.store(), &target, &name, None)
+        .await
+        .unwrap();
+    found.begin(db.store(), &target).await.unwrap();
+    let back = save::bring_back(db.store(), &target).await;
+    assert_eq!(back.unwrap(), Turn::Done);
+    assert_eq!(number(&db, "SELECT count() FROM events FINAL").await, 61);
+    let alone = "SELECT count() FROM events WHERE id = SHA256('alone')";
+    assert_eq!(number(&db, alone).await, 0);
+    assert_eq!(number(&db, "SELECT count() FROM tray_events").await, 0);
+    let last = number(&db, "SELECT toUInt64(max(id)) FROM relay_urls").await;
+    let url = bigbrotr_core::url::canonical("wss://after.example.com").unwrap();
+    let next = db.store().relay_id(&url, "operator").await.unwrap();
+    assert!(u64::from(next.0) > last, "{next:?}, {last}");
+}
+
+// Property: a month of which the engine lost a part is whole again, from its own copy and the days since or the tray; also one
+// of a result, one that adds its rows up, and a day of the tray itself. What was read there is read again. It is never said to be
+// whole when rows are lost: what came after its copy, or what has no copy. Source of truth: the sums before the loss.
+#[tokio::test]
+async fn a_lost_month_comes_back() {
+    let TwoNights {
+        db, folder, today, ..
+    } = two_nights().await;
+    let target = folder.target();
+    let lose = async |table: &'static str, partition: u32, target: Option<&Target>| -> Mended {
+        let drop = format!("ALTER TABLE {table} DROP PARTITION ID '{partition}'");
+        run(&db, &drop).await;
+        let (month, mended) = (Month { table, partition }, RefCell::new(None));
+        through_stops(async || {
+            let came = save::mend(db.store(), target, month).await?;
+            let turn = match &came {
+                Mended::Waits(why) => Turn::Waits(why.clone()),
+                _ => Turn::Done,
+            };
+            mended.replace(Some(came));
+            Ok(turn)
+        })
+        .await;
+        mended.take().unwrap()
+    };
+    let yesterday = self::today().days_ago(1);
+    let day = u32::try_from(yesterday.days()).unwrap();
+    for (table, partition) in [
+        ("events", 202_610),
+        ("copy_changes", 2),
+        ("relay_day", 202_612),
+        ("tray_events", day),
+    ] {
+        assert_eq!(
+            lose(table, partition, Some(&target)).await,
+            Mended::Whole,
+            "{table}"
+        );
+    }
+    let of_day = format!(
+        "SELECT uniqExact(id) FROM tray_events WHERE written = {day} AND insert_day = {day}"
+    );
+    assert_eq!(number(&db, &of_day).await, 30);
+    // It came after the last night.
+    let check = "INSERT INTO checks (type, host, relay_url_id, at, written_by, status) SELECT 'dns', 9, 0, now64(3), 1, 'ok'";
+    run(&db, check).await;
+    let this_month = number(&db, "SELECT toUInt64(toYYYYMM(now('UTC')))").await;
+    let this_month = u32::try_from(this_month).unwrap();
+    let of_now = lose("checks", this_month, Some(&target)).await;
+    assert_eq!(of_now, Mended::InPart);
+    assert_back(&today, all_rows(&db).await, &["not_read"]);
+    assert_eq!(
+        number(
+            &db,
+            "SELECT uniqExact(created_from, created_to) FROM not_read"
+        )
+        .await,
+        2
+    );
+
+    assert_eq!(lose("events", 202_611, None).await, Mended::Whole);
+    assert_back(&today, all_rows(&db).await, &["not_read"]);
+    for table in ["tray_events", "tray_copy_changes", "tray_readings"] {
+        run(
+            &db,
+            &format!("ALTER TABLE {table} DROP PARTITION ID '{day}'"),
+        )
+        .await;
+    }
+    assert_eq!(lose("events", 202_611, None).await, Mended::InPart);
+}
+
+/// Writes another byte into the file at `path`.
+fn damage(folder: &Folder, path: &str) {
+    let file = folder.0.join(path);
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[40] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+}
+
+/// Puts a copy in the place of `path`, a file of the newest one, which is a second newer and equal: the one before is the
+/// older good one. The path of the same file in it.
+fn a_newer_one(folder: &Folder, path: &str) -> String {
+    let (copy, name) = path.rsplit_once('/').unwrap();
+    let time = copy.rsplit_once('T').unwrap().1;
+    let newer = copy.replace(time, "235959Z");
+    std::fs::create_dir(folder.0.join(&newer)).unwrap();
+    for file in std::fs::read_dir(folder.0.join(copy)).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), folder.0.join(&newer).join(file.file_name())).unwrap();
+    }
+    format!("{newer}/{name}")
+}
+
+// Property: what a damaged copy does not give is told, with its times and kinds, and everything else comes back; also of a
+// month whose copy is gone from the target. Source of truth: the files that the test changes.
+#[tokio::test]
+async fn what_a_damaged_copy_lacks_is_told() {
+    let all = two_nights().await;
+    let file = |what: &str| {
+        let is_it =
+            |p: &&String| p.contains(what) && p.contains("events") && p.ends_with(".parquet");
+        all.folder.files().iter().find(is_it).unwrap().clone()
+    };
+    damage(&all.folder, &file("/months/events-202610"));
+    damage(&all.folder, &file("/days/"));
+    let gone = file("/months/events-202611");
+    let gone = all.folder.0.join(gone.rsplitn(3, '/').nth(2).unwrap());
+    std::fs::remove_dir_all(gone).unwrap();
+
+    let db = restored(&all, None).await;
+    let after = all_rows(&db).await;
+    for table in ["checks", "relay_day", "relay_urls", "relay_url", "counted"] {
+        assert_eq!(all.today[table], after[table], "{table}");
+    }
+    // A day had 30 events, and the two months had some of the others.
+    assert!(
+        after["events"].0 > 30 && after["events"].0 < 90,
+        "{after:?}"
+    );
+    let told: Vec<(u64, u64, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT created_from, created_to, why FROM not_read ORDER BY created_from DESC",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let why = || "copy damaged".to_owned();
+    let (october, november) = (1_790_812_800, 1_793_491_200);
+    let months = [(november, 1_796_083_200, why()), (october, november, why())];
+    assert_eq!(told[..2], months);
+    assert_eq!(told[2..], [(0, u64::MAX, why())]);
+}
+
+// Property: an older good copy takes the place of one that is damaged, of a month and of a whole night, and then nothing is
+// lost. A night with no good copy changes nothing and names the file. Source of truth: the sums before, and the files that the
+// test changes.
+#[tokio::test]
+async fn an_older_good_copy_takes_the_place_of_a_damaged_one() {
+    let all = two_nights().await;
+    let now = today().to_string();
+    let file = |what: &str, name: &str| {
+        let is_it = |p: &String| p.contains(what) && p.contains(name);
+        all.folder.files().into_iter().find(is_it).unwrap()
+    };
+    let month = a_newer_one(&all.folder, &file("/months/events-202610", ".parquet"));
+    damage(&all.folder, &month);
+    let list = a_newer_one(&all.folder, &file(&format!("/state/{now}"), "list.json"));
+    let text = std::fs::read(all.folder.0.join(&list)).unwrap();
+    std::fs::write(all.folder.0.join(&list), &text[..text.len() / 2]).unwrap();
+
+    let db = restored(&all, None).await;
+    assert_back(&all.today, all_rows(&db).await, &[]);
+    assert_eq!(number(&db, "SELECT count() FROM not_read").await, 0);
+
+    // The one that is left of today, and then that of yesterday.
+    let (target, of) = (all.folder.target(), &all.installation);
+    let db = TempDb::new().await;
+    let find = async || Restore::find(db.store(), &target, of, None).await;
+    let left = file(&format!("/state/{now}"), "relay_urls");
+    damage(&all.folder, &left);
+    let plan = find().await.unwrap().plan;
+    assert_eq!(plan.night, today().days_ago(1));
+    let damaged = |path: &str| {
+        path.split('/')
+            .skip(1)
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    assert_eq!(plan.damaged, [damaged(&left), damaged(&list)]);
+    let last = file(&format!("/state/{}", today().days_ago(1)), "relay_urls");
+    damage(&all.folder, &last);
+    let refused = find().await.map(|found| found.plan);
+    assert!(
+        matches!(&refused, Err(Error::BackupNotFound { detail, .. }) if detail.contains(&last)),
+        "{refused:?}"
+    );
+    assert_eq!(number(&db, "SELECT count() FROM relay_urls").await, 0);
+}
+
+// Property: a target that goes away in the middle of a restore, at whatever place, ends the run with a word that names it;
+// nothing of what was half loaded passes for whole, and nothing that was not read for damaged: when it is there again, the
+// next runs bring everything back. Source of truth: the sums before the last night.
+#[tokio::test]
+async fn a_target_that_goes_away_in_a_restore_is_waited_for() {
+    let all = two_nights().await;
+    let (db, target) = (TempDb::new().await, all.folder.target());
+    let found = Restore::find(db.store(), &target, &all.installation, None).await;
+    found.unwrap().begin(db.store(), &target).await.unwrap();
+    let (here, away) = (all.folder.0.clone(), all.folder.0.with_extension("away"));
+    let (mut polls, mut waited) = (1, 0);
+    loop {
+        let (mut act, mut polled) = (Box::pin(save::bring_back(db.store(), &target)), 0);
+        let turn = poll_fn(|cx| {
+            if polled == polls {
+                std::fs::rename(&here, &away).unwrap();
+            }
+            polled += 1;
+            act.as_mut().poll(cx)
+        })
+        .await
+        .unwrap();
+        drop(act);
+        if away.exists() {
+            std::fs::rename(&away, &here).unwrap();
+        }
+        match turn {
+            Turn::Done => break,
+            Turn::Waits(Waits::Target(why)) => {
+                assert!(why.contains(target.shown()), "{why}");
+                waited += 1;
+            }
+            other => panic!("{other:?}"),
+        }
+        polls += polls / 2 + 1;
+    }
+    assert!(waited > 5, "{waited}");
+    assert_back(&all.today, all_rows(&db).await, &[]);
+    assert_eq!(number(&db, "SELECT count() FROM not_read").await, 0);
+}
+
+// Property: an object store does all that a folder does: a night goes there, `backup` and `restore` say what is there, and a new
+// installation gets it back. Source of truth: what the record had, and the nights and months of it.
+#[tokio::test]
+async fn an_object_store_is_a_target_too() {
+    let days = [2, 1].map(|n| today().days_ago(n));
+    let of = installation(&days).await;
+    let target = object_store(of.name()).await;
+    let had = all_rows(&of).await;
+    assert_eq!(night(of.store(), &target, &days).await.unwrap(), Turn::Done);
+
+    let seen = save::standing(of.store(), &target).await.unwrap();
+    assert_eq!((seen.months, seen.saved), (4, 4), "{seen:?}");
+    assert_eq!((seen.nights, seen.oldest), (vec![today()], Some(today())));
+    assert!(seen.lost.is_empty() && seen.damaged.is_empty() && seen.bytes > 0);
+
+    let name = save::nights(&target).await.unwrap().remove(0).installation;
+    let db = TempDb::new().await;
+    let found = Restore::find(db.store(), &target, &name, None).await;
+    let found = found.unwrap();
+    let plan = &found.plan;
+    assert_eq!((plan.night, plan.last), (today(), today().days_ago(1)));
+    assert_eq!((plan.months, plan.days), (4, 2));
+    let settings = [("bigbrotr.toml".to_owned(), b"[keep]\n".to_vec())];
+    assert_eq!(found.settings, settings);
+    found.begin(db.store(), &target).await.unwrap();
+    let begun = save::restoring(db.store(), &target).await.unwrap().unwrap();
+    assert!(begun.done == 0 && begun.all > 6, "{begun:?}");
+    assert_eq!(
+        save::bring_back(db.store(), &target).await.unwrap(),
+        Turn::Done
+    );
+    assert_eq!(save::restoring(db.store(), &target).await.unwrap(), None);
+    assert_back(&had, all_rows(&db).await, &[]);
+}

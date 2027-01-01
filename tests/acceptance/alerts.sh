@@ -7,7 +7,7 @@
 # 3. none for 10 min in `fail` (collect stopped);
 # 4. no request of any kind for 10 min after `docker compose stop`;
 # 5. notify_url gets a whole `firing` and then a `resolved` body of BackupLate. The product has no switch for it, so
-#    the script moves the end of the backup jobs 27 h back in PostgreSQL, and puts it right again.
+#    the script moves the time of the last night back in PostgreSQL, and puts it right again.
 # Tools: docker, docker compose, jq, curl, tcpdump, nsenter, sudo, awk, gh, git, sha256sum.
 set -eu
 # shellcheck source=tests/acceptance/lib.sh
@@ -122,30 +122,15 @@ n=$(count "$s0" "$s1" . .)
 echo "$ACC_NAME: 0 requests in 10 minutes after docker compose stop"
 { (cd "$a" && docker compose up -d --wait > /dev/null 2>&1); } || acc_fail "docker compose up -d after the stop failed"
 
-# 5. BackupLate: every done backup of the last 27 h goes 27 h back, because maintain makes its own too, until the newest
-#    ended over 26 h ago, which is the rule (docs/spec/flow.md#alerts). drill.rows keeps what each row was.
-bb "$a" backup run > /dev/null || acc_fail "backup run exited $?"
-: > "$a/drill.rows"
-restore_rows() {
-  while read -r j e; do pg "$a" "UPDATE job SET ended = '$e'::timestamptz WHERE id = $j" > /dev/null || return 1; done < "$a/drill.rows"
-}
-trap 'restore_rows || true; cleanup' EXIT
-k=0
-while :; do
-  pg "$a" "SELECT id, ended FROM job WHERE name = 'backup' AND state = 'done' AND ended > now() - interval '27 hours'
-           ORDER BY id" > "$a/drill.new" || acc_fail "the backup job rows cannot be read"
-  [ -s "$a/drill.rows" ] || [ -s "$a/drill.new" ] || acc_fail "backup run left no done job row 'backup' (docs/spec/data.md#postgresql)"
-  cat "$a/drill.new" >> "$a/drill.rows"
-  ids=$(awk '{ print $1 }' "$a/drill.new" | paste -sd, -)
-  if [ -n "$ids" ]; then
-    pg "$a" "UPDATE job SET ended = ended - interval '27 hours' WHERE id IN ($ids)" > /dev/null || acc_fail "the drill could not set the backup job rows back"
-  fi
-  late=$(pg "$a" "SELECT coalesce(max(ended) < now() - interval '26 hours', false) FROM job WHERE name = 'backup' AND state = 'done'") \
-    || acc_fail "the backup job rows cannot be read"
-  [ "$late" = t ] && break
-  k=$((k + 1)); [ "$k" -lt 3 ] || acc_fail "after 3 passes the newest done backup job row still ended less than 26 h ago"
-done
-echo "$ACC_NAME: $(grep -c . "$a/drill.rows") done backup job rows set 27 h back; the newest ended more than 26 h ago"
+# 5. BackupLate: the last night goes 31 h back in PostgreSQL. A backup of this hour comes first,
+#    so maintain saves no other before the alert.
+bb "$a" backup now > /dev/null || acc_fail "backup now exited $?"
+saved=$(pg "$a" "SELECT saved_at FROM installation")
+[ -n "$saved" ] || acc_fail "backup now left no time of the last night"
+saved_at() { pg "$a" "UPDATE installation SET saved_at = $1" > /dev/null; }
+trap 'saved_at "greatest(saved_at, '"'$saved'"')" || true; cleanup' EXIT
+saved_at "now() - interval '31 hours'" || acc_fail "the drill could not set the last night back"
+echo "$ACC_NAME: the last night is set 31 h back"
 notified() {  # notified TYPE SECONDS [SINCE]: the first bigbrotr.notify/1 body of BackupLate with that type, received at
   # or after SINCE (Unix s, default 0), within SECONDS
   end=$(($(date +%s) + $2))
@@ -157,12 +142,12 @@ notified() {  # notified TYPE SECONDS [SINCE]: the first bigbrotr.notify/1 body 
   done
   return 1
 }
-fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate within 10 min of the backup rows set 27 h back"
+fired=$(notified firing 600) || acc_fail "notify_url got no firing BackupLate within 10 min of the last night set 31 h back"
 echo "$fired" | jq -e '(.verdict | IN("warn", "fail")) and (.instance | length) > 0 and (.bigbrotr | length) > 0
   and (.since | length) > 0 and (.value | length) > 0 and (.fix | length) > 0 and (.doc | length) > 0' > /dev/null \
   || acc_fail "the firing BackupLate body is not a full bigbrotr.notify/1 document"
 back=$(date +%s)
-restore_rows || acc_fail "the drill could not put the backup job rows back"
+saved_at "greatest(saved_at, '$saved')" || acc_fail "the drill could not put the last night back"
 trap cleanup EXIT
-notified resolved 600 "$back" > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the backup rows put back"
+notified resolved 600 "$back" > /dev/null || acc_fail "notify_url got no resolved BackupLate within 10 min of the last night put back"
 echo "$ACC_NAME: notify_url got firing and resolved for BackupLate"

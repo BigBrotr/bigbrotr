@@ -184,9 +184,19 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::import::ImportDoc>,
         },
         Document {
-            name: "status.backup",
+            name: "backup",
             major: 1,
-            schema: schema_of::<crate::status::backup::BackupDoc>,
+            schema: schema_of::<crate::backup::BackupDoc>,
+        },
+        Document {
+            name: "backup.check",
+            major: 1,
+            schema: schema_of::<crate::backup::CheckDoc>,
+        },
+        Document {
+            name: "restore",
+            major: 1,
+            schema: schema_of::<crate::restore::RestoreDoc>,
         },
     ];
     core_doc::DOCUMENTS
@@ -390,9 +400,8 @@ pub(crate) struct EstimateDoc {
     /// The bytes of `history_bytes` that `since` does not cut: the newest profile, contact list and relay list of each
     /// author from before it. 0 where `since` leaves none out; null when it is not known.
     pub(crate) history_present_bytes: Option<u64>,
-    // docs/spec/deploy.md#target-room.
-    /// What a backup target needs once history ended, by the high end of the estimate: the events of history and 1.3
-    /// times those of a month, for the versions of the month in hand. `month_bytes` more each month. Null when it is not
+    /// What a backup target needs once history ended, by the high end of the estimate: the events of history and those of
+    /// three months, as the copy of a day stays for up to 90 nights. `month_bytes` more each month. Null when it is not
     /// known.
     pub(crate) backup_target_bytes: Option<u64>,
     /// `disk_free_min` when the largest month is a month of these events; `null` for a percent.
@@ -619,7 +628,7 @@ impl EstimateDoc {
             at_most: per_event.is_some_and(|p| p.at_most),
             month_bytes: disk.map(|d| d.month),
             month_bytes_low: disk.map(|d| d.month - d.large_month),
-            backup_target_bytes: disk.map(|d| d.backup_target(config.backups)),
+            backup_target_bytes: disk.map(|d| d.backup_target()),
             history_events: disk.map(|d| d.history_events),
             history_bytes: disk.map(|d| d.history),
             history_bytes_low: disk.map(|d| d.history - d.large_history),

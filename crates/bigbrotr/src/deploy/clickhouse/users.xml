@@ -21,7 +21,6 @@
       <profile>admin</profile>
       <quota>default</quota>
       <access_management>1</access_management>
-      <named_collection_control>1</named_collection_control>
     </admin>
     <!-- The user of the dictionary bigbrotr.relay_of_url_now: ClickHouse logs in to itself, from its own container only. -->
     <canon_loader>

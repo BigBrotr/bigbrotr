@@ -583,7 +583,7 @@ pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> 
 /// Marks each of `locators` `rebuilding` in the transaction `pg` of the event that took rows of any insert day: the load
 /// of a backup, which holds no locator, or a part that the engine set aside. From then on only a whole rebuild gives the
 /// table the rows of every stored event. Returns the rows for `copy_state`.
-pub(super) async fn lost(
+pub(crate) async fn lost(
     pg: &impl GenericClient,
     locators: &[Locator],
 ) -> Result<Vec<Derived>, Error> {
@@ -602,17 +602,17 @@ const NOT_REBUILT: [&str; 2] = ["rank", "rank_runs"];
 
 /// The statistics tables that an event of the whole record makes due (`queue_statistics`), in the order of their names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Statistics {
+pub(crate) struct Statistics {
     /// The tables with a queued job `rebuild:<table>`.
-    pub(super) queued: Vec<String>,
+    pub(crate) queued: Vec<String>,
     /// The names that no table of this schema has, so nothing can rebuild them.
-    pub(super) unknown: Vec<String>,
+    pub(crate) unknown: Vec<String>,
 }
 
 /// Queues the rebuild of each statistics table that `derived` names, in the transaction `pg` of the event that changed
 /// the record under all of them: the load of a backup or the removal of an import run. maintain runs them
 /// (docs/spec/statistics.md#rebuild). A table with a job that waits gets no second one.
-pub(super) async fn queue_statistics(
+pub(crate) async fn queue_statistics(
     store: &Store,
     pg: &impl GenericClient,
     args: &serde_json::Value,
@@ -694,6 +694,17 @@ async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Resu
             updated,
         },
     })
+}
+
+/// Says that `tbl` has the rows of every stored event, when something else than a rebuild gave them.
+pub(crate) async fn is_whole(
+    store: &Store,
+    pg: &impl GenericClient,
+    tbl: Locator,
+) -> Result<(), Error> {
+    let row = with_state(pg, tbl, State::Ok).await?;
+    derived::put(pg, &row).await?;
+    copy_state(store, &row).await
 }
 
 /// The copy of `row` in `derived_state`.

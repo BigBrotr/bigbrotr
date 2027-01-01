@@ -32,8 +32,6 @@ pub enum Reason {
     TurnOver,
     Stopped,
     Paused,
-    /// What it had read is no longer in the record: a restore from a backup came after it.
-    Lost,
 }
 
 impl Reason {
@@ -49,17 +47,13 @@ impl Reason {
             | Reason::BadEvents
             | Reason::TurnOver
             | Reason::Stopped
-            | Reason::Paused
-            | Reason::Lost => false,
+            | Reason::Paused => false,
         }
     }
 
     /// Whether it says something of the relay, and not of us.
     pub fn is_of_relay(self) -> bool {
-        !matches!(
-            self,
-            Reason::TurnOver | Reason::Stopped | Reason::Paused | Reason::Lost
-        )
+        !matches!(self, Reason::TurnOver | Reason::Stopped | Reason::Paused)
     }
 
     /// The relay gives this only after auth (NIP-42).
@@ -83,7 +77,6 @@ impl Reason {
             Reason::TurnOver => "turn-ended",
             Reason::Stopped => "program-stopped",
             Reason::Paused => "our-limit",
-            Reason::Lost => "lost-in-restore",
         };
         word.to_owned()
     }

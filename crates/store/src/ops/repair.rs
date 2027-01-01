@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{clock, unix_ms};
 use serde::{Deserialize, Serialize};
 
-use super::rebuild::{self, Left};
-use super::restore::lost;
+use super::rebuild::{self, Left, NO_DROP_LIMIT};
 use super::{REBUILT, check_day, open_postgres};
 use crate::client::Client;
 use crate::disk::OF_A_STEP;
@@ -21,6 +20,9 @@ use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The job whose row holds the checkpoint of the check at a start.
 const JOB: &str = "repair";
+
+/// The job whose row names the parts that stay aside for a person: their month came back only in part.
+const KEPT: &str = "repair:kept";
 
 /// The host boot id: one value per kernel boot, the same in every container of the host.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -171,6 +173,15 @@ struct Broken {
 }
 
 impl Broken {
+    /// As `taken` and `KEPT` name it.
+    fn path(&self) -> String {
+        format!("{}/{}", self.table, self.name)
+    }
+
+    fn is_of(&self, month: Month) -> bool {
+        self.table == month.table && self.partition == month.partition.to_string()
+    }
+
     /// Whether rows of an acknowledged write are gone with it. Every such write was on the disk before its
     /// acknowledgement, or `collect` sends it again, and ClickHouse syncs a merged part before it takes the place of its
     /// sources: so a stop of the host breaks only parts that are newer than the last sync. `on_disk` is `None` when the
@@ -236,15 +247,24 @@ async fn lost_of_record(store: &Store) -> Result<Vec<Broken>, Error> {
     Ok(lost)
 }
 
-/// How many parts the record lost.
-pub(super) async fn lost_parts(store: &Store) -> Result<u64, Error> {
+/// How many parts the record lost (`RecordPartBroken`).
+pub async fn lost_parts(store: &Store) -> Result<u64, Error> {
     Ok(count(lost_of_record(store).await?.len()))
 }
 
-/// The months of which the record lost a part, each once: what act E mends. The engine keeps the part aside until `mended`,
-/// so none is forgotten after a kill. Of a part whose name the engine cannot read nobody knows the month.
+/// The tables of the record that have a lost part, which is still aside.
+pub(crate) async fn lost_tables(store: &Store) -> Result<BTreeSet<String>, Error> {
+    let lost = lost_of_record(store).await?.into_iter();
+    Ok(lost.map(|part| part.table).collect())
+}
+
+/// The months of which the record lost a part, each once: what act E mends. The engine keeps the part aside until `mended`
+/// or `kept`, so none is forgotten after a kill. Of a part whose name the engine cannot read nobody knows the month.
 pub async fn lost_months(store: &Store) -> Result<Vec<Month>, Error> {
-    let months = lost_of_record(store).await?.into_iter().filter_map(|part| {
+    let kept = kept_parts(store).await?;
+    let lost = lost_of_record(store).await?.into_iter();
+    let lost = lost.filter(|part| !kept.contains(&part.path()));
+    let months = lost.filter_map(|part| {
         let table = TABLES.iter().find(|t| t.name == part.table)?.name;
         let partition = part.partition.parse().ok()?;
         Some(Month { table, partition })
@@ -252,12 +272,28 @@ pub async fn lost_months(store: &Store) -> Result<Vec<Month>, Error> {
     Ok(months.collect::<BTreeSet<_>>().into_iter().collect())
 }
 
+async fn kept_parts(store: &Store) -> Result<BTreeSet<String>, Error> {
+    let kept = job::position(store.postgres(), KEPT).await?;
+    Ok(kept
+        .and_then(|names| serde_json::from_value(names).ok())
+        .unwrap_or_default())
+}
+
+/// The month came back only in part: what it lost can be in these parts alone, so they stay, and it is not mended again for
+/// them.
+pub async fn kept(store: &Store, month: Month) -> Result<(), Error> {
+    let before = kept_parts(store).await?;
+    let lost = lost_of_record(store).await?.into_iter();
+    let stays = lost.filter(|part| part.is_of(month) || before.contains(&part.path()));
+    let names: Vec<String> = stays.map(|part| part.path()).collect();
+    let (pg, names) = (store.postgres(), serde_json::json!(names));
+    job::set_position(pg, KEPT, &names, clock::now()).await
+}
+
 /// The month is whole again, so the parts that it lost go for good.
 pub async fn mended(store: &Store, month: Month) -> Result<(), Error> {
     let lost = lost_of_record(store).await?.into_iter();
-    let of_month = lost
-        .filter(|part| part.table == month.table && part.partition == month.partition.to_string());
-    for part in of_month {
+    for part in lost.filter(|part| part.is_of(month)) {
         drop_detached(store, &part).await?;
     }
     Ok(())
@@ -503,7 +539,9 @@ pub async fn run(
         .collect();
     for run in &runs {
         for table in OF_A_RUN {
-            lost::empty(ch, table, run).await?;
+            let sql = format!("ALTER TABLE {table} DROP PARTITION ID '{run}' {NO_DROP_LIMIT}");
+            let dropped = ch.query(&sql).execute().await;
+            dropped.map_err(ch_error(format!("empty {table}/{run}")))?;
         }
     }
     let mut queued: Vec<String> = of_tables

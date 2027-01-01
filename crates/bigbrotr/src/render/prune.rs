@@ -9,7 +9,6 @@ use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
 use crate::cli::Style;
-use crate::date::Date;
 use crate::rebuild::month_runs;
 
 /// Where a removed author still stands (docs/spec/data.md#stays-removed).
@@ -65,7 +64,7 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
         },
     }
     if !keeps_out(doc) {
-        s.row("backup", &held(doc, style));
+        s.row("backup", &held(doc));
     }
     // The forms that remove events (docs/spec/collect.md#prune-pause).
     if doc.to.is_none() {
@@ -78,33 +77,20 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
     s.end()
 }
 
-/// Until when a backup gives back what goes, and whether that backup is proven.
-fn held(doc: &PruneDoc, style: &Style) -> Vec<Vec<String>> {
-    let Some(held) = &doc.held else {
-        return vec![vec!["there is none: what goes is gone for good".to_owned()]];
+/// Whether what goes is saved somewhere.
+fn held(doc: &PruneDoc) -> Vec<Vec<String>> {
+    let held = match doc.saved_ms {
+        Some(at) => vec![
+            format!(
+                "that of {} UTC has it: a restore of it brings it back",
+                minute(at)
+            ),
+            "the next backups do not, and each month loses it there when it is saved anew"
+                .to_owned(),
+        ],
+        None => vec!["there is none: what goes is gone for good".to_owned()],
     };
-    let day = Date::from_days(held.until_ms.div_euclid(86_400_000));
-    let of = counted(style, held.partitions, "partition", "partitions");
-    vec![
-        vec![format!(
-            "{} holds it until {day}, but nothing that came after it",
-            inert(&held.id)
-        )],
-        vec![match held.unproven {
-            _ if held.damaged > 0 => format!(
-                "that backup is damaged: {} did not pass the check {}",
-                counted(style, held.damaged, "part", "parts"),
-                style.attention()
-            ),
-            0 if held.partitions > 0 => format!("that backup is proven {}", style.ok()),
-            n if n < held.partitions => format!(
-                "that backup is proven in part: {} of {of} {}",
-                count(style, held.partitions - n),
-                style.attention()
-            ),
-            _ => format!("that backup is not proven yet {}", style.attention()),
-        }],
-    ]
+    held.into_iter().map(|line| vec![line]).collect()
 }
 
 /// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.
@@ -474,14 +460,10 @@ fn marked_plan(s: &mut Screen<'_>, doc: &PruneDoc, marked: &MarkedDoc, style: &S
             disk_size(bytes)
         ),
     ];
-    if let Some(held) = &doc.held {
+    if doc.saved_ms.is_some() {
         gone.extend([
-            format!(
-                "from the backups {} days after that; one with a tag keeps",
-                held.kept_days
-            ),
-            "it, and the last proven one while a proof is late:".to_owned(),
-            "bigbrotr backup list".to_owned(),
+            "from the backups when each month is saved anew, within 90 nights,".to_owned(),
+            "or now: bigbrotr backup now --all".to_owned(),
         ]);
     }
     let gone: Vec<_> = gone.into_iter().map(|line| vec![line]).collect();

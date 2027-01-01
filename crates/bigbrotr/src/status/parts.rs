@@ -13,7 +13,6 @@ use bigbrotr_store::ops::prune::Month;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::backup::BackupDoc;
 use super::instant;
 use crate::alerts::{self, Part};
 use crate::config::{DiskFreeMin, size};
@@ -304,7 +303,6 @@ pub(crate) trait Parts {
     fn collect_part(&self) -> Result<CollectDoc, ReadError>;
     fn history_part(&self) -> Result<HistoryDoc, ReadError>;
     fn disk_part(&self, min: DiskFreeMin) -> Result<DiskDoc, ReadError>;
-    fn backup_part(&self) -> BackupDoc;
 }
 
 /// `asks` of `HistoryDoc` and of `CollectDoc`.
@@ -446,9 +444,5 @@ impl Parts for View {
                 tables.map(of).collect()
             }),
         })
-    }
-
-    fn backup_part(&self) -> BackupDoc {
-        BackupDoc::of(self)
     }
 }

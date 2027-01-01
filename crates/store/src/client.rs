@@ -272,11 +272,6 @@ impl Client {
         self.change(|ch| ch.with_user(user).with_password(password))
     }
 
-    #[must_use]
-    pub(crate) fn with_database(&self, database: &str) -> Client {
-        self.change(|ch| ch.with_database(database))
-    }
-
     pub(crate) fn get_setting(&self, name: &str) -> Option<&str> {
         self.ch.get_setting(name)
     }

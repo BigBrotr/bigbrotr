@@ -47,7 +47,6 @@ use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::{Settings, Surface};
 use bigbrotr_store::lookup;
-use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -95,8 +94,10 @@ use size::{KIB, SizeError};
 
 const MIN_EVENT_SIZE: u64 = KIB;
 const MAX_EVENT_SIZE: u64 = 512 * KIB;
-/// The days that the walk by arrival goes back by default: as long as the backups stay (start value).
+/// The days that the walk by arrival goes back by default (start value).
 pub(crate) const ARRIVALS: u32 = 35;
+/// The nights that a restore can go back by default (start value).
+const NIGHTS: u32 = 30;
 /// The WebSocket message limit is `max_event_size` plus this (docs/spec/config.md#event-size).
 const MESSAGE_MARGIN: u64 = KIB;
 const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
@@ -154,7 +155,7 @@ pub(crate) struct Config {
     pub(crate) quiet_hour: QuietHour,
     /// The days that the walk by arrival goes back (docs/spec/data.md#arrival-window).
     pub(crate) arrivals: u32,
-    /// `backups`: the days that a backup is kept at the target.
+    /// `backups`: the nights that a restore can go back.
     pub(crate) backups: u32,
     pub(crate) notify: Notify,
 }
@@ -207,7 +208,7 @@ impl Default for Config {
             search: Search::default(),
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
-            backups: KEEP_DAYS,
+            backups: NIGHTS,
             notify: Notify::default(),
         }
     }

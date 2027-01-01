@@ -3,13 +3,11 @@
 //! document alone. A line is left out when its field is null, but `stored` and a collect that never ran, which say so
 //! where the file runs a collect.
 
-mod backup;
 mod collect;
 mod disk;
 mod history;
 pub(super) mod relays;
 
-pub(crate) use backup::backup as backup_part;
 pub(crate) use collect::{collect, duration};
 pub(crate) use disk::disk;
 pub(crate) use history::history;
@@ -33,7 +31,7 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::Screen;
-use crate::alerts::{self, BACKUP_LATE_MS};
+use crate::alerts;
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
@@ -112,7 +110,7 @@ const TRY: [&str; 3] = [
     "bigbrotr status --watch",
 ];
 /// The parts of this build.
-const MORE: &str = "bigbrotr status collect|history|relays|census|disk|backup";
+const MORE: &str = "bigbrotr status collect|history|relays|census|disk";
 
 /// What a person does after what a screen of details says of its part.
 pub(crate) enum Next {
@@ -656,7 +654,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     vec![last, health, clock]
 }
 
-/// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next of the two daily jobs that a user plans around.
+/// `next: backup in 2 h 10 min`: the next of the daily jobs, the one that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
 /// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced,
 /// the share of the text index while it is built, or why it stopped, the run that waits for space, and what a guard holds.
@@ -664,12 +662,8 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs = m
         .next
         .iter()
-        .filter_map(|job| match job.job.as_str() {
-            "backup_verify" => Some(("verify", job)),
-            "backup" => Some(("backup", job)),
-            _ => None,
-        })
-        .take(2);
+        .filter(|job| job.job == "save_days")
+        .map(|job| ("backup", job));
     let again = failed_first(m.failed.as_deref().unwrap_or_default()).and_then(|(_, first)| {
         let again = format!("{} again", inert_line(&first.table));
         Some((again, first.next_ms?))
@@ -1152,62 +1146,34 @@ pub(super) fn days_words(days: u32) -> String {
     }
 }
 
-/// `1 of 112 partitions not proven`, while a partition of the newest backup has no passed proof.
-pub(in crate::render) fn not_proven(style: &Style, unproven: u64, total: u64) -> Option<String> {
-    let (n, all) = (count(style, unproven), count(style, total));
-    (unproven > 0).then(|| format!("{n} of {all} partitions not proven"))
-}
-
-/// `last proven 12 d ago`, or `not_proven`; `None` before a backup.
-pub(super) fn proven(
-    style: &Style,
-    last_ms: Option<i64>,
-    unproven: u64,
-    total: u64,
-    now_ms: i64,
-) -> Option<String> {
-    let last = last_ms.map(|at| format!("last proven {} ago", age_between(at, now_ms)));
-    not_proven(style, unproven, total).or(last)
-}
-
-/// `s3 · last ok 3 h ago · last proven 12 d ago`, with `!` after the one that `BackupLate` fires on: the last of its
-/// line, as every mark, so the other one goes to the next. No line without a target: `setup` says it.
+/// `s3 · last backup 3 h ago`, with `!` while `BackupLate` fires; and a restore that goes on. No line without a target:
+/// `setup` says it.
 fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
-    let Some((b, target)) = doc
-        .backup
-        .as_ref()
-        .and_then(|b| b.target.as_deref().map(|t| (b, t)))
-    else {
-        return;
-    };
-    let v = &b.verify;
-    let (unproven, total) = (v.unproven.into(), v.cycle_total.into());
-    let mut last = b.last_ok_ms.map_or_else(
-        || "none yet".to_owned(),
-        |t| format!("last ok {} ago", age_between(t, doc.as_of_ms)),
-    );
-    let mut proven = proven(style, v.last_proven_ms, unproven, total, doc.as_of_ms);
-    let mut below = None;
-    if doc.alerts.iter().flatten().any(|a| a.name == "BackupLate") {
-        let is_made = b
-            .last_ok_ms
-            .is_some_and(|t| doc.as_of_ms.saturating_sub(t) <= BACKUP_LATE_MS);
-        if let Some(proven) = proven.as_mut().filter(|_| is_made) {
-            *proven = format!("{proven} {}", style.attention());
+    let Some(b) = &doc.backup else { return };
+    let back = b.restored_copies.map(|n| {
+        let copies = counted(style, n, "copy", "copies");
+        vec![
+            format!("a restore goes on: {copies} back"),
+            "bigbrotr backup".to_owned(),
+        ]
+    });
+    let last = b.target.as_deref().map(|target| {
+        let last = b.last_ok_ms.map_or_else(
+            || "none yet".to_owned(),
+            |at| format!("last backup {} ago", age_between(at, doc.as_of_ms)),
+        );
+        let is_late = doc.alerts.iter().flatten().any(|a| a.name == "BackupLate");
+        let mark = if is_late {
+            format!(" {}", style.attention())
         } else {
-            last = format!("{last} {}", style.attention());
-            below = proven.take();
-        }
+            String::new()
+        };
+        vec![inert_line(target), format!("{last}{mark}")]
+    });
+    let lines: Vec<_> = last.into_iter().chain(back).collect();
+    if !lines.is_empty() {
+        s.row("backup", &lines);
     }
-    let failure = v
-        .last_failure_ms
-        .map(|t| format!("{} the verify of {} UTC failed", style.fail(), minute(t)));
-    let facts = [inert_line(target), last].into_iter().chain(proven);
-    let below = below.into_iter().collect();
-    s.row(
-        "backup",
-        &[facts.collect(), below, failure.into_iter().collect()],
-    );
 }
 
 /// Collect above 90 % of its limit, with `!`; else no line. No role reads the memory of an engine.

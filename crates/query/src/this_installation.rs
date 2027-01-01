@@ -262,13 +262,9 @@ fn work(status: &StatusDoc, now: u64) -> place::Work {
 /// `None` with no target: there is no backup to speak of, and the operator has it under "To do".
 fn backup(backup: &bigbrotr_core::doc::BackupStatus) -> Option<place::Backup> {
     let target = backup.target.as_deref()?;
-    let verify = &backup.verify;
     Some(place::Backup {
         last_at: backup.last_ok_ms.map(seconds),
         goes_to: None,
-        was_checked: verify.cycle_total > 0 && verify.unproven == 0,
-        failed_at: verify.last_failure_ms.map(seconds),
-        failed_why: None,
         size: None,
         outside_this_machine: target != "file",
         target: None,

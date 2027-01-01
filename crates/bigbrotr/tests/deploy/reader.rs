@@ -268,7 +268,7 @@ fn the_reader_cannot_write(release: &Release) {
         &["relay", "add", "wss://other.example.com"],
         &["migrate"],
         &["prune", "--before", "2025-01", "--confirm=2025-01"],
-        &["backup", "run"],
+        &["backup", "now"],
         &["key", "show"],
         &["token", "list"],
         &["config", "env"],

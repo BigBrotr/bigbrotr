@@ -1,5 +1,5 @@
 //! An installation that moves: to the next release (docs/spec/deploy.md#upgrade) and to another host after a failure
-//! (docs/spec/deploy.md#restore), each by the commands of its section, on the release stack. The truths: the ids of the
+//! (docs/guide/restore.md), each by the commands of its page, on the release stack. The truths: the ids of the
 //! events that the test imported, the exit codes of docs/spec/cli.md#exit-codes, `docker inspect`.
 
 use std::fs;
@@ -90,7 +90,6 @@ fn candidate(release: &Release, to: &str) {
 pub(super) fn upgrade() {
     let disk = Disk::new();
     let release = Release::new(&[&RELAY[..], &["--backup", &disk.target()]].concat(), &[]);
-    // No maintain yet: its first backup of the day and that of the upgrade would have the id of one minute.
     release.wait_for(&["collect"]);
     let whole = imported(&release);
     candidate(&release, "0.9.0");
@@ -112,8 +111,9 @@ pub(super) fn upgrade() {
     release.up();
     release.bigbrotr(&["doctor"]);
     assert_eq!(record(&release), whole);
-    let list = json(&release, &["backup", "list"]);
-    assert_eq!(list["items"][0]["tag"], "pre-0.9.0", "{list}");
+    let saved = json(&release, &["backup"]);
+    assert_eq!(saved["saved"], saved["months"], "{saved}");
+    assert_eq!(saved["nights"].as_array().unwrap().len(), 1, "{saved}");
     let compose = fs::read_to_string(release.dir.join("compose.yaml")).unwrap();
     assert!(compose.contains("BigBrotr 0.9.0"));
     assert!(release.dir.join("compose.yaml.0.1.0").is_file());
@@ -121,13 +121,12 @@ pub(super) fn upgrade() {
 
 pub(super) fn restore_on_another_host() {
     let disk = Disk::new();
-    let (id, whole, npub);
+    let (whole, npub);
     {
         let old = Release::new(&[&RELAY[..], &["--backup", &disk.target()]].concat(), &[]);
         old.wait_for(&["collect"]);
         whole = imported(&old);
-        let run = json(&old, &["backup", "run"]);
-        id = run["id"].as_str().unwrap().to_owned();
+        old.bigbrotr(&["backup", "now"]);
         npub = json(&old, &["key", "show"])["keys"][0]["npub"].clone();
         fs::copy(
             old.dir.join("secrets/identity_key"),
@@ -137,41 +136,37 @@ pub(super) fn restore_on_another_host() {
     }
     // The old host is gone: the disk with its backups and the kept key are all that is left.
     let new = Release::for_a_restore(&disk.target(), &disk.path("identity_key"));
-    let list = json(&new, &["backup", "list"]);
-    assert_eq!(list["items"][0]["id"], id.as_str(), "{list}");
-    let said = new.bigbrotr(&["restore", &id, &format!("--confirm={id}")]);
-    let next = ["docker compose up -d", "./bigbrotr doctor"];
-    assert_eq!(next_of(&said), next, "{said}");
-    assert!(!new.dir.join("bigbrotr.toml.restored").exists());
+    let there = json(&new, &["restore"]);
+    assert_eq!(there["begun"], false, "{there}");
+    let night = there["plan"]["night"].as_str().unwrap();
+    assert_eq!(there["installations"][0]["nights"][0], night, "{there}");
+    let confirm = format!("--confirm={night}");
+    let done = json(&new, &["restore", &confirm]);
+    assert_eq!(done["begun"], true, "{done}");
+    assert_eq!(done["settings"], "bigbrotr.toml", "{done}");
     new.bigbrotr(&["config", "check"]);
     new.up();
+    super::until("the record is back", || {
+        json(&new, &["backup"])["restoring"].is_null() && record(&new) == whole
+    });
     new.bigbrotr(&["doctor", "--full"]);
-    assert_eq!(record(&new), whole);
     assert_eq!(json(&new, &["key", "show"])["keys"][0]["npub"], npub);
     let toml = fs::read_to_string(new.dir.join("bigbrotr.toml")).unwrap();
     assert!(toml.contains(RELAY[1]), "{toml}");
 
-    let ways = "backups\toff after a restore: the target is the one of the old installation";
-    assert!(said.contains(ways), "{said}");
-    let backup_gap = || {
-        let status = json(&new, &["status"]);
-        let gaps = status["setup"].as_array().cloned().unwrap_or_default();
-        gaps.into_iter().find(|gap| gap["id"] == "backup")
-    };
-    super::until("a daily backup", || backup_gap().is_some());
-    let gap = backup_gap().unwrap();
-    assert_eq!(gap["state"], "off");
-    let fix = gap["fix"].to_string();
-    assert!(fix.contains("bigbrotr backup run --take-over"), "{fix}");
-    let refused = json(&new, &["status", "backup"])["refused"].to_string();
-    assert!(
-        refused.contains("the backups of another installation"),
-        "{refused}"
+    // It saves itself beside what it came from, and takes nothing of that away.
+    new.bigbrotr(&["backup", "now"]);
+    let there = json(
+        &new,
+        &[
+            "restore",
+            "--of",
+            there["installations"][0]["installation"].as_str().unwrap(),
+        ],
     );
-    let list = json(&new, &["backup", "list"]);
-    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
-    let taken = json(&new, &["backup", "run", "--take-over"]);
-    assert_eq!(backup_gap(), None);
-    let list = json(&new, &["backup", "list"]);
-    assert_eq!(list["items"][0]["id"], taken["id"], "{list}");
+    assert_eq!(
+        there["installations"].as_array().unwrap().len(),
+        2,
+        "{there}"
+    );
 }

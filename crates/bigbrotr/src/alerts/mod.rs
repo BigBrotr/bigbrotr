@@ -67,11 +67,8 @@ const LIVE_STOPPED_S: f64 = 1_800.0;
 const STARTS_MS: i64 = 10 * 60_000;
 /// The first words of a `DiskLow` value that the growth fired, for the same reason.
 const GROWTH: &str = "history guard in";
-/// `BackupLate`: the last good backup is older than this (start value).
-pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
-/// `BackupLate`: a run that gave no sign for longer than this stands, or its process is dead (start value). Above the
-/// 10 min that a run waits for a late live, and the minute between two signs.
-pub(crate) const BACKUP_STANDS_MS: i64 = 30 * 60_000;
+/// `BackupLate`: the last night that was saved is older than this (start value).
+const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskSyncLate`: a sync of a disk that is only busy took 37 s at most (start value).
 const SYNC_LATE_MS: i64 = 5 * 60_000;
 /// `DerivedLag`: longer than any rebuild or day job takes on a machine that keeps up (start value).
@@ -143,21 +140,12 @@ pub(crate) struct RelayDown {
 }
 
 /// The backup facts of an installation with a backup target.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Backup {
-    /// The age of the last good backup, ms: the `ended` of the newest `done` job row `backup`, else the `started` of
-    /// the `queued` one; `None` while maintain cannot read the rows.
-    pub(crate) age_ms: Option<i64>,
-    /// No backup is done yet: `age_ms` counts from the first sight of the target.
+    /// The age of the last night that was saved, ms; below 0 when it is of a time that is not here yet.
+    pub(crate) age_ms: i64,
+    /// None was saved yet: `age_ms` counts from the first sight of the target.
     pub(crate) none_done: bool,
-    /// A `backup run` that began before the last good backup was `BACKUP_LATE_MS` old goes on and moves.
-    pub(crate) moves: bool,
-    /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
-    pub(crate) chain_bad: Option<u64>,
-    /// The partitions of the record that a verify found damaged on the data disk of this host.
-    pub(crate) record_bad: u64,
-    /// How many partitions of the newest backup have no proof of the last 33 days (`verify::late`); `None` with none.
-    pub(crate) late_proof: Option<String>,
 }
 
 /// How far the derived tables are behind the record, ms.
@@ -800,16 +788,17 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         sends: true,
         tells: &[],
-        when: "a backup target is set, the last good backup is more than 26 h old (with no backup yet, the target was set \
-              more than 26 h ago), and no run that began before that goes on and gave a sign in the last 30 min; or a \
-              partition of the newest backup has had no passed proof for 33 days",
+        when: "a backup target is set, and the last night that was saved is more than 26 h old (with none yet, the \
+               target was set more than 26 h ago), or more than 1 h later than the clock of this machine",
         condition: |i| {
-            let b = i.backup.as_ref()?;
-            let late = b.age_ms.filter(|a| *a > BACKUP_LATE_MS && !b.moves);
-            let Some(age_ms) = late else {
-                return b.late_proof.clone();
-            };
-            let hours = age_ms / 3_600_000;
+            let hours = i.backup?.age_ms / 3_600_000;
+            if hours < 0 {
+                let ahead = -hours;
+                return Some(format!(
+                    "last backup {ahead} h later than the clock of this machine"
+                ));
+            }
+            let b = i.backup.filter(|b| b.age_ms > BACKUP_LATE_MS)?;
             Some(if b.none_done {
                 format!("no backup since the target was set {hours} h ago")
             } else {
@@ -820,10 +809,9 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         because: &[],
-        read: |i, _| i.backup.as_ref().is_none_or(|b| b.age_ms.is_some()),
-        says: "the backup schedule fails, or the proof of a backup does not come",
-        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`; for a proof, `bigbrotr status backup` shows \
-              what it waits for",
+        read: in_rows,
+        says: "what came in since the last backup is on this machine alone",
+        fix: "`bigbrotr backup now` saves it, or shows why it cannot; `bigbrotr backup` shows what is saved",
     },
     // The file judges collect: it is never down where every kind is `skip`. A row that says `stopped` is a role that its
     // operator stopped.
@@ -898,57 +886,23 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --report`",
     },
     Rule {
-        name: "BackupVerifyFailed",
-        severity: Severity::Warn,
-        sends: true,
-        tells: &[],
-        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ, and the \
-               partition of the record is whole",
-        condition: |i| {
-            let n = i.backup.as_ref()?.chain_bad.filter(|n| *n > 0)?;
-            Some(format!("the backup chain of {n} partitions is marked bad"))
-        },
-        hold_s: 0,
-        at_once: None,
-        exists: with_target,
-        because: &[],
-        read: |i, _| i.backup.as_ref().is_none_or(|b| b.chain_bad.is_some()),
-        says: "a backup is damaged at the target; the record itself is not touched",
-        fix: "the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for \
-              it: `bigbrotr backup run` does it now; `bigbrotr backup verify <id> --all` checks the other pieces; delete \
-              nothing",
-    },
-    Rule {
         name: "RecordPartBroken",
         severity: Severity::Critical,
         sends: true,
         tells: &[],
-        when: "`system.detached_parts` holds a broken or unexpected part of a record table, or a step of `bigbrotr backup \
-               verify` found a damaged one on the data disk",
+        when: "`system.detached_parts` holds a broken or unexpected part of a record table",
         condition: |i| {
-            let damaged = i.backup.as_ref().map_or(0, |b| b.record_bad);
-            let facts = [
-                (
-                    i.record_parts_broken?,
-                    "broken or unexpected parts of record tables",
-                ),
-                (
-                    damaged,
-                    "partitions of the record with damaged files on the data disk",
-                ),
-            ];
-            let facts = facts.iter().filter(|(n, _)| *n > 0);
-            let facts: Vec<String> = facts.map(|(n, what)| format!("{n} {what}")).collect();
-            (!facts.is_empty()).then(|| facts.join(", "))
+            let n = i.record_parts_broken.filter(|n| *n > 0)?;
+            Some(format!("{n} broken or unexpected parts of record tables"))
         },
         hold_s: 0,
         at_once: None,
         exists: always,
         because: &[],
         read: |i, _| i.record_parts_broken.is_some(),
-        says: "record rows are damaged on the data disk, or the engine set them aside; a record row cannot be rebuilt",
-        fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
-              a new data folder",
+        says: "the engine set rows of the record aside. maintain brings their month back from its copies at the backup \
+               target, and history reads that time again; what no copy has is only in these parts, and they stay",
+        fix: "delete nothing; `bigbrotr doctor --report` into an issue",
     },
     // 5 s is the floor of the limit (docs/spec/flow.md#commit-limit): above it, the p99 of the last commits has
     // raised it.
@@ -1260,7 +1214,7 @@ pub(crate) fn inputs(
         parts: g.and_then(|g| g.parts),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
         unsynced: collect_lives.then_some(beside.unsynced),
-        backup: beside.backup.clone(),
+        backup: beside.backup,
         listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),
         hosts: beside.hosts.clone(),

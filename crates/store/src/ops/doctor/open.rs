@@ -11,7 +11,6 @@ use tokio::time::{Instant, timeout_at};
 
 use super::day::{Day, Limits, ROWS, over, read_before, unread_folder};
 use super::{Cut, Key};
-use crate::ops::prune::kept;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::open_epoch::BodyWriter;
 use crate::writer::live_journals;
@@ -60,7 +59,7 @@ struct Body {
 
 /// What the record has under the keys of some bodies.
 struct Stored {
-    /// Per body, whether it must have a copy: it is of an open day, and no restore left it without one.
+    /// Per body, whether it must have a copy: it is of an open day.
     bodies: HashMap<Key, bool>,
     /// Per event with a copy, whether its first one is of an open day.
     copies: HashMap<Key, bool>,
@@ -232,14 +231,11 @@ async fn stored(
             b.created_at, b.id
         )
     };
-    let times: BTreeSet<String> = bodies.iter().map(|b| b.created_at.to_string()).collect();
-    let times = times.into_iter().collect::<Vec<_>>().join(", ");
     let ch = store.clickhouse();
     let stored: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT created_at, id, insert_day > {after}{} AND {} FROM events WHERE {}",
+            "SELECT created_at, id, insert_day > {after}{} FROM events WHERE {}",
             read_before(unread),
-            kept::unnamed(&format!("created_at IN ({times})")),
             any(&|b| format!(
                 "(kind = {} AND pk4 = unhex('{}') AND startsWith(pubkey, unhex('{}')) AND {})",
                 b.kind,

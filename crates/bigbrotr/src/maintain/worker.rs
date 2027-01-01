@@ -24,21 +24,17 @@ use bigbrotr_store::door::{self, What};
 use bigbrotr_store::governor::Full;
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
 use bigbrotr_store::migrations::{Files, SchemaLock};
-use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
-use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
-use bigbrotr_store::ops::{
-    Checked, Facts, OpsCmd, bulk, check_day, compact, prune, repair, text_index,
-};
+use bigbrotr_store::ops::{Checked, bulk, check_day, compact, prune, repair, text_index};
 use bigbrotr_store::pg::rows::keep_rule::InForce;
-use bigbrotr_store::save::{self, Target};
+use bigbrotr_store::save::{self, Mended, Target};
 use bigbrotr_store::upkeep::floor::Falls;
 use bigbrotr_store::upkeep::keep::{self, Sizes};
 use bigbrotr_store::upkeep::room::{Machine, Writes};
 use bigbrotr_store::upkeep::{Turn, Waits, fit, told};
 use tokio::task::JoinHandle;
 
-use super::line::{Line, When, night};
+use super::line::{Line, When};
 use super::search::Search;
 use super::tick::Released;
 use crate::config::QuietHour;
@@ -64,16 +60,15 @@ const CANCEL_TRIES: usize = 30;
 /// A line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Act {
+    /// A restore goes on: until its end no other line runs.
+    BringBack,
     /// The engine lost a part of the record: a hole that no answer knows of.
     Mend,
     /// What a person took out and is not whole out yet.
     Remove,
-    /// The backup of the day, and its check: both go when the lines `Save` have a target.
-    Backup,
-    BackupVerify,
     /// Whether what came in meanwhile fits the rule and what was removed.
     Tray,
-    /// The days that are over go to the target, and leave the tray.
+    /// The days that are over go to the target, and leave the tray; then the small tables go there.
     SaveDays,
     /// Which addresses are the same relay: the counts read it.
     RelayMap,
@@ -101,11 +96,10 @@ pub(crate) enum Act {
 
 /// The list. What a person waits for or misses goes first, then what the night brings, then what only makes the record
 /// smaller or faster. What can run for long stands at the end.
-pub(crate) const LIST: [Act; 19] = [
+pub(crate) const LIST: [Act; 18] = [
+    Act::BringBack,
     Act::Mend,
     Act::Remove,
-    Act::Backup,
-    Act::BackupVerify,
     Act::Tray,
     Act::SaveDays,
     Act::RelayMap,
@@ -127,10 +121,9 @@ impl Act {
     /// The name in the status row, in the log and, after `maintain:`, of its `job` row.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Act::BringBack => "bring_back",
             Act::Mend => "mend",
             Act::Remove => "remove",
-            Act::Backup => "backup",
-            Act::BackupVerify => "backup_verify",
             Act::Tray => "tray",
             Act::SaveDays => "save_days",
             Act::RelayMap => "relay_map",
@@ -155,12 +148,12 @@ impl Act {
 
     fn when(self) -> When {
         match self {
-            Act::Mend | Act::Remove | Act::Indexes | Act::Words | Act::Upgrade => AT_ONCE,
+            Act::BringBack | Act::Mend | Act::Remove | Act::Indexes | Act::Words | Act::Upgrade => {
+                AT_ONCE
+            }
             Act::Counts => EACH_MINUTE,
             Act::Days | Act::Rank | Act::Sign | Act::Tables => SOON,
-            Act::Backup
-            | Act::BackupVerify
-            | Act::Tray
+            Act::Tray
             | Act::SaveDays
             | Act::RelayMap
             | Act::Keep
@@ -177,8 +170,6 @@ pub(crate) struct Settings {
     pub(crate) keep: Keep,
     /// Where the copies go; `None`: nowhere.
     pub(crate) target: Option<Target>,
-    /// For the old backup.
-    pub(crate) facts: Facts,
     /// The days of `by_arrival` that stay.
     pub(crate) arrivals: u32,
     pub(crate) quiet_hour: QuietHour,
@@ -198,8 +189,6 @@ struct Board {
     again: Vec<Act>,
     /// The rule in force, as the last pass read it.
     rule: Option<InForce>,
-    /// The end of the last old backup that is done, of any process.
-    backed_up_ms: Option<i64>,
     /// What the last night measured for the rule, and by how much the record stays above its size.
     night: Option<(Sizes, u64)>,
     /// How far the clock of the host is off, as a census that runs measured it.
@@ -219,8 +208,6 @@ pub(super) struct Worker {
     config: Checked,
     keep: Keep,
     target: Option<Target>,
-    /// For the old backup, with `config` in it.
-    facts: Facts,
     arrivals: u32,
     rank: Option<View>,
     search: Search,
@@ -256,11 +243,7 @@ impl Worker {
     /// Whether the installation has the line at all.
     fn has(&self, act: Act) -> bool {
         match act {
-            Act::Mend | Act::SaveMonths => self.target.is_some(),
-            Act::Backup => self.facts.backup_url.is_some(),
-            Act::BackupVerify => {
-                self.facts.backup_url.is_some() && self.board().backed_up_ms.is_some()
-            }
+            Act::SaveMonths => self.target.is_some(),
             Act::Rank => self.rank.is_some(),
             Act::Sign => self
                 .rank
@@ -318,6 +301,11 @@ impl Worker {
         now: SystemTime,
     ) -> Result<Option<Act>, Error> {
         session.prove().await?;
+        // What is not back yet would be taken for a month that was lost or never read.
+        let list = match save::is_restoring(&self.store).await? {
+            true => &[Act::BringBack],
+            false => list,
+        };
         self.follows(keep::read(&self.store).await?);
         let began = Instant::now();
         let time = || now + began.elapsed();
@@ -418,20 +406,14 @@ impl Worker {
         }
         let (store, job) = (&self.store, self.job(Full::Ends));
         let writes = match act {
+            Act::BringBack => save::is_restoring(store).await?.then_some(Writes::Much(0)),
             Act::Mend => (!repair::lost_months(store).await?.is_empty()).then_some(Writes::Much(0)),
             Act::Remove => {
                 let removals = door::removals(store).await?;
                 let goes_on = removals.iter().any(|r| r.done_at.is_none());
                 (goes_on || prune::stopped(store).await?).then_some(Writes::Frees)
             }
-            Act::Backup => {
-                let tonight = night(unix_ms(now), self.quiet_ms);
-                let done = self.board().backed_up_ms.map(|ms| night(ms, self.quiet_ms));
-                (done != Some(tonight)).then_some(Writes::Nothing)
-            }
-            Act::BackupVerify | Act::Tray | Act::SaveDays | Act::SaveMonths => {
-                Some(Writes::Nothing)
-            }
+            Act::Tray | Act::SaveDays | Act::SaveMonths => Some(Writes::Nothing),
             Act::RelayMap => Some(Writes::Little(0)),
             Act::Days => {
                 let is_due = day::due(job, now).await? || health::due(job, now).await?;
@@ -466,21 +448,9 @@ impl Worker {
     async fn step(&self, act: Act, now: SystemTime) -> Result<Turn, Error> {
         let store = &self.store;
         match act {
+            Act::BringBack => self.bring_back().await,
             Act::Mend => self.mend().await,
             Act::Remove => self.remove().await,
-            Act::Backup => {
-                let cmd = OpsCmd::Backup(BackupCmd::Run {
-                    take_over: false,
-                    // The expiry keeps one backup with a tag of the user at any age: a tag here would take its place.
-                    tag: None,
-                    facts: self.facts.clone(),
-                });
-                cmd.run(store).await?;
-                self.board().backed_up_ms = Some(unix_ms(now));
-                tracing::info!("the backup of the day is done");
-                Ok(Turn::Done)
-            }
-            Act::BackupVerify => self.verify().await,
             Act::Tray => {
                 let (rule, _) = door::rule(store).await?;
                 let misfits = door::misfits(store, &rule).await?;
@@ -489,7 +459,7 @@ impl Worker {
                 }
                 Ok(Turn::Done)
             }
-            Act::SaveDays => self.save_days(now).await,
+            Act::SaveDays => self.save_days().await,
             Act::SaveMonths => self.save_month(now).await,
             Act::RelayMap => {
                 match canon::daily(store, now).await? {
@@ -539,18 +509,36 @@ impl Worker {
         }
     }
 
+    /// What a restore began, until its end.
+    async fn bring_back(&self) -> Result<Turn, Error> {
+        let Some(target) = &self.target else {
+            let why = "no BIGBROTR_BACKUP_URL names the target of the restore";
+            return Ok(Turn::Waits(Waits::Target(why.to_owned())));
+        };
+        let turn = save::bring_back(&self.store, target).await?;
+        if turn == Turn::Done {
+            tracing::info!("the restore is done: the record goes on");
+        }
+        Ok(turn)
+    }
+
     /// The first month that lost a part, from its copy.
     async fn mend(&self) -> Result<Turn, Error> {
         let store = &self.store;
         let Some(&month) = repair::lost_months(store).await?.first() else {
             return Ok(Turn::Done);
         };
-        let turn = save::mend(store, self.target.as_ref(), month).await?;
-        if turn != Turn::Done {
-            return Ok(turn);
+        match save::mend(store, self.target.as_ref(), month).await? {
+            Mended::Whole => {
+                repair::mended(store, month).await?;
+                tracing::warn!(?month, "a month that lost a part is whole again");
+            }
+            Mended::InPart => {
+                repair::kept(store, month).await?;
+                tracing::error!(?month, "a month that lost a part came back only in part");
+            }
+            Mended::Waits(why) => return Ok(Turn::Waits(why)),
         }
-        repair::mended(store, month).await?;
-        tracing::warn!(?month, "a month that lost a part is mended");
         Ok(Turn::More)
     }
 
@@ -591,48 +579,9 @@ impl Worker {
         }
     }
 
-    async fn verify(&self) -> Result<Turn, Error> {
-        let v = Verify {
-            disk_free_min: self.config.disk_free_min,
-            lock_wait: LOCK_WAIT,
-            sample: verify::SAMPLE,
-            time: verify::TIME,
-            daily: self.facts.daily,
-        };
-        let target = self.facts.target()?;
-        match verify::run(&self.store, &target, None, Scope::Next, &v).await? {
-            Ended::Done(doc) if doc.ok => {
-                let (proven, no_room) = (doc.partitions.len(), doc.no_room.len());
-                tracing::info!(
-                    backup = doc.backup,
-                    proven,
-                    no_room,
-                    "the verify step passed"
-                );
-                Ok(Turn::Done)
-            }
-            // A failed proof has its row, on which `BackupVerifyFailed` fires; a missing config file has none.
-            Ended::Done(doc) => {
-                tracing::error!(
-                    backup = doc.backup,
-                    config_missing = ?doc.config_missing,
-                    "the verify step failed"
-                );
-                Ok(Turn::Done)
-            }
-            Ended::Waits { wait, .. } => {
-                tracing::info!("verify waits: {wait}");
-                Ok(Turn::Waits(match wait {
-                    Wait::Governor(_) => Waits::Engine,
-                    Wait::Room { .. } => Waits::Room(0),
-                }))
-            }
-        }
-    }
-
     /// The first day of the tray that is over goes to the target, if there is one, and leaves the tray; after the last one
     /// the small tables are saved. A day that something still needs stays, and is saved already on the next night.
-    async fn save_days(&self, now: SystemTime) -> Result<Turn, Error> {
+    async fn save_days(&self) -> Result<Turn, Error> {
         let store = &self.store;
         for day in door::days(store).await? {
             if let Some(target) = &self.target {
@@ -647,7 +596,10 @@ impl Worker {
             }
         }
         match &self.target {
-            Some(target) => Ok(save::state(store, target, today(now)).await?),
+            Some(target) => {
+                let nights = Some(self.config.nights);
+                Ok(save::state(store, target, save::files()?, nights).await?)
+            }
             None => Ok(Turn::Done),
         }
     }
@@ -656,14 +608,14 @@ impl Worker {
         let (store, Some(target)) = (&self.store, &self.target) else {
             return Ok(Turn::Done);
         };
-        let Some(&month) = save::due(store, target, today(now)).await?.first() else {
+        let Some(&what) = save::due(store, target, today(now)).await?.first() else {
             return Ok(Turn::Done);
         };
-        let turn = save::month(store, target, month).await?;
+        let turn = save::anew(store, target, what).await?;
         if turn != Turn::Done {
             return Ok(turn);
         }
-        tracing::info!(?month, "a month is saved anew");
+        tracing::info!(%what, "a month is saved anew");
         Ok(Turn::More)
     }
 
@@ -977,18 +929,12 @@ impl Work {
         config: Checked,
         settings: Settings,
     ) -> Work {
-        let facts = Facts {
-            config: Some(Box::new(config.clone())),
-            daily: true,
-            ..settings.facts
-        };
         let worker = Worker {
             store,
             postgres_url,
             config,
             keep: settings.keep,
             target: settings.target,
-            facts,
             arrivals: settings.arrivals,
             rank: settings.rank,
             search: Search::new(settings.search),
@@ -1110,12 +1056,6 @@ impl Work {
     /// The offset of the clock of the host.
     pub(crate) fn clock(&self, offset_s: Option<i64>) {
         self.board().clock_offset_s = offset_s;
-    }
-
-    /// The end of the last backup that is done: one that a person made tonight is the one of tonight.
-    pub(crate) fn backed_up(&self, at: Option<SystemTime>) {
-        let mut board = self.board();
-        board.backed_up_ms = board.backed_up_ms.max(at.map(unix_ms));
     }
 
     /// A damaged part is out of its table: an index that failed on it is made again at once.

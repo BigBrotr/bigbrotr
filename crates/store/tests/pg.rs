@@ -281,7 +281,7 @@ async fn relay_host_equals_sql() {
 }
 
 // Property: a relay row that is there keeps its host, and each call reads the host of the row at that call. A listed
-// URL whose row has no host (`reconcile` writes such a row from a copy with no host) gives 0 and stays one row with no
+// URL whose row has no host (a hand wrote it) gives 0 and stays one row with no
 // host, and the call inserts no host row; once its host is set, and again after the row moves to another host, the next
 // `relay_host` and the next `relays` give the new id. A host id below 0 gives 0: no `hosts` copy can name it, and the
 // writer copies the relay with host 0. Source of truth: the rows written and changed here with SQL.

@@ -5,7 +5,6 @@ use std::path::Path;
 
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::OpsCmd;
-use bigbrotr_store::ops::backup::BackupCmd;
 
 use super::Service;
 use super::keys::{INSTALLED, KEYS, Key};
@@ -132,7 +131,7 @@ fn needs(command: &Command) -> &'static [&'static str] {
                 "census.publish.enabled",
             ],
             Some(StatusPart::Disk) => &["resources.disk_free_min"],
-            Some(StatusPart::Relays | StatusPart::Backup) | None => &[],
+            Some(StatusPart::Relays) | None => &[],
         },
         Command::Rank(_) => &["rank.seeds", "resources.memory"],
         Command::Rebuild(_) => &["resources.disk_free_min", "resources.memory"],
@@ -148,12 +147,6 @@ fn needs(command: &Command) -> &'static [&'static str] {
         ],
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor { .. })) => {
             &["resources.memory", "resources.disk_free_min"]
-        }
-        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { .. }))) => {
-            &["resources.disk_free_min", "resources.backups"]
-        }
-        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { .. }))) => {
-            &["resources.disk_free_min"]
         }
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(_))) => &["collect.since", "collect.keep"],
         // It makes every check of the census.
@@ -342,13 +335,12 @@ mod tests {
         "wait",
         "status",
         "status relays",
-        "status backup",
         "coverage",
         "sql",
-        "scrub",
-        "reconcile",
+        "backup",
+        "backup now",
+        "backup check",
         "restore",
-        "backup list",
         "relay list",
         "relay alias",
         "relay block",
@@ -384,8 +376,6 @@ mod tests {
         "export --to folder",
         "import folder",
         "doctor",
-        "backup run",
-        "backup verify",
         "prune --before 2024-01",
         "key show",
         "key new nip85",
@@ -442,13 +432,7 @@ mod tests {
             );
             assert_eq!(without(&command), [""; 0], "{words}");
         }
-        for words in [
-            "health",
-            "health maintain",
-            "status",
-            "scrub",
-            "notify test",
-        ] {
+        for words in ["health", "health maintain", "status", "notify test"] {
             assert_eq!(needs(&command(words)), [""; 0], "{words}");
         }
     }

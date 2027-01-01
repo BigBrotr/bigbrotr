@@ -1,12 +1,11 @@
-//! What the alert rules of maintain read beside the status rows, through `Coordination`: the backup facts and the
-//! growth of the last 7 days (docs/spec/flow.md#alerts, docs/spec/flow.md#growth). The rows are written and read here
-//! with SQL; the facts of real backups and verifies are in the ops tests (`verify::backup_facts_of_real_runs`).
+//! What the alert rules of maintain read beside the status rows, through `Coordination`: when the last state was saved,
+//! and the growth of the last 7 days (docs/spec/flow.md#alerts, docs/spec/flow.md#growth).
 
 use std::pin::pin;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle};
+use bigbrotr_store::pg::rows::installation::{self, LastSaved};
 use bigbrotr_store::pg::rows::status_hour::{Hour, Reading, growth};
 use bigbrotr_store::testkit::TempDb;
 
@@ -33,188 +32,39 @@ async fn read_only(db: &TempDb) -> Coordination {
     Coordination::connect(&url).await.unwrap()
 }
 
-// Property: `backup_facts` gives the end of the newest backup run that is done, whatever rows are beside it: a later
-// verify, a later failed run, a run that goes on, a done row of no command, and args that are no object give no
-// backup. A run that ended after the time of the read, by a clock that was ahead, is none. With no run it gives the
-// start of the queued row, and it counts each chain that a proof marked bad. Source of truth: the rows planted here,
-// and docs/spec/data.md#postgresql, "Backup runs".
+// Property: before the first state was saved, the time counts from when a maintain first saw a target, also of a maintain
+// that started again; a time that a clock ahead wrote becomes that of the call. From the first state on it is the time of
+// the state; a person who lets go of the target begins anew. Source of truth: the times written here.
 #[tokio::test]
-async fn backup_facts_read_the_runs() {
+async fn when_it_was_saved_last() {
     let db = TempDb::new().await;
     let pg = db.postgres();
-    let c = coordination(&db).await;
-    let at = async |s: u64| c.backup_facts(t(s)).await.unwrap();
-    assert_eq!(at(DAY_START).await, BackupFacts::default());
-
-    pg.batch_execute(
-        "INSERT INTO job (name, args, state, started, ended) VALUES \
-           ('backup', '{\"by\": \"backup verify\"}', 'done', '2026-12-10 05:00Z', '2026-12-10 06:00Z'), \
-           ('backup', '{\"by\": \"backup run\"}', 'failed', '2026-12-10 07:00Z', '2026-12-10 08:00Z'), \
-           ('backup', '{\"by\": \"backup run\"}', 'running', '2026-12-10 09:00Z', NULL), \
-           ('backup', NULL, 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
-           ('backup', '[\"by\", \"backup run\"]', 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
-           ('scrub', '{\"by\": \"backup run\"}', 'done', '2026-12-10 09:00Z', '2026-12-10 10:00Z'), \
-           ('backup', NULL, 'queued', to_timestamp(1796774400), NULL)",
-    )
-    .await
-    .unwrap();
-    let first_sight = BackupFacts {
-        target_at: Some(t(DAY_START)),
-        // The run with no end, from its start on.
-        began_ms: Some(1_796_893_200_000),
-        moved_ms: Some(1_796_893_200_000),
-        ..BackupFacts::default()
-    };
-    let later = DAY_START + 400 * 86_400;
-    assert_eq!(at(later).await, first_sight);
-
-    pg.batch_execute(
-        "INSERT INTO job (name, args, state, started, ended) VALUES \
-           ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 7200)), \
-           ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 3600)); \
-         INSERT INTO job (name, args, state, started, ended, checkpoint) VALUES \
-           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"oldest_ms\": 1}}'), \
-           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"cycle\": 3, \"done\": 41, \"total\": 112, \"unproven\": 1, \"oldest_ms\": 1796774400000, \"late\": 1}}'), \
-           ('backup', '{\"by\": \"backup run\"}', 'failed', now(), now(), '{\"cycle\": null}'); \
-         INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad, record_bad) VALUES \
-           ('events', '202611', 'b', 'p', 1, now(), 'fail', true, false), \
-           ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true, false), \
-           ('events', '202612', 'b', 'p', 1, now(), 'fail', false, true), \
-           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false, false); \
-         UPDATE job SET checkpoint = '{\"moved_ms\": 1796893260000}' WHERE state = 'running'",
-    )
-    .await
-    .unwrap();
-    for (now, done) in [
-        (later, Some(7_200)),
-        (DAY_START + 7_200, Some(7_200)),
-        (DAY_START + 7_199, Some(3_600)),
-        (DAY_START + 3_599, None),
-    ] {
-        let want = BackupFacts {
-            done_at: done.map(|s| t(DAY_START + s)),
-            target_at: Some(t(DAY_START)),
-            began_ms: Some(1_796_893_200_000),
-            moved_ms: Some(1_796_893_260_000),
-            bad_chains: 2,
-            record_bad: 1,
-            cycle: Some(Cycle {
-                cycle: 3,
-                done: 41,
-                total: 112,
-                unproven: 1,
-                oldest_ms: 1_796_774_400_000,
-                late: 1,
-            }),
-        };
-        assert_eq!(at(now).await, want, "{now}");
+    let at = |s: u64| t(DAY_START + s);
+    for (now, want) in [(100, 100), (200, 100), (50, 50), (300, 50)] {
+        let maintain = coordination(&db).await;
+        let last = maintain.last_saved(at(now)).await.unwrap();
+        assert_eq!(last, LastSaved::Target(at(want)), "{now}");
     }
+    let maintain = coordination(&db).await;
+    installation::saved(pg, at(400)).await.unwrap();
+    let last = maintain.last_saved(at(500)).await.unwrap();
+    assert_eq!(last, LastSaved::State(at(400)));
+    assert_eq!(installation::saved_at(pg).await.unwrap(), Some(at(400)));
+    installation::new_target(pg).await.unwrap();
+    let last = maintain.last_saved(at(600)).await.unwrap();
+    assert_eq!(last, LastSaved::Target(at(600)));
 }
 
-/// The `job` rows as (state, started), in id order.
-async fn jobs(db: &TempDb) -> Vec<(String, Option<SystemTime>)> {
-    db.postgres()
-        .query("SELECT state, started FROM job ORDER BY id", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect()
-}
-
-// Property: the first call with a target writes one `queued` row with its time, and each later one, also of a maintain
-// that started again, writes nothing. A failed run and a done verify are no backup, so the row is written beside them;
-// after a done run none is. A queued row later than the call, by a clock that was ahead, gets the time of the call, and
-// a done run later than the call is none. Restricted: a session that cannot write gets the error of the engine (25006)
-// and changes no row, and its read still answers. Source of truth: the rows by SQL.
-#[tokio::test]
-async fn target_seen_once() {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    pg.batch_execute(
-        "INSERT INTO job (name, args, state, started, ended) VALUES \
-           ('backup', '{\"by\": \"backup run\"}', 'failed', to_timestamp(1), now()), \
-           ('backup', '{\"by\": \"backup verify\"}', 'done', to_timestamp(2), now())",
-    )
-    .await
-    .unwrap();
-    let before = jobs(&db).await;
-    let refused = read_only(&db).await;
-    let e = refused.backup_target_seen(t(DAY_START)).await;
-    assert_eq!(sqlstate(&e).as_deref(), Some("25006"), "{e:?}");
-    assert_eq!(jobs(&db).await, before);
-    assert_eq!(
-        refused.backup_facts(t(DAY_START)).await.unwrap(),
-        BackupFacts::default()
-    );
-
-    let first = coordination(&db).await;
-    assert!(first.backup_target_seen(t(DAY_START)).await.unwrap());
-    assert!(!first.backup_target_seen(t(DAY_START + 10)).await.unwrap());
-    let restarted = coordination(&db).await;
-    assert!(
-        !restarted
-            .backup_target_seen(t(DAY_START + 9_000))
-            .await
-            .unwrap()
-    );
-    let mut after = before;
-    after.push(("queued".to_owned(), Some(t(DAY_START))));
-    assert_eq!(jobs(&db).await, after);
-    assert_eq!(
-        restarted
-            .backup_facts(t(DAY_START))
-            .await
-            .unwrap()
-            .target_at,
-        Some(t(DAY_START))
-    );
-
-    assert!(first.backup_target_seen(t(DAY_START - 60)).await.unwrap());
-    after[2].1 = Some(t(DAY_START - 60));
-    assert_eq!(jobs(&db).await, after);
-
-    pg.batch_execute(
-        "UPDATE job SET args = '{\"by\": \"backup run\"}', state = 'done', ended = to_timestamp(1796774400 + 20) \
-         WHERE state = 'queued'",
-    )
-    .await
-    .unwrap();
-    after[2].0 = "done".to_owned();
-    assert!(!first.backup_target_seen(t(DAY_START + 20)).await.unwrap());
-    assert_eq!(jobs(&db).await, after);
-    assert!(first.backup_target_seen(t(DAY_START + 19)).await.unwrap());
-    after.push(("queued".to_owned(), Some(t(DAY_START + 19))));
-    assert_eq!(jobs(&db).await, after);
-}
-
-// Property (race): two maintain processes see the target at once: the second call waits for the row of the first, then
-// writes none and is no error, so one row is left, with the time of the first; after a rollback of the first the second
-// writes its own. The same for the row of an hour. Source of truth: the open transaction of the test, and the
-// rows by SQL.
+// Property (race): two maintain processes write the row of an hour at once: the second call waits for the row of the first,
+// then writes none and is no error; after a rollback of the first the second writes its own. Source of truth: the open
+// transaction of the test, and the rows by SQL.
 #[tokio::test]
 async fn two_maintain_at_once() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let second = coordination(&db).await;
     for (end, wrote) in [("ROLLBACK", true), ("COMMIT", false)] {
-        pg.batch_execute("DELETE FROM job; DELETE FROM status_hour")
-            .await
-            .unwrap();
-        pg.batch_execute("BEGIN").await.unwrap();
-        pg.execute(
-            "INSERT INTO job (name, state, started) VALUES ('backup', 'queued', $1)",
-            &[&t(DAY_START)],
-        )
-        .await
-        .unwrap();
-        let mut call = pin!(second.backup_target_seen(t(DAY_START + 5)));
-        until_blocked(pg, &mut call).await;
-        pg.batch_execute(end).await.unwrap();
-        assert_eq!(call.await.unwrap(), wrote, "{end}");
-        let at = if wrote { DAY_START + 5 } else { DAY_START };
-        assert_eq!(jobs(&db).await, [("queued".to_owned(), Some(t(at)))]);
-
+        pg.batch_execute("DELETE FROM status_hour").await.unwrap();
         pg.batch_execute("BEGIN").await.unwrap();
         pg.execute(
             "INSERT INTO status_hour (hour, at, tables) VALUES ($1, $2, 7)",

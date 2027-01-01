@@ -620,7 +620,7 @@ fn reading_ended(e: &Ended) -> Option<(Answer, String)> {
         | Reason::GaveOthers
         | Reason::BadEvents => online,
         Reason::ConnectionLost | Reason::NoAnswer => Answer::Silent,
-        Reason::TurnOver | Reason::Stopped | Reason::Paused | Reason::Lost => return None,
+        Reason::TurnOver | Reason::Stopped | Reason::Paused => return None,
     };
     Some((answer, reason.word()))
 }

@@ -3,22 +3,22 @@
 use bigbrotr_core::Kind;
 use proptest::prelude::*;
 
-use super::{FROM_2040, OF_STANDING, any_of, month, name, partition, words};
+use super::{FROM_2040, OF_STANDING, any_of, month, name, partition};
 use crate::testkit::TempDb;
 
-// Property: each partition has its name and its words, and only a month is a month. Source of truth: the texts that a
-// person reads, written here.
+// Property: each partition has its name, and only a month is a month. Source of truth: the texts that a person reads,
+// written here.
 #[test]
 fn a_partition_has_a_name() {
     const KINDS: &str = "kinds 0, 3, 5, 62 and 10002";
-    for (p, of, in_words) in [
-        (202_603, "2026-03", "March 2026"),
-        (202_012, "2020-12", "December 2020"),
-        (0, "before 2020", "before 2020"),
-        (FROM_2040, "from 2040", "from 2040"),
-        (OF_STANDING, KINDS, KINDS),
+    for (p, of) in [
+        (202_603, "2026-03"),
+        (202_012, "2020-12"),
+        (0, "before 2020"),
+        (FROM_2040, "from 2040"),
+        (OF_STANDING, KINDS),
     ] {
-        assert_eq!((name(p).as_str(), words(p).as_str()), (of, in_words));
+        assert_eq!(name(p), of);
         let of_month = (p > 2).then(|| of.to_owned());
         assert_eq!(month(p).map(|m| m.to_string()), of_month);
     }

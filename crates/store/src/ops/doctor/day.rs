@@ -7,9 +7,8 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::calendar;
-use crate::client::{Client, Query};
+use crate::client::Query;
 use crate::lookup::Limit;
-use crate::ops::prune::kept;
 use crate::pg::Again;
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -24,9 +23,8 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 
 /// The memory of one key in a read of a check: the most measured and 20 % above it, rounded up
 /// (docs/spec/data.md#write-chain). Measured on the engines of `compose.yaml` from 1.05 M to 6.3 M keys: at most 808
-/// B per key of `copies_without_event` (1.59 GiB at 2.11 M keys) and 819 B of `events_without_copy`, where
-/// `prune_kept` names each key and each one has a copy too; 528 B where it names none. It moves with the hash tables
-/// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
+/// B per key of `copies_without_event` (1.59 GiB at 2.11 M keys) and 528 B of `events_without_copy`. It moves with the
+/// hash tables of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
 /// The memory limit of each read of a check of insert days (docs/spec/data.md#write-chain): min(8 GB, `share` / 2),
@@ -70,13 +68,6 @@ impl Limits {
     /// `sql` with these settings.
     pub(super) fn on(self, sql: &str) -> String {
         format!("{sql} SETTINGS {self}")
-    }
-
-    /// `ch` with the memory limit and the CPU share, and no bound: for the statements of another module.
-    pub(super) fn client(self, ch: &Client) -> Client {
-        ch.clone()
-            .with_setting("max_memory_usage", self.memory.to_string())
-            .with_setting("workload", WORKLOAD)
     }
 }
 
@@ -332,8 +323,7 @@ fn read_rows(check: Invariant, days: Days) -> String {
 /// - `copies_without_event`: a key whose first copy is on a day of the range and that has no body.
 /// - `events_without_copy`: a body of a day of the range that has no copy. Its copies
 ///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
-///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`). One that a
-///   restore left without a copy is no fault: `prune_kept` names each one.
+///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`).
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
@@ -358,35 +348,10 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 fn without_copy(days: Days) -> String {
     let rows = read_rows(Invariant::EventsWithoutCopy, days);
     format!(
-        "{rows} AND {unnamed} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes \
+        "{rows} AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes \
            WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {rows}){part})",
-        unnamed = kept::unnamed(&days.rows("insert_day")),
         part = days.within(),
     )
-}
-
-/// The bodies of `events_without_copy` from the insert day `from` on, for `restore`, which removes them: the filters of
-/// the parts (`parts`) that fit the memory of a statement of `ch`, which has the limits of a job.
-pub(in crate::ops) async fn without_copy_from(
-    ch: &Client,
-    from: Day,
-) -> Result<Vec<String>, Error> {
-    let memory = ch.query("SELECT toUInt64(getSetting('max_memory_usage'))");
-    let memory = memory.fetch_one().await;
-    let limits = Limits::full(memory.map_err(ch_error("read the memory limit of a job"))?);
-    let days = Days {
-        after: Some(from - 1),
-        to: None,
-        partition: None,
-        keys: None,
-        unread: None,
-    };
-    let (check, at) = (
-        Invariant::EventsWithoutCopy,
-        "count the events that must have a copy",
-    );
-    let parts = parts(|sql| ch.query(sql), check, days, limits, at).await?;
-    Ok(parts.into_iter().map(without_copy).collect())
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has

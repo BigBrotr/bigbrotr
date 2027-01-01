@@ -453,6 +453,45 @@ pub(crate) fn clock_until(text: &str) -> Result<Time, String> {
     time::parse(text, Axis::Clock, End::Last)
 }
 
+#[derive(clap::Args, Debug)]
+pub(crate) struct BackupArgs {
+    /// With none: what is saved, and what would not come back
+    #[command(subcommand)]
+    pub(crate) cmd: Option<BackupCmd>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+pub(crate) enum BackupCmd {
+    /// Save now what the next night would save
+    Now {
+        /// Save everything anew: at a new target, or to take what was removed out of the copies
+        #[arg(long)]
+        all: bool,
+    },
+    /// Read every file of this installation at the target again
+    Check,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct RestoreArgs {
+    /// The target, s3://<bucket>/<prefix>; default: BIGBROTR_BACKUP_URL
+    #[arg(value_name = "TARGET")]
+    pub(crate) target: Option<String>,
+    /// The installation, when the target has more than one
+    #[arg(long, value_name = "ID")]
+    pub(crate) of: Option<String>,
+    /// The newest night up to this day, YYYY-MM-DD; default: the newest
+    #[arg(long, value_name = "DAY", value_parser = parse_day)]
+    pub(crate) to: Option<Date>,
+    /// The night that comes back, in a script
+    #[arg(long, value_name = "NIGHT")]
+    pub(crate) confirm: Option<String>,
+}
+
+fn parse_day(text: &str) -> Result<Date, String> {
+    Date::parse_day(text).ok_or_else(|| "not a day 2026-11-30".to_owned())
+}
+
 /// `--month`: one month, YYYY-MM.
 pub(crate) fn parse_month(text: &str) -> Result<Date, String> {
     Date::parse_month(text).ok_or_else(|| "not a month 2026-11".to_owned())

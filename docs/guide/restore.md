@@ -1,20 +1,17 @@
 # Restore
 
-A restore writes a backup into **empty** databases. It never merges into an installation that has data, so nothing that you
-have can be damaged by it.
+A restore fills **empty** databases from a backup. It never joins an installation that has data, so nothing that you have can
+be damaged by it.
 
-It brings back everything up to the hour of the backup. What came after it, the relays give again, with a new time as the
-first sighting. What you deleted or lowered with `prune` after the backup is there again: run the same `prune` again.
+It brings back everything up to the end of the day before the backup, and what the backup saw of its own day. What came after
+it, the relays give again, with a new time as the first sighting.
 
 ## On a new host { #new-host }
 
-**Stop the old installation first**, when it still runs: `docker compose down` in its folder. For a trial of a
-restore, let it run. You need no copy of the backups for it: a restore only reads them.
-
-You need the backup target and [your copies of the keys](backup.md#what-a-backup-holds). They are in no backup, and a setting that needs
-one which is not there stops `config env`. Mount the disk of the backup, or have the key of the object store at hand. Take the
-image of the version that made the backup: another version can refuse it, names the right one, and writes nothing. Then make the folder, with each key in its place. `init --restore` asks nothing, because the backup has the
-answers:
+You need the backup target and [your copies of the keys](backup.md#what-a-backup-holds). They are in no backup, and a setting
+that needs one which is not there stops `config env`. Mount the disk of the backup, or have the key of the object store at
+hand. Take the image of the version that made the backup, or a newer one. Then make the folder, with each key in its place.
+`init --restore` asks nothing, because the backup has the answers:
 
 <!-- test: run:restore -->
 ```sh
@@ -32,108 +29,78 @@ add to `secrets/`.
 For an object store, write `secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on
 another disk, add `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`.
 
-Choose a backup. `./bigbrotr` starts the two databases for it, and nothing else:
+Then restore. `./bigbrotr` starts the two databases for it, and nothing else. It shows which nights are there, reads every file
+of the one to take, and says how much it loads and how much room the disk has. It asks for the night before it writes:
 
 <!-- test: run:restore -->
 ```sh
-./bigbrotr backup list
+./bigbrotr restore
 ```
 
-The list marks the one to take: the last one made. When it says that backups are later than the clock of this host, look at
-`date -u` first: a clock that is behind also gives a wrong date to what this host collects.
+For an earlier night, add `--to 2027-05-10`. When more than one installation is at the target, it lists them, and `--of` names
+the one to take.
 
-Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file and the room
-on the disk: a restore needs the size of the backup and 1.1 times its largest month, and with less it is refused before
-anything is written. PostgreSQL is not in that sum: on the same disk, leave a few GB more for it. The real restore asks
-for the id, or takes it from `--confirm`:
-
-<!-- test: run:restore -->
-```sh
-./bigbrotr restore before-change --dry-run
-./bigbrotr restore before-change
-```
-
-A large record takes hours, and a restore that is stopped starts again at zero: run it in `tmux`. At its end the
-`bigbrotr.toml` of the backup is in its place. When this host has less memory than the old one, change `memory` in it now,
-then `./bigbrotr config env`. Start everything, and prove it:
+Now the settings are in place. When this host has less memory than the old one, change `memory` in `bigbrotr.toml`, then
+`./bigbrotr config env`. Start everything:
 
 <!-- test: run:restore -->
 ```sh
 docker compose up -d
-./bigbrotr doctor
+./bigbrotr backup
 ```
 
-`doctor` proves the result: `No check found a problem`, with a warning while the lookup tables are built, and later `The
-record is whole`. Until they are ready, a search that finds nothing says that it cannot answer, never "not found".
+The events come back in the background, the newest month last, and a stop loses nothing: it goes on with the next file.
+`backup` says how far it is, and a large record takes hours. Until the end nothing new is collected, and what the pages show is
+only a part.
 
-### The backups are off { #take-over }
-
-This host makes **no backup** yet: the old installation can still run, and only you know it. `./bigbrotr status` says `backup
-off` until you choose. When the old one is gone for good, take its target over. The backups there are then the ones of this
-installation, and there is one every day again:
-
-<!-- test: run:restore -->
-```sh
-./bigbrotr backup run --take-over
-```
-
-When the old one goes on, give this one [a target of its own](setup.md#backup).
+From then on this installation saves itself to the same target, in a folder of its own, with everything in the first night. The
+folder of the old one stays until you delete it.
 
 ### What no backup has
 
 The files `notify_url` and `heartbeat_url`: write them again ([Set up](setup.md#notify)). The tokens that you made for others
-are gone too: [make new ones](public.md#token). Your old lines of `.env` are in the file `backups/<id>/config/env` of the
-target.
+are gone too: [make new ones](public.md#token). Your old lines of `.env` are beside the small tables at the target.
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.
 
+### What you removed
+
+What you deleted with `prune` stays deleted, also when you go back to a night before it: it goes again while the events come
+back.
+
 ## Rehearse it once { #rehearsal }
 
-`backup verify` proves the data of your backups every day. It cannot know whether *you* can restore them. So try it once on
-another computer, and again after each change of a key or of the backup target. Do the steps of
-[On a new host](#new-host) up to the dry run, and leave the old installation running:
+`backup check` says whether the files are good. It cannot know whether *you* can restore them. So try it once on another
+computer, and again after each change of a key or of the backup target. Do the steps of [On a new host](#new-host) up to the
+question of `./bigbrotr restore`, and leave the old installation running:
 
 - `./bigbrotr key show` prints the `npub` of the key that you kept: it is the one of your installation.
-- `./bigbrotr backup list` opens the target with the credentials that you kept.
-- `./bigbrotr restore <id> --dry-run` says whether the disk of that computer has the room.
+- `./bigbrotr restore` opens the target with the credentials that you kept, and says whether the disk has the room.
 
-Then `docker compose down`. It takes some minutes, brings no data back and changes nothing at the target. A whole restore
-needs a disk with about 1.3 times the size of the backup free, and the free space that BigBrotr always keeps. When you have
-no second disk of that size, the rehearsal is still worth its minutes.
+Then Ctrl-C and `docker compose down`. It takes some minutes, brings no data back and changes nothing at the target.
 
-## When a part of the backup is damaged { #damaged }
+## When a file of the backup is damaged { #damaged }
 
-A restore reads every file before it brings it back. A damaged month costs that month and no other: the restore ends with exit
-code 3, and its first lines name it. An older backup stands in its place when it has the month whole:
+Every file is compared with its checksum before it is loaded, and a damaged one never passes for a whole one. An older good copy
+takes its place where there is one. Else what it had is missing, and `restore` and the log of maintain name it:
 
-```text
-✗ backup 2027-05-16T0911Z is restored, with 1 damaged month; next:
-damaged     events March 2026 · as in the backup 2027-05-15T0911Z
-```
+- a damaged night: the night before it comes back;
+- a damaged day or month: the relays are asked for that time again, and until then an answer about it is "unknown", never "not
+  seen". What relays deleted since does not come back.
 
-Else the month is empty:
-
-```text
-damaged     sightings March 2026 · empty: no older backup has it whole
-```
-
-You do nothing for it: the relays are asked for that month again, and until then an answer about it is "unknown", never "not
-seen". What relays deleted since does not come back.
-
-A few tables have no month, such as the list of relays. With one of them damaged the restore stops, leaves nothing of the
-backup in the databases, and names the command that restores the newest older backup.
+When the target itself goes away, the restore waits for it and goes on.
 
 ## Back to the version before { #rollback }
 
-An upgrade keeps the old `compose.yaml` and makes a backup with the tag `pre-<version>`. To go back, restore that backup
-into a new folder on the same host. The data of now stays where it is until you delete it.
+An upgrade keeps the old `compose.yaml` and makes a backup first. To go back, restore that night into a new folder for the data
+on the same host. The data of now stays where it is until you delete it. Do it before the next night: once the new version has
+saved itself, the old one can refuse what it finds.
 
 1. `docker compose down`
 2. `mv compose.yaml.0.1.0 compose.yaml`, with the version that you had. Take back what you changed in `bigbrotr.toml` after
    the upgrade: the old version refuses a key that it does not know.
-3. In a new data folder, start the two databases and restore. Here for a backup with the tag `before-change`; after an
-   upgrade the tag is `pre-` and the new version:
+3. In a new data folder, start the two databases and restore:
 
 <!-- test: run:install -->
 ```sh
@@ -141,25 +108,18 @@ docker compose down
 sed -i 's|^BIGBROTR_DATA=.*|BIGBROTR_DATA=./data-rollback|' .env
 ./bigbrotr config env
 docker compose up -d --wait clickhouse postgres
-./bigbrotr restore before-change
+./bigbrotr restore
 ```
 
-4. Start everything, and prove it:
+4. Start everything, and look how far the restore is:
 
 <!-- test: run:install -->
 ```sh
 docker compose up -d
-./bigbrotr doctor
+./bigbrotr backup
 ```
 
 The `bigbrotr.toml` of the backup is beside yours, as `bigbrotr.toml.restored`: use it when yours has changed since.
 
-5. The backups are off after this restore too. When you stay on this version, turn them on:
-
-<!-- test: run:install -->
-```sh
-./bigbrotr backup run --take-over
-```
-
 This needs space for a second copy of the data. Without it, name a folder on another disk in `BIGBROTR_DATA`. Delete the
-old data folder only after `doctor` finds no problem.
+old data folder only after `backup` names no restore and `doctor` finds no problem.

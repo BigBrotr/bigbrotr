@@ -67,7 +67,7 @@ impl Admin {
     /// shared user `reader` (`TempDb::real_user`) on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
-        for database in ["", "_verify", "_seeds"].map(|s| format!("{name}{s}")) {
+        for database in ["", "_seeds"].map(|s| format!("{name}{s}")) {
             self.ch(&format!("CREATE DATABASE {database}")).await;
             self.ch(&format!(
                 "CREATE TABLE {database}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
@@ -135,11 +135,11 @@ impl Admin {
 }
 
 // Property: a name is of a test only as a whole. Source of truth: the form of `fresh_name`, the suffix of the database
-// that `backup verify` makes, written by hand here. Hostile: names that differ from one in one place only.
+// that `gates/seeds/build` makes, written by hand here. Hostile: names that differ from one in one place only.
 #[test]
 fn only_a_whole_name_has_a_pair() {
     let name = fresh_name();
-    let suffixes = ["", "_verify"];
+    let suffixes = ["", "_seeds"];
     for suffix in suffixes {
         assert_eq!(pair(&format!("{name}{suffix}"), &suffixes), Some(&*name));
     }
@@ -150,19 +150,19 @@ fn only_a_whole_name_has_a_pair() {
     for other in [
         "",
         "bigbrotr",
-        "bigbrotr_verify",
+        "bigbrotr_seeds",
         "default",
         "system",
         "t_",
         "t_1797940000",
         "t_1797940000_",
-        "t_1797940000__verify",
-        "t_1797940000_verify",
+        "t_1797940000__seeds",
+        "t_1797940000_seeds",
         "t_1797940000_1a2B",
         "t_1797940000_1a2g",
         "t_1797940000_1a2b_",
-        "t_1797940000_1a2b_verify2",
-        "t_1797940000_1a2b_verify_piece",
+        "t_1797940000_1a2b_seeds2",
+        "t_1797940000_1a2b_seeds_piece",
         "t_1797940000_1a2b_census",
         "t_1797940000_1a2b\n",
         "t_1797940000_1a2b ",
@@ -204,7 +204,7 @@ async fn left_pairs_go() {
         .unwrap();
     let connection = tokio::spawn(connection);
     let (whole, whole_new) = (a.holds(&at_work).await, a.holds(&new).await);
-    assert_eq!((whole.len(), whole_new.len()), (7, 7), "{whole:?}");
+    assert_eq!((whole.len(), whole_new.len()), (5, 5), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
     let before = b.read(&[&left, &gone]).await;
@@ -269,7 +269,7 @@ async fn refused_leftover_fails_nothing() {
         ch: db.clickhouse_as(&limited),
         ..Admin::of(&db).await
     };
-    let e = user.ch.query(&format!("DROP DATABASE {refused}_verify"));
+    let e = user.ch.query(&format!("DROP DATABASE {refused}_seeds"));
     let e = e.execute().await.unwrap_err().to_string();
     assert!(e.contains("ACCESS_DENIED"), "{e}");
     let template = |on: bool| format!("ALTER DATABASE {refused} IS_TEMPLATE {on}");

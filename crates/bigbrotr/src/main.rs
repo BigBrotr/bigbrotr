@@ -2,6 +2,7 @@
 
 mod alerts;
 mod around;
+mod backup;
 mod caller;
 mod census;
 mod cli;
@@ -55,12 +56,8 @@ use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, UserError, set_reader};
-use bigbrotr_store::ops::backup::list::ListDoc;
-use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::doctor::{HostProbe, WrongFolder};
-use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::restore::whole;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
 use bigbrotr_store::writer::whole_journal;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::FromArgMatches;
@@ -221,10 +218,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             }
         }
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
-        Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
-        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
-            backup_list(from.as_deref(), &page, &facts, out)
-        }
         Command::Store(StoreCmd::Ops(OpsCmd::Doctor {
             full,
             strict,
@@ -263,6 +256,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
+        Command::Backup(args) => backup::command(&args, out),
+        Command::Restore(args) => restore::command(&args, out),
         Command::Wait => ended(caller::wait(out), out),
     }
 }
@@ -377,36 +372,23 @@ fn openapi_of(file: &std::path::Path) -> Result<serde_json::Value, Failure> {
     }
 }
 
-/// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
-/// docs/spec/deploy.md#backup-verify): `of_store`, and for `doctor` whether a public serve has a proxy in front.
-/// Without a checked file `backup verify` refuses, `backup run` removes no backup for its age and `doctor` shows no
-/// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
+/// What `doctor` takes from the file of `-c`: `of_store`, and whether a public serve has a proxy in front. Without a checked
+/// file it shows no guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
     mut cmd: StoreCmd,
     global: &Global,
     seeds: impl FnOnce() -> Option<Result<config::seeds::Seeds, String>>,
 ) -> StoreCmd {
-    use bigbrotr_store::ops::OpsCmd;
-    use bigbrotr_store::ops::backup::BackupCmd;
-    let doctor = matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }));
-    if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
-        facts.folders = deploy::wrong_folders(&global.config);
-        facts.compose = caller::compose().map(Into::into);
-        facts.file = deploy::file(&global.config).map(Box::new);
-    }
-    let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
-    | StoreCmd::Ops(OpsCmd::Backup(
-        BackupCmd::Run { facts, .. } | BackupCmd::Verify { facts, .. },
-    ))) = &mut cmd
-    else {
+    let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd else {
         return cmd;
     };
+    facts.folders = deploy::wrong_folders(&global.config);
+    facts.compose = caller::compose().map(Into::into);
+    facts.file = deploy::file(&global.config).map(Box::new);
     let checked = config::check(&global.config, date::today(), seeds());
-    if doctor {
-        let ranks = config::rank::ranks(&checked);
-        facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
-    }
+    let ranks = config::rank::ranks(&checked);
+    facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
     facts.public_without_proxy = checked.config().is_some_and(|config| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
@@ -415,7 +397,7 @@ fn with_file(
 }
 
 /// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
-/// check, the days that a backup is kept, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+/// check, the nights that can be brought back, and the ClickHouse share. `None`: the file was not read or did not pass its check.
 fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
@@ -432,7 +414,7 @@ fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
 fn for_store(config: &config::Config, keys: &config::FromKeys) -> bigbrotr_store::ops::Checked {
     bigbrotr_store::ops::Checked {
         disk_free_min: config.disk_free_min.of_store(),
-        backup_days: config.backups,
+        nights: config.backups,
         clickhouse_share: keys.split.clickhouse,
     }
 }
@@ -463,7 +445,6 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let to_disk = users || matches!(&cmd, StoreCmd::Ops(OpsCmd::Restore(_)));
     // Every error of the command is a `UserError::Engine`; only `set_reader` gives a `UserError::Secret`.
     let report = runtime.block_on(async {
         // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
@@ -472,7 +453,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             None => Store::connect(&ch, &pg).await,
         };
         let mut store = store.map_err(UserError::Engine)?;
-        if to_disk {
+        if users {
             let folder = machine::disk_folder();
             store = store
                 .on_disk(folder.as_deref())
@@ -480,12 +461,13 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
                 .map_err(UserError::Engine)?;
         }
         if users {
-            whole(&store).await.map_err(UserError::Engine)?;
             whole_journal(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
             StoreCmd::Ops(cmd) => cmd
-                .run_with(&store, &mut |plan| begins(plan, out))
+                .run_with(&store, &mut |stop| {
+                    out.step(|style| render::plan::stop(stop, style))
+                })
                 .await
                 .map(Report::Ops),
             cmd => cmd.run(&store).await,
@@ -586,40 +568,6 @@ fn stopped(wrong: Option<WrongFolder>, e: &Error) -> Failure {
         ),
         _ => Failure::store(e),
     }
-}
-
-/// `backup list`: the command of the store once a page (docs/spec/cli.md#backup).
-fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 {
-    fn listed(report: &OpsReport) -> Option<&ListDoc> {
-        match report {
-            OpsReport::Backup(backup::Report::List(doc)) => Some(doc),
-            _ => None,
-        }
-    }
-    with_store(User::Admin, out, async |store| {
-        out.pages(
-            page,
-            |_| "no backup is complete".to_owned(),
-            async |cursor| {
-                let page = Page {
-                    cursor: cursor.map(str::to_owned),
-                    ..page.clone()
-                };
-                let (from, facts) = (from.map(str::to_owned), facts.clone());
-                OpsCmd::Backup(BackupCmd::List { from, page, facts })
-                    .run(&store)
-                    .await
-                    .map_err(|e| Failure::store(&e))
-            },
-            |report| listed(report)?.next.as_ref(),
-            |report, style, listing| {
-                listed(report)
-                    .map_or_else(String::new, |doc| render::backup::list(doc, style, listing))
-            },
-        )
-        .await
-    })
-    .unwrap_or_else(|code| code)
 }
 
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
@@ -789,18 +737,6 @@ fn engines_and_runtime(
     Ok((urls, runtime(out)?))
 }
 
-/// Prints what a command says before its first step.
-fn begins(plan: &Plan, out: &Out) {
-    match plan {
-        // No part of the result: a pipe and `--json` have the rows and the document alone on stdout.
-        Plan::NextMinute(_) | Plan::AfterLive if out.style().quiet => {}
-        Plan::NextMinute(_) | Plan::AfterLive => {
-            out.line(render::plan::begin(plan, out.style()).trim_end())
-        }
-        plan => out.step(|style| render::plan::begin(plan, style)),
-    }
-}
-
 /// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
 /// the problem.
 fn with_store<T>(
@@ -834,30 +770,6 @@ mod tests {
 
     use super::*;
     use clap::Parser as _;
-
-    // Property: `backup run` that waits for the next minute says so in one plain line with the time, the same on a
-    // terminal and in a pipe, and stdout does not get it: with `--json` it holds the document alone. Source of truth:
-    // docs/spec/cli.md#backup; 1798117260 is 2026-12-24 13:01 UTC.
-    #[test]
-    fn the_next_minute_is_no_result() {
-        let plan = Plan::NextMinute(1_798_117_260);
-        for tty in [true, false] {
-            let style = cli::Style {
-                tty,
-                color: tty,
-                quiet: false,
-                detail: false,
-                width: 80,
-            };
-            assert_eq!(
-                render::plan::begin(&plan, &style),
-                "a backup of this minute exists: the next one starts at 13:01 UTC\n"
-            );
-        }
-        let out = Out::kept();
-        begins(&plan, &out);
-        assert_eq!(out.taken(), "");
-    }
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of
@@ -1053,7 +965,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 35);
+        assert_eq!(seen, 36);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in
@@ -1079,80 +991,6 @@ mod tests {
         ] {
             assert_eq!(no_secret(&text), want);
         }
-    }
-
-    /// The `Facts` of `bigbrotr -c <file> backup verify` as `run` gives them to the store, with the header and first line
-    /// of `config/tracer-seeds.txt` as the seed list.
-    fn verify_facts(file: &std::path::Path) -> bigbrotr_store::ops::Facts {
-        use bigbrotr_store::ops::backup::BackupCmd;
-        let args = ["bigbrotr", "-c", file.to_str().unwrap(), "backup", "verify"];
-        let cli = Cli::try_parse_from(args).unwrap();
-        let Command::Store(cmd) = cli.command else {
-            panic!("{args:?} is not a store command");
-        };
-        let seeds = || {
-            Some(config::seeds::parse(
-                "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
-            ))
-        };
-        match with_file(cmd, &cli.global, seeds) {
-            StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. })) => facts,
-            other => panic!("{args:?} gave {other:?}"),
-        }
-    }
-
-    // Property: a command of the backups gets `disk_free_min` and `backups` of the file of `-c` (or `BIGBROTR_CONFIG`, the
-    // same argument): "200GB" gives 200 × 10^9 bytes, and "141 days" 141; no file and a file with a malformed value give
-    // none, and `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
-    // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
-    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"7GB"` of the shares (ClickHouse 4.19 GB), and the
-    // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
-    #[test]
-    fn the_backups_take_the_keys_of_the_file() {
-        use bigbrotr_store::disk::DiskFreeMin;
-        let example = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../config/example.toml"
-        ))
-        .unwrap();
-        let path = |case: &str| {
-            std::env::temp_dir().join(format!("bigbrotr-check-{}-{case}.toml", std::process::id()))
-        };
-        let write = |case: &str, value: &str| {
-            let text = example.replacen(
-                "memory = \"7GB\"",
-                &format!("memory = \"7GB\"\nbackups = \"141 days\"\ndisk_free_min = {value}"),
-                1,
-            );
-            assert_ne!(text, example, "the example has no memory = \"7GB\" line");
-            std::fs::write(path(case), text).unwrap();
-            path(case)
-        };
-        let sized = write("sized", "\"200GB\"");
-        let bare = write("bare", "\"200\"");
-        for (file, want) in [
-            (path("missing"), None),
-            (sized.clone(), Some(DiskFreeMin::Bytes(200_000_000_000))),
-            (bare.clone(), None),
-        ] {
-            let facts = verify_facts(&file);
-            assert_eq!(
-                facts.config.as_ref().map(|c| c.disk_free_min),
-                want,
-                "{file:?}"
-            );
-            if let Some(checked) = &facts.config {
-                assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 419);
-                assert_eq!(checked.backup_days, 141);
-            }
-            if want.is_none() {
-                let refused = facts.config("backup verify").unwrap_err();
-                assert_eq!(refused.exit_code(), 2, "{refused}");
-                assert!(refused.to_string().contains("disk_free_min"), "{refused}");
-            }
-        }
-        std::fs::remove_file(sized).unwrap();
-        std::fs::remove_file(bare).unwrap();
     }
 
     // Property: `doctor` gets the setup gap `ranking` from the file of `-c`: there with no `[rank] seeds`, not there

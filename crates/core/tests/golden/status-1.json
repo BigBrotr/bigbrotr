@@ -127,11 +127,11 @@
       "heartbeat_age_s": 9,
       "next": [
         {
-          "job": "backup",
+          "job": "save_days",
           "at_ms": 1815126720000
         },
         {
-          "job": "backup_verify",
+          "job": "save_months",
           "at_ms": 1815128520000
         }
       ],
@@ -216,13 +216,7 @@
   "backup": {
     "target": "s3",
     "last_ok_ms": 1815014400000,
-    "verify": {
-      "cycle_done": 41,
-      "cycle_total": 112,
-      "last_failure_ms": null,
-      "last_proven_ms": 1814089200000,
-      "unproven": 0
-    }
+    "restored_copies": null
   },
   "notify": {
     "on": true,
@@ -271,7 +265,7 @@
       "since_ms": 1815108000000,
       "value": "last backup 31 h ago",
       "fix": [
-        "bigbrotr backup run"
+        "bigbrotr backup now"
       ],
       "doc": "https://bigbrotr.com/docs/0.6/alerts#backup-late"
     }

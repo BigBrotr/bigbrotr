@@ -46,11 +46,13 @@ use crate::writer::{
 };
 use crate::{Engine, Error, Store, clickhouse_client};
 
+mod object_store;
 pub mod ranking;
 mod server;
 #[cfg(test)]
 mod tests;
 
+pub use object_store::{ObjectStore, object_store};
 pub use server::OwnClickHouse;
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
@@ -78,7 +80,7 @@ const MACHINE: Machine = Machine {
 };
 
 /// The database `t_<unix>_<random>` in both engines, and the ClickHouse users of a number (`Number`). `Drop` removes
-/// everything whose name starts with that name, so the pair and its companions (`<name>_verify` of `backup verify`), the
+/// everything whose name starts with that name, so the pair and its companions (`<name>_seeds` of `gates/seeds/build`), the
 /// grants on them, and the users of the number, never a shared user or a role. Then it removes a few leftovers of killed
 /// tests (`leftovers`). All that is done before it returns with no runtime around it, before the runtime ends inside one
 /// (`Removal`). It holds two PostgreSQL connections, one of them for the number, and one ClickHouse client; the admin
@@ -1698,10 +1700,9 @@ async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool,
     .map_err(|e| e.to_string())
 }
 
-/// The pair of a database: the database itself, or the one that it is a companion of (`backup verify`, `backup run` and
-/// `gates/seeds/build` make them).
+/// The pair of a database: the database itself, or the one that it is a companion of (`gates/seeds/build` makes them).
 fn pair_of_database(name: &str) -> Option<&str> {
-    pair(name, &["", "_verify", "_seeds"])
+    pair(name, &["", "_seeds"])
 }
 
 /// The `t_<unix>_<hex>` in `name`, when `name` as a whole is that with one of `suffixes`: 10 digits, the unix seconds

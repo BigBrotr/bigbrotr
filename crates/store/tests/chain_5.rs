@@ -1030,8 +1030,8 @@ mod one_sync {
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::disk_sync;
     use bigbrotr_store::lookup::{self, LookupError};
-    use bigbrotr_store::ops::doctor::broken_parts;
     use bigbrotr_store::ops::repair;
+    use bigbrotr_store::ops::repair::lost_parts;
     use bigbrotr_store::writer::{Epoch, ReadingRows, whole_journal};
 
     use super::*;
@@ -1535,12 +1535,12 @@ mod one_sync {
             took,
             [format!("by_arrival/{arrivals}"), format!("events/{part}")]
         );
-        assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
+        assert_eq!(lost_parts(db.store()).await.unwrap(), 1);
         let done = db.writers().await.live.complete_journal().await.unwrap();
         assert_eq!((done.len(), done[0].not_found), (1, 20));
         assert_eq!(pg_count(&db, BATCHES).await, 0);
         assert_eq!(later().await, [""; 0]);
-        assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
+        assert_eq!(lost_parts(db.store()).await.unwrap(), 1);
 
         let mut again = walk(0, &events, &relays, 2_000);
         testkit::commit(&mut db.writers().await.bulk, &mut again)

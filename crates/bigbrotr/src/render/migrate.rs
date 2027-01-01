@@ -6,8 +6,8 @@ use std::fmt::Write;
 
 use bigbrotr_store::migrations::{BackupCheck, BackupResult, FileState, Kind, Planned, Rewrite};
 
-use super::form::{DASH, DOT, count, size, span, word};
-use super::inert::{inert, inert_line};
+use super::form::{DASH, DOT, count, minute, size, span, word};
+use super::inert::inert;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
 use crate::config::Changes;
@@ -204,29 +204,22 @@ fn under(s: &mut String, head: &str, text: &str, style: &Style) {
 
 /// The check of the backup before the migrations; none when nothing was pending.
 fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
-    let tag = &b.tag;
     let text = match b.result {
         BackupResult::NotNeeded => return,
-        // The id is a folder name at the backup target, which this binary did not write.
-        BackupResult::Found => format!(
-            "{tag} of {} {}",
-            b.id.as_deref().map_or_else(|| DASH.to_owned(), inert_line),
-            style.ok()
-        ),
-        BackupResult::Restored => format!(
-            "{tag} not needed: restored from backup {}, nothing written since",
-            b.id.as_deref().map_or_else(|| DASH.to_owned(), inert_line)
-        ),
+        BackupResult::Found => {
+            let at = b.saved_ms.map_or_else(|| DASH.to_owned(), minute);
+            format!("that of {at} UTC {}", style.ok())
+        }
         BackupResult::Missing => format!(
-            "{} {tag} missing: migrate refuses without it\n  bigbrotr backup run --tag {tag}",
+            "{} none of the last day: migrate refuses without it\n  bigbrotr backup now",
             style.fail()
         ),
         BackupResult::Skipped => format!(
-            "{} {tag} skipped: with --no-backup a rollback is impossible",
+            "{} none was asked for: with --no-backup there is no way back",
             style.attention()
         ),
-        BackupResult::NoTarget => format!("{tag} not checked: no backup target is set"),
-        BackupResult::NoRecordRows => format!("{tag} not needed: the record holds no row"),
+        BackupResult::NoTarget => "not checked: no backup target is set".to_owned(),
+        BackupResult::NoRecordRows => "not needed: the record holds no row".to_owned(),
     };
     let _ = writeln!(s, "backup  {text}");
 }

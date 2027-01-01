@@ -377,16 +377,6 @@ CREATE TABLE IF NOT EXISTS prune_keys (
 ) ENGINE = ReplacingMergeTree PARTITION BY part ORDER BY (run, created_at, id)
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
--- One row per event that a restore left with no copy: every other one has a copy
-CREATE TABLE IF NOT EXISTS prune_kept (
-  part       UInt32           CODEC(ZSTD(3)),        -- the partition of the event in events
-  insert_day UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
-  created_at UInt64           CODEC(Delta, ZSTD(3)),
-  id         FixedString(32)  CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree
-PARTITION BY part ORDER BY (insert_day, created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
-
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The import_id of its copies: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),

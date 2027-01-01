@@ -16,8 +16,7 @@ use crate::host::in_cli_service;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_store::Error;
-use bigbrotr_store::ops::backup::{BackupCmd, Report as BackupReport, RunDoc};
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
+use bigbrotr_store::save::Target;
 use rustix::fs::{Access, access};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -26,6 +25,7 @@ use self::github::GitHub;
 pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
 use crate::cli::{Action, COPY_FOLDER, Class, Confirm, Failure, Out, UpgradeArgs, out_of_sight};
+use crate::date::Date;
 use crate::deploy::owner::Owner;
 use crate::login::User;
 use crate::{deploy, render};
@@ -102,16 +102,10 @@ pub(crate) struct Image {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct PreBackup {
-    /// The tag of the backup.
-    pub(crate) tag: String,
     /// The target, with no credentials and no query.
     pub(crate) target: String,
-    /// `null` with `dry_run`.
-    pub(crate) id: Option<String>,
-    /// The bytes that the backup wrote; null when it did not run.
-    pub(crate) bytes_written: Option<u64>,
-    /// The seconds that it took; null when it did not run.
-    pub(crate) elapsed_s: Option<u64>,
+    /// The night that it is at the target; `null` with `dry_run`.
+    pub(crate) night: Option<Date>,
 }
 
 /// The installation that moves.
@@ -134,7 +128,7 @@ enum To<'a> {
 #[derive(Debug)]
 struct Planned {
     doc: UpgradeDoc,
-    /// The release that it counts as: the tag of the backup and the confirmation name it.
+    /// The release that it counts as: the confirmation names it.
     release: Version,
     old: Vec<u8>,
     new: Vec<u8>,
@@ -176,18 +170,15 @@ fn run(args: &UpgradeArgs, out: &Out) -> Result<u8, u8> {
         .block_on(plan(&here, &to, &github))
         .map_err(failed)?;
 
-    let tag = format!("pre-{release}");
-    doc.backup = match Facts::default().target() {
-        Ok(target) => Some(PreBackup {
-            tag: tag.clone(),
-            target: target.shown().to_owned(),
-            id: None,
-            bytes_written: None,
-            elapsed_s: None,
-        }),
+    let target = match crate::backup::own_target() {
+        Ok(target) => Some(target),
         Err(Error::NoBackupTarget) => None,
         Err(e) => return Err(failed(Failure::store(&e))),
     };
+    doc.backup = target.as_ref().map(|target| PreBackup {
+        target: target.shown().to_owned(),
+        night: None,
+    });
     let command = match to {
         To::Release(version) => format!("bigbrotr upgrade {version}"),
         To::Folder(folder) => format!(
@@ -204,24 +195,21 @@ fn run(args: &UpgradeArgs, out: &Out) -> Result<u8, u8> {
     }
     out.step(|style| render::upgrade::checked(&doc, style));
     confirmed(args, &doc, release, &command, out).map_err(failed)?;
-    if let Some(before) = &mut doc.backup {
-        let taken = backup(tag, out).inspect_err(|_| {
+    if let Some((before, target)) = doc.backup.as_mut().zip(target) {
+        let night = backup(&target, out).inspect_err(|_| {
             out.line("The upgrade stopped before compose.yaml: that file was not changed.");
         })?;
-        before.id = Some(taken.id);
-        before.bytes_written = Some(taken.bytes_written);
-        before.elapsed_s = Some(taken.elapsed_s);
+        before.night = Some(night);
     }
     place(&here, &old, &new, &command)
         .map_err(|failure| failed(after_backup(failure, doc.backup.as_ref())))?;
     Ok(out.document(&doc, |style| render::upgrade::done(&doc, style)))
 }
 
-/// `failure` after the backup `taken`: that backup is complete, so the person has to know it.
+/// `failure` after the backup `taken`: that backup is whole, so the person has to know it.
 fn after_backup(mut failure: Failure, taken: Option<&PreBackup>) -> Failure {
-    if let Some((backup, id)) = taken.and_then(|b| Some((b, b.id.as_ref()?))) {
-        let PreBackup { tag, target, .. } = backup;
-        let said = format!("; the backup {id} ({tag}) is complete and stays at {target}");
+    if let Some((target, night)) = taken.and_then(|b| Some((&b.target, b.night?))) {
+        let said = format!("; the backup of {night} is whole and stays at {target}");
         failure.problem.detail.push_str(&said);
     }
     failure
@@ -262,23 +250,11 @@ fn confirmed(
     }
 }
 
-/// The backup with `tag`, as `bigbrotr backup run --tag` takes it.
-fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
-    let run = BackupCmd::Run {
-        take_over: false,
-        tag: Some(tag),
-        facts: Facts::default(),
-    };
+/// The backup before the exchange, as `bigbrotr backup now` makes it.
+fn backup(target: &Target, out: &Out) -> Result<Date, u8> {
     crate::with_store(User::Admin, out, async |store| {
-        let begin = &mut |plan: &Plan| crate::begins(plan, out);
-        match OpsCmd::Backup(run).run_with(&store, begin).await {
-            Ok(OpsReport::Backup(BackupReport::Run(doc))) => Ok(*doc),
-            Ok(_) => Err(Failure::internal(
-                "the backup gave another report".into(),
-                "a backup run ends with its own document".into(),
-            )),
-            Err(e) => Err(Failure::store(&e)),
-        }
+        let saved = crate::backup::save_now(&store, target, false, out).await;
+        saved.map_err(|e| Failure::store(&e))
     })
 }
 

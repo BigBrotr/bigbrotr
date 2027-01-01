@@ -35,7 +35,6 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
             "migrate",
             "prune",
             "rebuild",
-            "reconcile",
             "relay add",
             "relay alias",
             "relay block",
@@ -44,15 +43,12 @@ pub(crate) const OWN: [(&str, &[&str]); 4] = [
             "relay sync",
             "relay unblock",
             "restore",
-            "scrub",
         ],
     ),
     (
         "a secret",
         &[
-            "backup list",
-            "backup run",
-            "backup verify",
+            "backup",
             "doctor",
             "key import",
             "key new",
@@ -363,24 +359,24 @@ mod tests {
     // it needs more. Source of truth: the command tree, and that list.
     #[test]
     fn each_command_has_its_place() {
-        fn leaves(command: &clap::Command, path: &str, all: &mut Vec<String>) {
+        fn leaves(command: &clap::Command, path: &str, placed: &[&str], all: &mut Vec<String>) {
             for sub in command.get_subcommands().filter(|c| c.get_name() != "help") {
                 let path = format!("{path}{}", sub.get_name());
-                if sub.has_subcommands() && !READS.contains(&&*path) {
-                    leaves(sub, &format!("{path} "), all);
+                if sub.has_subcommands() && !placed.contains(&&*path) {
+                    leaves(sub, &format!("{path} "), placed, all);
                 } else {
                     all.push(path);
                 }
             }
         }
-        let mut all = Vec::new();
-        leaves(&Cli::command(), "", &mut all);
-        all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
             .chain(OWN.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();
+        let mut all = Vec::new();
+        leaves(&Cli::command(), "", &placed, &mut all);
+        all.sort();
         assert_eq!(all, placed);
     }
 }

@@ -1,7 +1,7 @@
 //! Compaction of the record (docs/spec/data.md#compaction): `OPTIMIZE TABLE … PARTITION … FINAL` on each partition of
 //! `events` and `copy_changes` that meets a harm rule, but the one of the current month, the most harm first, only with
 //! room above the history guard and only while the governor gives bulk work the go-ahead, and each after the parts that the
-//! one before it replaced are gone (docs/spec/data.md#replaced-parts); then the daily part snapshot. A run rewrites one
+//! one before it replaced are gone (docs/spec/data.md#replaced-parts). A run rewrites one
 //! partition, so the other heavy jobs go between two, and the runs that try each partition once are a round. Exact
 //! reads never depend on it (docs/spec/data.md#exact-counts): it buys disk space and lookup time. When to run it (the
 //! hour for heavy jobs) and its cancel are maintain's.
@@ -18,7 +18,6 @@ use crate::governor::{self, Bulk};
 use crate::partition::OF_STANDING;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job;
-use crate::pg::rows::part_snapshot::{self, Part};
 use crate::pg::rows::repeats::{self, Repeats, Table};
 use crate::{Error, Store, ch_error};
 
@@ -201,8 +200,6 @@ pub struct Report {
     pub held: Vec<Target>,
     /// Parts that the last rewrite replaced are on disk: the run rewrote nothing.
     pub replaced: Option<Replaced>,
-    /// Rows of the part snapshot, which the run that ends or stops a round writes.
-    pub snapshot: u64,
 }
 
 impl Report {
@@ -396,10 +393,6 @@ pub async fn run_with(
                 round.waits(true);
                 // The error of the engine is the one to report.
                 let _ = round.save(store).await;
-                // A round with a partition that always fails has no end, and the snapshot of the others waits for none.
-                if targets.iter().all(|t| round.failed.contains(&t.name())) {
-                    let _ = snapshot(store).await;
-                }
                 return Err(e);
             }
         }
@@ -419,7 +412,6 @@ pub async fn run_with(
             target.partition.part,
             target.repeats,
             target.pruned_at,
-            SystemTime::UNIX_EPOCH + Duration::from_secs(end_s.into()),
         )
         .await?;
         round.done.push(target.name());
@@ -437,9 +429,6 @@ pub async fn run_with(
     }
     if round != before {
         round.save(store).await?;
-    }
-    if !report.goes_on() {
-        report.snapshot = snapshot(store).await?;
     }
     lock.release("free the job lock compact").await?;
     Ok(report)
@@ -589,46 +578,4 @@ pub(crate) async fn replaced(
         bytes,
         past: past != 0,
     })
-}
-
-#[derive(clickhouse::Row, Deserialize)]
-struct ActivePart {
-    table: String,
-    partition_id: String,
-    min_block_number: i64,
-    max_block_number: i64,
-    rows: u64,
-}
-
-/// Replaces every `part_snapshot` row with the active parts of every record table (the storage policy `record`), in
-/// one statement, which `doctor` checks against the parts of the engine (docs/spec/data.md#postgresql). A part with no
-/// row, or with rows that a prune deleted, is left out: a merge can drop it whole, and its range would read as lost.
-/// Returns the rows written.
-pub async fn snapshot(store: &Store) -> Result<u64, Error> {
-    let since = store.disk().since();
-    let active: Vec<ActivePart> = store
-        .clickhouse()
-        .query(
-            "SELECT table, partition_id, min_block_number, max_block_number, rows FROM system.parts \
-             WHERE active AND rows > 0 AND NOT has_lightweight_delete AND database = currentDatabase() AND table IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' \
-                AND NOT endsWith(name, '_next')) \
-             ORDER BY table, partition_id, min_block_number",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the active parts of the record"))?;
-    let parts: Vec<Part> = active
-        .into_iter()
-        .map(|p| Part {
-            tbl: p.table,
-            partition: p.partition_id,
-            min_block: p.min_block_number,
-            max_block: p.max_block_number,
-            rows: i64::try_from(p.rows).unwrap_or(i64::MAX),
-        })
-        .collect();
-    // A merge that a stop of the host takes back would read as lost.
-    store.disk().sync(since).await?;
-    part_snapshot::replace(store.postgres(), clock::now(), &parts).await
 }

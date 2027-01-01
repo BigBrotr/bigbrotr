@@ -1,107 +1,209 @@
-//! `bigbrotr restore` on a terminal without `--confirm` (docs/spec/cli.md#backup): the plan of a dry run, then the
-//! backup id is asked, and the end prints only the result. The restore makes every check of the plan again, so a row
-//! written between the question and the answer refuses it. In a script `--confirm=<id>` is the answer, which the store
-//! checks. After a restore into a folder of `init --restore` the file of the backup is `bigbrotr.toml`.
+//! `bigbrotr restore`: which installations and nights are at a target, and one of them into the empty engines of this one.
+//! The command brings back the small tables and the settings; the role `maintain` brings the events after it, month by
+//! month, and goes on after any stop.
+
+mod publication;
 
 use std::io::IsTerminal;
 use std::path::Path;
 
 use bigbrotr_core::shell_word;
-use bigbrotr_store::ops::restore::{self, Args};
-use bigbrotr_store::ops::{OpsCmd, OpsReport};
-use bigbrotr_store::{Store, StoreCmd};
+use bigbrotr_store::save::{self, Nights, Restore, RestorePlan, Target};
+use bigbrotr_store::{Error, Store};
+use schemars::JsonSchema;
+use serde::Serialize;
 
-use crate::cli::{Action, Failure, Global, Out};
+use crate::backup::{line, number};
+use crate::cli::{Action, Confirm, Failure, Out, RestoreArgs, Style};
 use crate::init::files::PLACEHOLDER;
 use crate::login::User;
-use crate::render;
-
-pub(crate) fn command(args: Box<Args>, global: &Global, out: &Out) -> u8 {
-    if args.dry_run {
-        return crate::store(StoreCmd::Ops(OpsCmd::Restore(args)), global, out);
-    }
-    let asks = args.confirm.is_none() && std::io::stdin().is_terminal();
-    let restored = crate::with_store(User::Admin, out, async |store| match asks {
-        true => asked(args, &store, out).await,
-        false => OpsCmd::Restore(args)
-            .run_with(&store, &mut |plan| {
-                out.step(|style| render::plan::begin(plan, style));
-            })
-            .await
-            .map_err(|e| Failure::store(&e)),
-    });
-    let mut report = match restored {
-        Ok(report) => report,
-        Err(code) => return code,
-    };
-    let placed = match &mut report {
-        OpsReport::Restore(doc) => placed(&mut doc.config),
-        _ => Ok(()),
-    };
-    let printed = out.document(&report, |style| render::ops(&report, style));
-    let code = match printed {
-        0 => report.exit_code(),
-        failed => failed,
-    };
-    match placed {
-        Ok(()) => code,
-        // The code of the restore says more: some of its events are bad.
-        Err(failure) => match (code, failure.print(out)) {
-            (0, failed) => failed,
-            _ => code,
-        },
-    }
-}
-
-/// In a folder of `init --restore` the file of the backup, `restored`, takes the place of the placeholder, and
-/// `config env` follows it. In every other folder the operator compares the two files first.
-fn placed(restored: &mut Option<String>) -> Result<(), Failure> {
-    let here = Path::new(FILE);
-    let Some(from) = restored.as_deref().filter(|_| is_placeholder(here)) else {
-        return Ok(());
-    };
-    std::fs::rename(from, here).map_err(|e| {
-        Failure::config(
-            format!("{from} cannot take the place of {FILE}"),
-            e.to_string(),
-            vec![format!("mv {} {FILE}", shell_word(from))],
-        )
-    })?;
-    *restored = Some(FILE.to_owned());
-    crate::deploy::write(here).map(|_| ())
-}
+use crate::render::form::{bytes, counted, few};
 
 const FILE: &str = "bigbrotr.toml";
 
-fn is_placeholder(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|text| text.lines().next() == Some(PLACEHOLDER))
+/// `bigbrotr.restore/1`: what is at the target, and what of it came back.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RestoreDoc {
+    format: RestoreFormat,
+    ok: bool,
+    target: String,
+    /// Every installation at the target, with the nights that can come back.
+    installations: Vec<Nights>,
+    /// The night that comes back; null when nothing says which one.
+    plan: Option<RestorePlan>,
+    /// Whether it was begun: then the small tables are back, and maintain brings the events.
+    begun: bool,
+    /// Where the settings of the backup stand now; null when it was not begun.
+    settings: Option<String>,
+    /// What this installation does not publish until a person turns it on again: the one that made the backup can still
+    /// publish with the same key.
+    publication_off: Vec<String>,
 }
 
-/// The restore of `args` once its plan is confirmed. A refusal of the plan comes before the question.
-async fn asked(mut args: Box<Args>, store: &Store, out: &Out) -> Result<OpsReport, Failure> {
-    let failed = |e| Failure::store(&e);
-    let from = args.from.as_deref();
-    let target = restore::target(&args.facts, from).map_err(failed)?;
-    let plan = restore::plan(store, &target, &args.id, from)
+#[derive(Debug, Serialize, JsonSchema)]
+enum RestoreFormat {
+    #[serde(rename = "bigbrotr.restore/1")]
+    V1,
+}
+
+pub(crate) fn command(args: &RestoreArgs, out: &Out) -> u8 {
+    let done = crate::with_store(User::Admin, out, async |store| {
+        let failed = |e: Error| Failure::store(&e);
+        let target = match &args.target {
+            Some(named) => save::target_of(named).map(Some),
+            // It can be on the disk of the data: nothing is written there.
+            None => save::target(None),
+        };
+        let target = target.and_then(|t| t.ok_or(Error::NoBackupTarget));
+        let target = target.map_err(failed)?;
+        let store = store
+            .on_disk(crate::machine::disk_folder().as_deref())
+            .await
+            .map_err(failed)?;
+        act(args, &store, &target, out).await
+    });
+    done.unwrap_or_else(|code| code)
+}
+
+async fn act(args: &RestoreArgs, store: &Store, target: &Target, out: &Out) -> Result<u8, Failure> {
+    let failed = |e: Error| Failure::store(&e);
+    let installations = save::nights(target).await.map_err(failed)?;
+    let mut doc = RestoreDoc {
+        format: RestoreFormat::V1,
+        ok: true,
+        target: target.shown().to_owned(),
+        installations,
+        plan: None,
+        begun: false,
+        settings: None,
+        publication_off: Vec::new(),
+    };
+    let of = match (&args.of, doc.installations.as_slice()) {
+        (Some(of), _) => of.clone(),
+        (None, [one]) => one.installation.clone(),
+        // Nothing says which one.
+        (None, _) => return Ok(out.document(&doc, |style| text(&doc, style))),
+    };
+    out.step(|_| line("read", "the night, every file of it"));
+    let found = Restore::find(store, target, &of, args.to)
         .await
         .map_err(failed)?;
-    let from = args
-        .from
-        .as_ref()
-        .map_or_else(String::new, |url| format!(" --from {}", shell_word(url)));
+    let (night, asks) = (found.plan.night.to_string(), args.confirm.is_none());
+    doc.plan = Some(found.plan.clone());
+    if asks && !std::io::stdin().is_terminal() {
+        return Ok(out.document(&doc, |style| text(&doc, style)));
+    }
+    let command = match &args.target {
+        Some(url) => format!(
+            "bigbrotr restore {} --of {of} --to {night}",
+            shell_word(url)
+        ),
+        None => format!("bigbrotr restore --of {of} --to {night}"),
+    };
     let action = Action {
         title: "restore",
-        effect: "writes a backup into empty engines",
-        command: &format!("bigbrotr restore {}{from}", args.id),
-        name: &plan.id,
+        effect: "fills this installation from a backup",
+        command: &command,
+        name: &night,
         also: None,
-        asks: "the backup id",
+        asks: "the night",
     };
-    action.ask(out, |style| render::plan::restore(&plan, style))?;
-    args.confirm = Some(plan.id);
-    // The plan stands above the question already.
-    OpsCmd::Restore(args)
-        .run_with(store, &mut |_| {})
-        .await
-        .map_err(failed)
+    match action.confirm(args.confirm.as_deref())? {
+        Confirm::Given => {}
+        Confirm::Ask => action.ask(out, |style| text(&doc, style))?,
+    }
+    // First the settings: once it is begun, no second `restore` would write them.
+    for (name, bytes) in &found.settings {
+        if name == FILE {
+            let (text, off) = publication::off(&String::from_utf8_lossy(bytes), &night);
+            doc.publication_off = off.into_iter().map(|(_, name)| name.to_owned()).collect();
+            doc.settings = Some(placed(&text)?);
+        }
+    }
+    found.begin(store, target).await.map_err(failed)?;
+    doc.begun = true;
+    Ok(out.document(&doc, |style| text(&doc, style)))
+}
+
+/// Writes the settings of the backup: in a folder of `init --restore` in the place of the placeholder, and `config env`
+/// follows them; else beside the file that is there, which a person compares first.
+fn placed(text: &str) -> Result<String, Failure> {
+    let here = Path::new(FILE);
+    let own = std::fs::read_to_string(here).unwrap_or_default();
+    let is_placeholder = own.lines().next() == Some(PLACEHOLDER);
+    let file = match is_placeholder || own == text || !here.exists() {
+        true => FILE.to_owned(),
+        false => format!("{FILE}.restored"),
+    };
+    std::fs::write(&file, text).map_err(|e| {
+        Failure::config(
+            format!("the settings of the backup cannot be written to {file}"),
+            format!("{e}; nothing was restored"),
+            Vec::new(),
+        )
+    })?;
+    if is_placeholder {
+        crate::deploy::write(here)?;
+    }
+    Ok(file)
+}
+
+fn text(doc: &RestoreDoc, style: &Style) -> String {
+    let mut s = line("target", &doc.target);
+    if doc.installations.is_empty() {
+        return s + "no night of any installation is there\n";
+    }
+    for of in &doc.installations {
+        let (newest, oldest) = (of.nights.first(), of.nights.last());
+        let nights = counted(style, number(of.nights.len()), "night", "nights");
+        let days = newest
+            .zip(oldest)
+            .map_or_else(String::new, |(newest, oldest)| {
+                if newest == oldest {
+                    format!("{newest}")
+                } else {
+                    format!("{oldest} to {newest}")
+                }
+            });
+        s += &line("has", &format!("{}: {nights}, {days}", of.installation));
+    }
+    let Some(plan) = &doc.plan else {
+        return s + "one of them comes back with: bigbrotr restore --of <installation>\n";
+    };
+    s += &line(
+        "night",
+        &format!("{}, with every day up to {}", plan.night, plan.last),
+    );
+    s += &line(
+        "loads",
+        &format!(
+            "{} and {}, {}",
+            counted(style, plan.months, "month", "months"),
+            counted(style, plan.days, "day", "days"),
+            bytes(plan.bytes)
+        ),
+    );
+    let needs = plan
+        .record_bytes
+        .map_or_else(String::new, |b| format!("{} on its disk, ", bytes(b)));
+    s += &line("room", &format!("{needs}{} free here", bytes(plan.free)));
+    if !plan.damaged.is_empty() {
+        s += &line("damaged", &few(plan.damaged.iter().cloned(), 5));
+    }
+    if !doc.begun {
+        return s;
+    }
+    if let Some(file) = &doc.settings {
+        s += &line("settings", file);
+    }
+    if !doc.publication_off.is_empty() {
+        s += &line(
+            "off",
+            &format!(
+                "{}: turn it on again in {FILE}",
+                doc.publication_off.join(", ")
+            ),
+        );
+    }
+    s + "the small tables are back; maintain brings the events: docker compose up -d, then bigbrotr status\n"
 }

@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use bigbrotr_store::applied;
-use bigbrotr_store::ops::backup::COPIES;
 use bigbrotr_store::ops::doctor::WrongFolder;
+use bigbrotr_store::save::COPIES;
 use schemars::JsonSchema;
 use serde::Serialize;
 

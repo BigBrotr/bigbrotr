@@ -9,7 +9,6 @@
 
 pub mod alert_state;
 pub mod alias_journal;
-pub mod backup_proof;
 pub mod batch;
 pub mod candidate;
 pub mod collect_fence;
@@ -28,7 +27,6 @@ pub mod migration_announce;
 pub mod named_url;
 pub mod open_epoch;
 pub mod own_events;
-pub mod part_snapshot;
 pub mod path_pace;
 pub mod rank_run;
 pub mod registry;

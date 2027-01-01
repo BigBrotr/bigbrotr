@@ -15,6 +15,8 @@ use bigbrotr_store::upkeep::keep;
 use bigbrotr_store::writer::{Block, Checkpoint, PresenceChange};
 use serde_json::Value;
 
+#[path = "maintain/backup.rs"]
+mod backup;
 mod common;
 
 use common::proxy::Proxy;

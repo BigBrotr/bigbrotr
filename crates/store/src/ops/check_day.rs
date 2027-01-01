@@ -16,7 +16,7 @@ const KEPT: Duration = Duration::from_secs(40 * 86_400);
 
 /// Sends the `SELECT` of its view over the days that it keeps before `now`, one at a time (`days`), under the limits of a
 /// job. Rows that are there already change nothing: a value is the least or the greatest one, or a set.
-pub(super) async fn fill(ch: &crate::client::Client, now: SystemTime) -> Result<(), Error> {
+pub(crate) async fn fill(ch: &crate::client::Client, now: SystemTime) -> Result<(), Error> {
     let ch = &bulk::limited(ch);
     let select: String = ch
         .query("SELECT as_select FROM system.tables WHERE database = currentDatabase() AND name = 'check_day_of_checks'")

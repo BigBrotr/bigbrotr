@@ -1,11 +1,11 @@
 //! The known read (docs/spec/collect.md#dedupe-map, "The known read"): which ids of copies and of NIP-77 need lists have a
 //! stored body, from `copy_changes`. Its key starts with `created_at`, and the pages of a reading are stretches of time, so
 //! the read takes a few marks in a row where a read by the key of `events` takes one other place of the disk for each id.
-//! It rests on one rule: no body is stored without its copy, but in a loose partition (`loose`), where an id with no
-//! copy is asked of `events` too; so it is everywhere while an import has not ended. The chain of live asks the same
-//! way (`possible`): its new events are of the last seconds, side by side in `copy_changes`.
+//! It rests on one rule: no body is stored without its copy, but while an import has not ended: then an id with no copy
+//! is asked of `events` too. The chain of live asks the same way (`possible`): its new events are of the last seconds,
+//! side by side in `copy_changes`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::{EventId, Kind, Window};
 use serde::Deserialize;
@@ -17,17 +17,6 @@ use crate::client::Client;
 use crate::partition::{any_of, partition};
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, count, pg_error};
-
-/// The partitions in which `events` can hold a body with no copy: those in which a restore left some (`prune_kept`, whose
-/// partitions are the same).
-async fn loose(ch: &Client) -> Result<BTreeSet<u32>, Error> {
-    let partitions: Vec<u32> = ch
-        .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the partitions without their copies"))?;
-    Ok(partitions.into_iter().collect())
-}
 
 /// Whether an import runs, or was cut or failed and has not ended since: it writes its bodies before their copies, so
 /// any partition can hold one without. Asked before the copies: an import that begins later is one more writer beside
@@ -51,8 +40,7 @@ pub(crate) async fn with_copies(ch: &Client, keys: &[Key]) -> Result<Vec<Key>, E
     Ok((keys.iter().filter(|k| ids.contains(&k.id.0)).copied()).collect())
 }
 
-/// The keys of `keys` whose body `events` can hold: those with a copy, and those with none in a loose partition, which
-/// every one is with `importing`.
+/// The keys of `keys` whose body `events` can hold: those with a copy, and with `importing` those with none.
 pub(crate) async fn possible(
     ch: &Client,
     importing: bool,
@@ -60,11 +48,10 @@ pub(crate) async fn possible(
 ) -> Result<(Vec<Key>, Vec<Key>), Error> {
     let known = with_copies(ch, keys).await?;
     let ids: HashSet<EventId> = known.iter().map(|k| k.id).collect();
-    let mut left: Vec<Key> = (keys.iter().filter(|k| !ids.contains(&k.id)).copied()).collect();
-    if !importing && !left.is_empty() {
-        let loose = loose(ch).await?;
-        left.retain(|k| loose.contains(&partition(k.kind, k.created_at)));
-    }
+    let left = match importing {
+        true => (keys.iter().filter(|k| !ids.contains(&k.id)).copied()).collect(),
+        false => Vec::new(),
+    };
     Ok((known, left))
 }
 
@@ -89,7 +76,7 @@ const COPIES_GRANULE: u64 = 2_048;
 /// rows in a row. For the others, and for all when the piece has too many rows (`is_short`), the table `ids`
 /// gives the seconds, and `copy_changes` says what is stored there: the locator keeps the row of a pruned body until its
 /// rebuild, and holds 8 bytes of an id. So an event that a relay lists in a piece of other seconds is known too, and is
-/// not asked again in each reading. One that is stored and not found, in a loose partition or with no row in the locator, is
+/// not asked again in each reading. One that is stored and not found, beside an import or with no row in the locator, is
 /// asked of the relay, and the known read of its copy finds it.
 pub async fn known_ids(
     store: &Store,

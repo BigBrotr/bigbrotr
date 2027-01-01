@@ -1,4 +1,4 @@
-//! The places as commands, the `bigbrotr relay` commands, `bigbrotr backup list`, `restore` and `upgrade` as processes on the engines of
+//! The places as commands, the `bigbrotr relay` commands, `bigbrotr restore` and `upgrade` as processes on the engines of
 //! compose.yaml (docs/spec/cli.md#places, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
 //! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
 //! with product code.

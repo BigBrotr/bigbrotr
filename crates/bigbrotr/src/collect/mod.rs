@@ -64,6 +64,7 @@ use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::pg::CollectLock;
+use bigbrotr_store::save;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Lane, Lanes, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
@@ -1171,6 +1172,11 @@ where
 {
     loop {
         let lock = store.collect_lock().await?;
+        if save::is_restoring(store).await? {
+            drop(lock);
+            save::after_restore(store).await?;
+            continue;
+        }
         if !prune::pause_held(store).await? {
             return Ok((lock, sign));
         }

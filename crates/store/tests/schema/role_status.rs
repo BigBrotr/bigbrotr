@@ -79,7 +79,7 @@ async fn role_rows_one_per_role() {
     let pg = db.postgres();
     assert_eq!(role_status::list(pg).await.unwrap(), []);
 
-    let next = json!({"next": [{"job": "backup", "at_ms": 1_810_198_260_000_i64}], "text_index": null, "rank": null});
+    let next = json!({"next": [{"job": "save_days", "at_ms": 1_810_198_260_000_i64}], "text_index": null, "rank": null});
     let counts =
         json!({"last_check_ms": null, "relays": {"up": 19, "down": 1, "addresses_cdn": 2}});
     let listen = json!({"listen": "127.0.0.1:7070", "access": "private", "requests": 0, "note": "a \"b\" \\ é 🦀"});
@@ -260,7 +260,7 @@ async fn two_ticks_of_one_role_at_once() {
         DAY_START + 30,
         State::Stopped,
         DAY_START,
-        json!({"next": [{"job": "scrub"}]}),
+        json!({"next": [{"job": "check_day"}]}),
     );
     let new = row(
         Role::Maintain,
@@ -322,7 +322,7 @@ async fn list_reads_the_snapshot_of_status() {
         DAY_START + 20,
         State::Running,
         DAY_START,
-        json!({"next": [{"job": "backup"}]}),
+        json!({"next": [{"job": "save_days"}]}),
     );
     let census = row(
         Role::Census,

@@ -7,7 +7,7 @@
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the script of the short line: one_line.rs; the release compose.yaml, and its stack on
 //! real containers: stack.rs, its first start: ready.rs, the memory that `init` proposes for it: memory.rs, the repairs that
-//! its screens print: fixes.rs, how an edit reaches its roles: apply.rs, its backup on a full disk: backup.rs, its
+//! its screens print: fixes.rs, how an edit reaches its roles: apply.rs, its
 //! network: network.rs, and what each role of it sends and logs: security_run.rs; the scripts of the builds of hosted CI:
 //! builds.rs; the rules of the shipped seed
 //! list: seeds.rs.

@@ -8,8 +8,10 @@ use crate::Engine;
 pub enum Saved {
     /// The record: each day by its tray, and each month of it anew in turn.
     Tray,
-    /// By month too, and with no tray: its partitions are its months, and the running one goes each night.
+    /// By month too, and with no tray: its partitions are its months, and one that changed goes in the same night.
     Month,
+    /// By count: the rows of one `number` are written once and change no more, but a night adds some to nearly every month.
+    Count,
     /// Whole, each night.
     Whole,
     /// Never: it is made again from the others, or it is of a process that runs.
@@ -44,7 +46,7 @@ const fn pg(name: &'static str, saved: Saved) -> Table {
     }
 }
 
-use Saved::{Again, Month, Tray, Whole};
+use Saved::{Again, Count, Month, Tray, Whole};
 
 pub const TABLES: &[Table] = &[
     // The record, the tray before it, and the indexes that lead to it.
@@ -83,32 +85,31 @@ pub const TABLES: &[Table] = &[
     ch("imports", Whole, None),
     ch("prune_log", Whole, None),
     ch("prune_keys", Again, Some("pubkey")),
-    ch("prune_kept", Whole, None),
     ch("derived_state", Again, None),
     ch("kinds", Again, None),
     // The counts. Nobody can count again what a rule took from the record.
     ch("counted", Whole, None),
     ch("removed_copies", Month, None),
-    ch("copies_per_event", Month, None),
-    ch("relay_day", Month, None),
-    ch("relay_kind_month", Month, None),
-    ch("events_in_common", Month, None),
-    ch("relay_others_month", Month, None),
-    ch("kind_hour", Month, None),
-    ch("facet_month", Month, None),
-    ch("tag_month", Month, None),
-    ch("pubkey_day", Month, Some("pubkey8")),
-    ch("pubkey_volume", Month, None),
-    ch("pubkey_cohort", Month, None),
-    ch("pubkey_life", Month, None),
-    ch("pubkeys_30_days", Month, None),
-    ch("tag_30_days", Month, None),
-    ch("tag_value_30_days", Month, None),
-    ch("delay_day", Month, None),
-    ch("first_relay_day", Month, None),
-    ch("zap_day", Month, Some("service")),
-    ch("zap_pubkey_month", Month, Some("pubkey8")),
-    ch("cited_day", Month, None),
+    ch("copies_per_event", Count, None),
+    ch("relay_day", Count, None),
+    ch("relay_kind_month", Count, None),
+    ch("events_in_common", Count, None),
+    ch("relay_others_month", Count, None),
+    ch("kind_hour", Count, None),
+    ch("facet_month", Count, None),
+    ch("tag_month", Count, None),
+    ch("pubkey_day", Count, Some("pubkey8")),
+    ch("pubkey_volume", Count, None),
+    ch("pubkey_cohort", Count, None),
+    ch("pubkey_life", Count, None),
+    ch("pubkeys_30_days", Count, None),
+    ch("tag_30_days", Count, None),
+    ch("tag_value_30_days", Count, None),
+    ch("delay_day", Count, None),
+    ch("first_relay_day", Count, None),
+    ch("zap_day", Count, Some("service")),
+    ch("zap_pubkey_month", Count, Some("pubkey8")),
+    ch("cited_day", Count, None),
     ch("pubkeys_changed", Again, Some("pubkey8")),
     ch("day_bodies", Again, Some("pubkey")),
     ch("day_faults", Again, None),
@@ -161,7 +162,8 @@ pub const TABLES: &[Table] = &[
     pg("status_hour", Whole),
     pg("richer_rows", Whole),
     pg("invariant_day", Whole),
-    // Of a process that runs, or of the backups of one target.
+    // Of a process that runs.
+    pg("restoring", Again),
     pg("open_epoch", Again),
     pg("open_body", Again),
     pg("epoch_journal", Again),
@@ -175,8 +177,6 @@ pub const TABLES: &[Table] = &[
     pg("role_status", Again),
     pg("role_start", Again),
     pg("statement_wait", Again),
-    pg("part_snapshot", Again),
-    pg("backup_proof", Again),
 ];
 
 /// The tables that are saved so.

@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 
 use bigbrotr_core::Level;
 use bigbrotr_store::disk::{PartitionSize, auto_value, thresholds};
-use bigbrotr_store::ops::backup::manifest::KEEP_DAYS;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -250,12 +249,10 @@ pub(crate) struct Disk {
 }
 
 impl Disk {
-    // docs/spec/deploy.md#target-room.
-    /// What a backup target holds once history ended: the record, and the versions that the months in hand had in the
-    /// `days` that a backup is kept, 1.3 times a month for each 35 of them.
-    pub(crate) fn backup_target(&self, days: u32) -> u64 {
-        let versions = mul_div(self.month, 13 * u64::from(days), 10 * u64::from(KEEP_DAYS));
-        self.history.saturating_add(versions)
+    /// What a backup target holds once history ended: the record, and beside it the days of the last 90 nights, which
+    /// stay until each month was saved after them.
+    pub(crate) fn backup_target(&self) -> u64 {
+        self.history.saturating_add(self.month.saturating_mul(3))
     }
 
     fn of(
@@ -895,11 +892,6 @@ mod tests {
                     (ours - wanted).abs() <= half * 1.01,
                     "cell {n}: {ours} is not {wanted}: {line}"
                 );
-            }
-            // docs/spec/deploy.md#target-room: the record, and 1.3 times a month for each 35 days of `backups`.
-            for (days, tenths) in [(35, 13), (70, 26), (3_500, 1_300)] {
-                let need = disk.history + disk.month * tenths / 10;
-                assert_eq!(disk.backup_target(days), need, "{days} days: {line}");
             }
         }
     }

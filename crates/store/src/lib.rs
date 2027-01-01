@@ -156,20 +156,17 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
-    /// `BIGBROTR_BACKUP_URL` names no backup target (docs/spec/cli.md#backup).
+    /// `BIGBROTR_BACKUP_URL` names no target.
     NoBackupTarget,
-    /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the
-    /// file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    /// Nothing was saved: a target or its keys that cannot be read, or settings that are not there. `fix` is the way on.
     BackupRefused { reason: String, fix: String },
-    /// `restore` refused before it wrote a row: no confirmation or a wrong one, engines that are not empty, a backup of
-    /// other schema files, a file that it cannot write (docs/spec/cli.md#backup). `fix` is the way on.
+    /// A restore refused before it wrote a row: engines with a record, or a role that runs. `fix` is the way on.
     RestoreRefused { reason: String, fix: String },
-    /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
+    /// A copy was not made: the target failed, or what was read changed. What was saved before stays.
     BackupFailed { detail: String, fix: String },
-    /// A restore did not end, for the same reasons: `detail` says what is left in the engines.
+    /// A restore did not begin for the same reasons; the next one begins again.
     RestoreFailed { detail: String, fix: String },
-    /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
-    /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
+    /// The target has no night of the installation, or none up to the day: exit 4 (docs/spec/cli.md#exit-codes).
     BackupNotFound { detail: String, fix: String },
     /// The rule of what is kept: the stored one is of another version, or the file gives two levels to one kind.
     KeepRule { reason: String },
@@ -291,7 +288,7 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "schema is newer than this binary: {engine} {ledger:04}; this binary knows up to {engine} {known:04}; \
-                 use bigbrotr {} or newer, or restore the backup tagged before the upgrade",
+                 use bigbrotr {} or newer, or restore the backup of the night before the upgrade",
                 next_release()
             ),
             Error::OtherRights => f.write_str(
@@ -974,7 +971,7 @@ mod tests {
 
     // Property: a schema newer than the binary names both versions and the fix of docs/spec/deploy.md#upgrade: a
     // release after this one, or the backup tagged before the upgrade. Source of truth: the table of
-    // docs/spec/deploy.md#upgrade ("use bigbrotr 0.N.0 or newer, or restore the backup tagged before the upgrade"), and
+    // docs/spec/deploy.md#upgrade ("use bigbrotr 0.N.0 or newer, or restore the backup of the night before the upgrade"), and
     // the version of this crate, read here from its text.
     #[test]
     fn newer_schema_names_its_fix() {
@@ -991,7 +988,7 @@ mod tests {
             e.to_string(),
             format!(
                 "schema is newer than this binary: postgres 0042; this binary knows up to postgres 0041; use bigbrotr \
-                 {}.{}.0 or newer, or restore the backup tagged before the upgrade",
+                 {}.{}.0 or newer, or restore the backup of the night before the upgrade",
                 version[0],
                 version[1] + 1
             )

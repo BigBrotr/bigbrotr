@@ -19,9 +19,9 @@ use bigbrotr_jobs::nip85::Publishing;
 use bigbrotr_store::client::Places;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::metrics::StoreMetrics;
-use bigbrotr_store::ops::backup::target::Address;
-use bigbrotr_store::ops::{Facts, repair};
+use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::role_status::Role;
+use bigbrotr_store::save::{self, Address};
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::Previous;
@@ -163,8 +163,15 @@ async fn run(
             None
         }
     };
-    let mut facts = Facts::default();
-    facts.backup_url = facts.backup_url.filter(|v| !v.trim().is_empty());
+    let url = save::url();
+    let target = match save::target(machine::disk_folder().as_deref()) {
+        Ok(target) => target,
+        Err(e) => {
+            // A line of `.env` stops no role: `BackupLate` says that nothing is saved.
+            tracing::error!(error = %e, "nothing is saved: the target of the backups cannot be used");
+            None
+        }
+    };
     let checked = crate::for_store(config, &keys);
     let rank = ranking(config, &keys, secret, machine::cores());
     let mut m = Maintain {
@@ -172,10 +179,7 @@ async fn run(
         coordination: Coordination::connect(pg).await?,
         keys,
         listed,
-        target: facts
-            .backup_url
-            .as_deref()
-            .map(|url| Address::parse(url).map_or("unknown", |a| a.kind())),
+        target: url.map(|url| Address::parse(&url).map_or("unknown", |a| a.kind())),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         sync: None,
@@ -210,8 +214,7 @@ async fn run(
             checked,
             Settings {
                 keep: config.rule(crate::date::today()),
-                target: None,
-                facts,
+                target,
                 arrivals: config.arrivals,
                 quiet_hour: config.quiet_hour,
                 rank,

@@ -223,7 +223,7 @@ problem_types! {
         "Change what `fix` names.";
     BackupFailed = "backup-failed", 503,
         "A backup did not complete.",
-        "Run `bigbrotr backup run` again.";
+        "Run `bigbrotr backup now` again.";
     RestoreFailed = "restore-failed", 503,
         "A restore did not complete.",
         "Do what `fix` names.";
@@ -495,17 +495,6 @@ impl ProblemDoc {
             retry_after_s: Some(BUSY_RETRY_S),
             ..ProblemDoc::new(ProblemType::Busy, title, detail, fix)
         }
-    }
-
-    /// `cursor-filter-mismatch` of a list of the CLI: a `--cursor` that no page of this list printed.
-    pub fn cursor_of_another_list() -> ProblemDoc {
-        ProblemDoc::new(
-            ProblemType::CursorFilterMismatch,
-            "the cursor is not one of this list".into(),
-            "a cursor holds the filter of its list: give the filters of the page that printed it"
-                .into(),
-            vec!["run the command again without --cursor".into()],
-        )
     }
 
     /// Whether the problem has the type `kind`.

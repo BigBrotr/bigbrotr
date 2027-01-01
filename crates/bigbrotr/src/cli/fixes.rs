@@ -13,12 +13,13 @@ use crate::alerts;
 use crate::status::tests::firing;
 
 /// What a placeholder of a command can stand for.
-const VALUES: [&str; 15] = [
+const VALUES: [&str; 16] = [
     "collect",
     "postgres",
     "0.5.0",
     "wss://relay.example.org",
     "2025-01",
+    "2025-01-31",
     "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
     "ids",
     "identity",
@@ -111,11 +112,8 @@ const SENTENCES: [(&str, &str); 12] = [
         "bigbrotr migrate --dry-run prints each pending migration with its full name and type",
         "bigbrotr migrate --dry-run",
     ),
-    (
-        "bigbrotr backup list names the complete backups",
-        "bigbrotr backup list",
-    ),
-    ("bigbrotr backup run makes one", "bigbrotr backup run"),
+    ("bigbrotr restore lists them", "bigbrotr restore"),
+    ("bigbrotr restore brings it back", "bigbrotr restore"),
 ];
 
 /// The words of `command` as a shell gives them: spaces apart, with single and double quotes.

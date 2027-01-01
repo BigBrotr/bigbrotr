@@ -14,7 +14,6 @@
 
 pub mod author;
 mod import;
-pub(super) mod kept;
 pub(crate) mod keys;
 mod kinds;
 mod level;
@@ -33,12 +32,11 @@ use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
 use bigbrotr_core::policy::STANDING;
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{EventId, Level, PubKey, clock};
+use bigbrotr_core::{EventId, Level, PubKey, clock, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use self::keys::Select;
-use super::backup::manifest;
 use super::{APPLY, Hooks, bulk};
 use crate::calendar::date;
 use crate::disk_sync::Since;
@@ -47,9 +45,8 @@ use crate::locator::Locator;
 use crate::partition::{self, BEFORE_2020, FROM_2040, any_of};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
-use crate::pg::rows::{epoch_journal, job};
+use crate::pg::rows::{epoch_journal, installation, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
 use crate::{Error, Store, ch_error, disk, pg_error, postgres_client};
@@ -427,8 +424,9 @@ pub struct PruneDoc {
     /// A drop: bytes on disk of its partitions. The other forms: the bytes that the compaction of their partitions
     /// frees, an estimate.
     pub bytes: u64,
-    /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
-    pub held: Option<HeldDoc>,
+    /// The time of the last night that was saved: the backups hold what goes until each month is saved anew. `null`: no
+    /// night was saved, so it is gone for good.
+    pub saved_ms: Option<i64>,
     /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
@@ -438,45 +436,6 @@ pub struct PruneDoc {
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
-}
-
-// docs/spec/deploy.md#backup.
-/// The last complete backup, which holds what was in the record before it. No later one holds what a prune removed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HeldDoc {
-    /// Its id: its start in UTC, to the minute.
-    pub id: String,
-    /// The days that a backup is kept, those of its run (`[resources] backups`).
-    pub kept_days: u32,
-    /// The end of these days, in Unix milliseconds: it is kept until then at least.
-    pub until_ms: i64,
-    /// The partitions of the backup.
-    pub partitions: u64,
-    /// Those of them that passed no check yet.
-    pub unproven: u64,
-    /// Its parts, partitions and PostgreSQL files, that failed their last check: the next backup copies them whole.
-    pub damaged: u64,
-}
-
-impl HeldDoc {
-    async fn read(store: &Store) -> Result<Option<HeldDoc>, Error> {
-        let of = job::backup_status(store.postgres(), clock::now()).await?;
-        Ok(of.last_ok.and_then(|(_, id)| {
-            let id = id?;
-            let kept_days = of.room.and_then(|room| room.kept_days);
-            let kept_days = kept_days.unwrap_or(manifest::KEEP_DAYS);
-            let until_ms = manifest::started_ms(&id)? + i64::from(kept_days) * 86_400_000;
-            let (partitions, unproven) = of.cycle.map_or((0, 0), |c| (c.total, c.unproven));
-            Some(HeldDoc {
-                id,
-                kept_days,
-                until_ms,
-                partitions,
-                unproven,
-                damaged: of.failures,
-            })
-        }))
-    }
 }
 
 /// What `--kinds` does to one kind: one action, with its own `prune_log` row.
@@ -596,8 +555,8 @@ async fn act(
             };
             return Err(stopped.error(&action));
         }
-        let held = HeldDoc::read(store).await?;
-        return Ok(action.doc(plans, held, true, Vec::new(), None));
+        let saved = saved_ms(store).await?;
+        return Ok(action.doc(plans, saved, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store, hooks.bound).await?;
@@ -614,8 +573,14 @@ async fn act(
     } else {
         Some(disk::volume(store).await?.free)
     };
-    let held = HeldDoc::read(store).await?;
-    Ok(action.doc(plans, held, false, finished, free))
+    let saved = saved_ms(store).await?;
+    Ok(action.doc(plans, saved, false, finished, free))
+}
+
+/// The time of the last night that was saved.
+async fn saved_ms(store: &Store) -> Result<Option<i64>, Error> {
+    let at = installation::saved_at(store.postgres()).await?;
+    Ok(at.map(unix_ms))
 }
 
 /// What `keep` removed.
@@ -1069,7 +1034,7 @@ impl Action {
     fn doc(
         &self,
         plans: Vec<Plan>,
-        held: Option<HeldDoc>,
+        saved_ms: Option<i64>,
         dry_run: bool,
         finished: Vec<u64>,
         free_bytes: Option<u64>,
@@ -1101,7 +1066,7 @@ impl Action {
             events: plans.iter().map(|p| p.events).sum(),
             rows: plans.iter().map(|p| p.rows).sum(),
             bytes: plans.iter().map(|p| p.bytes).sum(),
-            held,
+            saved_ms,
             id: None,
             finished,
             rebuilds,
@@ -2041,7 +2006,6 @@ async fn steps(
             return stopped.map(|_| None);
         }
     };
-    kept::tidy(store, lock, &months).await?;
     if let Some(pause) = pause {
         pause.prove().await?;
     }
@@ -2272,8 +2236,6 @@ async fn delete_marked(
             repeats::mark_pruned(store.postgres(), table, part, at).await?;
         }
     }
-    let pruned: Vec<&str> = per_partition.iter().map(|(p, _)| p.as_str()).collect();
-    part_snapshot::forget(store.postgres(), name, &pruned).await?;
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 

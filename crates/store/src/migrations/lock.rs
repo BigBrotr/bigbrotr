@@ -17,8 +17,8 @@ use crate::{Error, Store, pg_error, postgres_client};
 /// The key of the schema lock, "bbschema".
 pub(crate) const SCHEMA: i64 = 0x6262_7363_6865_6d61;
 
-/// The longest wait of `migrate` for the schema lock (start value, `DECISIONS.md`): it holds a cancel of a running
-/// `BACKUP` by maintain, measured at 81 s and 97 s on ClickHouse 26.8.59.11.
+/// The longest wait of `migrate` for the schema lock (start value, `DECISIONS.md`): the step of maintain
+/// that runs, and the epoch of collect, end within it.
 pub const SCHEMA_WAIT: Duration = Duration::from_secs(300);
 
 /// The time between two tries of the lock: a role releases its hold at its next governor tick (10 s).

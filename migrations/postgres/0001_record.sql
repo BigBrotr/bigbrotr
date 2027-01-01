@@ -3,9 +3,7 @@
 -- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
 -- 1.0.0 a schema change edits this file in place: no second file, and no ALTER TABLE,
 -- DROP or RENAME. migrate refuses a database that an earlier content of this file made, and it is built again.
--- The file and its ledger row commit in one transaction. It changes only objects of the search path, and takes no
--- advisory lock: step 3 of backup verify runs it again in a scratch schema of the live database
--- (docs/spec/data.md#migrations, "Search path only"). No role and no grant: the one role bigbrotr, which the image
+-- The file and its ledger row commit in one transaction. It changes only objects of the search path. No role and no grant: the one role bigbrotr, which the image
 -- makes, owns every object (docs/spec/code.md#isolation).
 
 CREATE TABLE host (                      -- one row per host name; relay_url.host references it
@@ -104,7 +102,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
   args       jsonb,
-  state      text NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'refused')),  -- refused: it did not start, and wrote nothing
+  state      text NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
   started    timestamptz,
   ended      timestamptz,
   checkpoint jsonb
@@ -304,7 +302,6 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
   pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
-  compacted_at timestamptz,              -- end of the last compaction of the partition, for the base of the backup; NULL when none
   PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
 );
 
@@ -312,36 +309,6 @@ CREATE TABLE migration_announce (        -- one row while a migration waits for 
   id      smallint PRIMARY KEY CHECK (id = 1),
   version text NOT NULL,                 -- the name of the last migration to apply, e.g. 'NNNN_relay_alias'
   at      timestamptz NOT NULL
-);
-
-CREATE TABLE part_snapshot (             -- active parts of the record tables at maintain's last daily snapshot
-  tbl       text,
-  partition text,                        -- partition id, as system.parts gives it
-  min_block bigint,                      -- block range of the part
-  max_block bigint NOT NULL,
-  rows      bigint NOT NULL,
-  at        timestamptz NOT NULL,
-  PRIMARY KEY (tbl, partition, min_block)
-);
-
-CREATE TABLE backup_proof (              -- the last proof of each backed-up table partition (deploy.md#backup-verify)
-  tbl       text,                        -- a ClickHouse table, or 'pg:<table>' for a PostgreSQL table
-  partition text,                        -- partition id; '' for a table without partitions
-  backup    text NOT NULL,               -- the backup whose manifest named the proven piece
-  piece     text NOT NULL,               -- the newest piece of the chain that was restored
-  cycle     integer NOT NULL,            -- the verify cycle of this proof
-  proven_at timestamptz NOT NULL,
-  result    text NOT NULL CHECK (result IN ('ok', 'fail')),
-  detail    text,                        -- the failed step: file, restore, count, checksum, id, signature
-  chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
-  record_bad boolean NOT NULL DEFAULT false, -- set in its place when the partition of the record is damaged too: a new
-                                         -- copy would be damaged as this one
-  ok_backup text,                        -- the newest backup on which a proof passed; null before one, and once the
-                                         -- piece that passed fails
-  restored    text,                      -- which files were restored by which engine (deploy.md#proof-ways); null before
-                                         -- a proof that passed by a restore, and after a failed one
-  restored_at timestamptz,               -- when
-  PRIMARY KEY (tbl, partition)
 );
 
 CREATE TABLE richer_rows (               -- the stored events of a kind that got a richer row (statistics.md#richer-rows)
@@ -409,9 +376,16 @@ CREATE TABLE chain_token (               -- v0.2: one row, written once by migra
 
 INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
 
-CREATE TABLE installation (              -- one row, written by migrate: the id of this record, by which a backup target names the installation that writes to it (deploy.md#target-owner)
+CREATE TABLE installation (              -- one row, written by migrate: the id of this record, the name of its folder at the target of the backups
   one      boolean PRIMARY KEY DEFAULT true CHECK (one),
-  id       uuid NOT NULL DEFAULT gen_random_uuid()  -- no secret: it opens nothing; a restore writes a new one
+  id       uuid NOT NULL DEFAULT gen_random_uuid(),  -- no secret: it opens nothing; a restore writes a new one
+  saved_at timestamptz,                  -- the last state at the target, which has this time as its name: a target without it is not the one of yesterday
+  target_at timestamptz                  -- when maintain first saw a target
+);
+
+CREATE TABLE restoring (                 -- while it has a row, a restore goes on and nobody else writes: the copies that are whole in the engines
+  what     text PRIMARY KEY,             -- as it is called at the target: state (written with the tables of PostgreSQL), months/events-202611, days/2026-12-31
+  copy     text NOT NULL                 -- the time of the copy, its name there; of the state with the installation before it
 );
 
 INSERT INTO installation (one) VALUES (true) ON CONFLICT DO NOTHING;

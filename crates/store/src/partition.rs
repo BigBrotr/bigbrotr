@@ -58,29 +58,6 @@ pub fn name(p: u32) -> String {
     }
 }
 
-/// The name of a partition in a sentence: `March 2026`, and as `name` for one that is no month.
-pub(crate) fn words(p: u32) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let of_year = |m: Month| {
-        let of = usize::try_from(m.value() % 100).ok()?.checked_sub(1)?;
-        Some(format!("{} {}", MONTHS.get(of)?, m.value() / 100))
-    };
-    month(p).and_then(of_year).unwrap_or_else(|| name(p))
-}
-
 /// The rows of the partition `p`, as a filter of any table that has the partitions of the record.
 pub fn only(p: u32) -> String {
     format!("_partition_id = '{p}'")

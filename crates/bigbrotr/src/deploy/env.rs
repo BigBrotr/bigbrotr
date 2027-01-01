@@ -19,9 +19,8 @@ use bigbrotr_store::applied::{self, SETTING};
 use bigbrotr_store::disk::Volume;
 use bigbrotr_store::migrations;
 use bigbrotr_store::migrations::access::{self, USERS};
-use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
-use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
 use bigbrotr_store::pg::server_settings;
+use bigbrotr_store::save::{Address, COPIED, COPIES, COPIES_MOUNTED, FILE_MOUNT};
 use rustix::fs::{AtFlags, CWD, StatxFlags};
 use sha2::{Digest, Sha256};
 
@@ -925,7 +924,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ("listen", include_str!("clickhouse/listen.xml").to_owned()),
         ("logs", include_str!("clickhouse/logs.xml").to_owned()),
         ("machine", machine_xml(part, cores)),
-        ("storage", storage_xml(machine.backups().is_some())),
+        ("storage", include_str!("clickhouse/storage.xml").to_owned()),
     ]
     .into_iter()
     .map(|(name, text)| file(&format!("deploy/clickhouse/config.d/{name}.xml"), &text))
@@ -1092,31 +1091,6 @@ fn wrapper(input: &Input, project: &str) -> String {
         .replace("@own@", &own.join("|"))
         .replace("@there@", &there.join(" && "))
         .replace("@placeholder@", crate::init::files::PLACEHOLDER)
-}
-
-/// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.
-fn storage_xml(backups: bool) -> String {
-    let (disk, allowed) = if backups {
-        (
-            format!(
-                "    <disks><backups><type>local</type><path>{FILE_MOUNT}/</path></backups></disks>\n"
-            ),
-            "  <backups><allowed_disk>backups</allowed_disk></backups>\n",
-        )
-    } else {
-        (String::new(), "")
-    };
-    format!(
-        "<clickhouse>
-  <storage_configuration>
-{disk}    <policies>
-      <record><volumes><main><disk>default</disk></main></volumes></record>
-      <derived><volumes><main><disk>default</disk></main></volumes></derived>
-    </policies>
-  </storage_configuration>
-{allowed}</clickhouse>
-"
-    )
 }
 
 /// The settings of ClickHouse that follow the machine (docs/spec/deploy.md#sizing): as many statements at one time as the
@@ -1378,9 +1352,7 @@ impl Added {
             service.line(INSTANCE, &machine.instance);
         }
         if matches!(machine.backup, Some(Address::S3 { .. })) {
-            for service in [&mut migrate, &mut maintain] {
-                service.secrets.push("backup_credentials".to_owned());
-            }
+            maintain.secrets.push("backup_credentials".to_owned());
         }
         let mut targets = Vec::new();
         for (on, secret, variable) in [
@@ -1428,7 +1400,7 @@ impl Added {
             }
         }
         if let Some(folder) = machine.backups() {
-            for service in [&mut clickhouse, &mut migrate, &mut maintain, &mut cli] {
+            for service in [&mut maintain, &mut cli] {
                 service.volumes.push(mount(folder, FILE_MOUNT));
             }
         }

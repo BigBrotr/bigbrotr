@@ -12,14 +12,12 @@ use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
-use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
 use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
-use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
 use bigbrotr_store::pg::rows::repeats::{self, Repeats, Table};
 use bigbrotr_store::testkit::TempDb;
@@ -466,38 +464,19 @@ async fn repeats_in_epoch_transaction() {
     repeats::mark_pruned(pg, Table::Events, 202_612, t(DAY_START + 60))
         .await
         .unwrap();
-    let at = t(DAY_START + 90);
-    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at, at);
+    let reset = |r: &Repeats| repeats::reset(pg, r.table, r.part, r.rows, r.pruned_at);
     reset(&read).await.unwrap();
     let after = |rows, pruned_at| (s("events"), 202_612, rows, pruned_at);
     assert_eq!(
         repeat_rows(pg).await.pop().unwrap(),
         after(3, Some(t(DAY_START + 60)))
     );
-    // The next one takes the rest; a reset that repeats leaves 0, never less, and a partition with no row gets the
-    // time.
+    // The next one takes the rest; a reset that repeats leaves 0, never less.
     let read = repeats::list(pg).await.unwrap().pop().unwrap();
     for _ in 0..2 {
         reset(&read).await.unwrap();
         assert_eq!(repeat_rows(pg).await.pop().unwrap(), after(0, None));
     }
-    let unknown = Repeats {
-        part: 202_601,
-        ..read
-    };
-    reset(&unknown).await.unwrap();
-    let ended: Vec<_> = (repeats::list(pg).await.unwrap().iter())
-        .map(|r| (r.table, r.part, r.rows, r.compacted_at))
-        .collect();
-    assert_eq!(
-        ended,
-        [
-            (Table::CopyChanges, 0, 2, None),
-            (Table::CopyChanges, 1, 0, None),
-            (Table::Events, 202_601, 0, Some(at)),
-            (Table::Events, 202_612, 0, Some(at))
-        ]
-    );
 }
 
 // Property: two writers of one `epoch_journal` row at once: the second waits on the first, takes the row as its own
@@ -1064,11 +1043,8 @@ async fn endpoint_rows() {
 }
 
 // Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
-// replaces it: derived (with its month list), invariant_day, alert_state. A backup proof sets chain_bad
-// when it fails and keeps it when it passes, until end_marks. The part snapshot is replaced whole, and a snapshot
-// with two parts of one key keeps the old one whole. A key past the size the index takes fails typed and writes
-// nothing. Source of truth: the DDL and rules of docs/spec/data.md#postgresql (backup_proof, part_snapshot) and the
-// rows read here with SQL.
+// replaces it: derived (with its month list), invariant_day, alert_state. Source of truth: the DDL and rules of
+// docs/spec/data.md#postgresql and the rows read here with SQL.
 #[tokio::test]
 async fn checkpoint_rows() {
     let db = TempDb::postgres_only().await;
@@ -1185,202 +1161,6 @@ async fn checkpoint_rows() {
              \"2026-12-09 00:01:01+00\",,12)"
         ]
     );
-
-    // backup_proof: a failed proof marks the chain and a passing one keeps the mark; the mark of a PostgreSQL file ends
-    // with a good copy of it; the next backup ends every mark.
-    let chain_bad = || async {
-        pg.query_one(
-            "SELECT result, chain_bad FROM backup_proof WHERE tbl = 'events' AND partition = '202612'",
-            &[],
-        )
-        .await
-        .unwrap()
-    };
-    let proof = Proof {
-        tbl: s("events"),
-        partition: s("202612"),
-        backup: s("2026-12-09"),
-        piece: s("events-202612-3"),
-        cycle: 4,
-        proven_at: t(DAY_START),
-        result: backup_proof::Outcome::Fail,
-        detail: Some(s("count")),
-        record_bad: false,
-        of_an_older: false,
-        restored: None,
-    };
-    backup_proof::put(pg, &proof).await.unwrap();
-    let r = chain_bad().await;
-    assert_eq!(
-        (r.get::<_, String>(0), r.get::<_, bool>(1)),
-        (s("fail"), true)
-    );
-    let ok = Proof {
-        result: backup_proof::Outcome::Ok,
-        detail: None,
-        cycle: 5,
-        ..proof.clone()
-    };
-    backup_proof::put(pg, &ok).await.unwrap();
-    let r = chain_bad().await;
-    assert_eq!(
-        (r.get::<_, String>(0), r.get::<_, bool>(1)),
-        (s("ok"), true)
-    );
-    let file = Proof {
-        tbl: s("pg:job"),
-        partition: String::new(),
-        ..proof.clone()
-    };
-    let marks = || async {
-        pg.query_one(
-            "SELECT string_agg(tbl, ',' ORDER BY tbl) FROM backup_proof WHERE chain_bad",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get::<_, Option<String>>(0)
-    };
-    backup_proof::put(pg, &file).await.unwrap();
-    assert_eq!(marks().await.as_deref(), Some("events,pg:job"));
-    let good = Proof {
-        result: backup_proof::Outcome::Ok,
-        ..file.clone()
-    };
-    backup_proof::put(pg, &good).await.unwrap();
-    assert_eq!(marks().await.as_deref(), Some("events"));
-    backup_proof::put(pg, &file).await.unwrap();
-    backup_proof::end_marks(pg, (&[], &[])).await.unwrap();
-    assert_eq!(marks().await, None);
-    backup_proof::put(pg, &ok).await.unwrap();
-    assert_eq!(marks().await, None);
-    assert_eq!(dump(pg, "backup_proof").await.len(), 2);
-
-    // A partition that is damaged in the record gets the other mark, no chain. The mark stays through a backup that names
-    // the partition, and ends with one that does not, or with a proof that says otherwise.
-    let bad = Proof {
-        partition: s("202610"),
-        record_bad: true,
-        ..proof.clone()
-    };
-    let of_record = || async {
-        let read = "SELECT record_bad, chain_bad FROM backup_proof WHERE partition = '202610'";
-        let r = pg.query_one(read, &[]).await.unwrap();
-        (r.get::<_, bool>(0), r.get::<_, bool>(1))
-    };
-    let named = async |table: &str, partition: &str| {
-        backup_proof::end_marks(pg, (&[table], &[partition]))
-            .await
-            .unwrap();
-        of_record().await
-    };
-    backup_proof::put(pg, &bad).await.unwrap();
-    assert_eq!(of_record().await, (true, false));
-    assert_eq!(named("events", "202610").await, (true, false));
-    assert_eq!(named("copy_changes", "202610").await, (false, false));
-    backup_proof::put(pg, &bad).await.unwrap();
-    let elsewhere = Proof {
-        record_bad: false,
-        ..bad
-    };
-    backup_proof::put(pg, &elsewhere).await.unwrap();
-    assert_eq!(of_record().await, (false, true));
-    pg.batch_execute("DELETE FROM backup_proof WHERE partition = '202610'")
-        .await
-        .unwrap();
-
-    // The newest backup with a passed proof stays through a proof of an older backup and through a failed one of another
-    // piece; a failed proof of the piece that passed, on whatever backup, leaves none.
-    let (ok, fail) = (backup_proof::Outcome::Ok, backup_proof::Outcome::Fail);
-    for ((backup, of_an_older), piece, result, want) in [
-        (("b1", false), "p1", fail, None),
-        (("b2", false), "p2", ok, Some("b2")),
-        (("b1", true), "p1", ok, Some("b2")),
-        (("b3", false), "p3", fail, Some("b2")),
-        (("b3", false), "p3", fail, Some("b2")),
-        (("b2", true), "p2", fail, None),
-        (("b4", false), "p4", ok, Some("b4")),
-        (("b5", false), "p4", fail, None),
-        // Its clock was behind: the order is the one that the caller knows, never that of the ids.
-        (("b6", false), "p6", ok, Some("b6")),
-        (("a7", false), "p7", ok, Some("a7")),
-    ] {
-        let next = Proof {
-            partition: s("202501"),
-            backup: s(backup),
-            piece: s(piece),
-            of_an_older,
-            result,
-            ..proof.clone()
-        };
-        backup_proof::put(pg, &next).await.unwrap();
-        let read = "SELECT ok_backup FROM backup_proof WHERE partition = '202501'";
-        let row = pg.query_one(read, &[]).await.unwrap();
-        assert_eq!(row.get::<_, Option<&str>>(0), want, "{backup} {piece}");
-    }
-
-    // Hostile: a partition id of 10,000 bytes that do not compress is past the largest key that the index takes.
-    let before = dump(pg, "backup_proof").await;
-    let mut x: u32 = 1;
-    let long: String = (0..10_000)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            char::from(b'a' + u8::try_from(x % 26).unwrap())
-        })
-        .collect();
-    let huge = Proof {
-        partition: long,
-        ..proof.clone()
-    };
-    assert_eq!(
-        sqlstate(&backup_proof::put(pg, &huge).await),
-        Some(s("54000"))
-    );
-    assert_eq!(dump(pg, "backup_proof").await, before);
-
-    // part_snapshot
-    let part = |partition: &str, min: i64| Part {
-        tbl: s("events"),
-        partition: s(partition),
-        min_block: min,
-        max_block: min + 9,
-        rows: 100,
-    };
-    let first = [part("202611", 1), part("202612", 1), part("202612", 11)];
-    assert_eq!(
-        part_snapshot::replace(pg, t(DAY_START), &first)
-            .await
-            .unwrap(),
-        3
-    );
-    // The next day: one part kept its key, the others merged into one new range.
-    let next = [part("202612", 1), part("202612", 21)];
-    assert_eq!(
-        part_snapshot::replace(pg, t(DAY_START + 86_400), &next)
-            .await
-            .unwrap(),
-        2
-    );
-    let snapshot = [
-        "(events,202612,1,10,100,\"2026-12-10 00:00:00+00\")",
-        "(events,202612,21,30,100,\"2026-12-10 00:00:00+00\")",
-    ];
-    assert_eq!(dump(pg, "part_snapshot").await, snapshot);
-    let twice = [part("202612", 31), part("202612", 31)];
-    assert_eq!(
-        sqlstate(&part_snapshot::replace(pg, t(DAY_START + 2 * 86_400), &twice).await),
-        Some(s("23505"))
-    );
-    assert_eq!(dump(pg, "part_snapshot").await, snapshot);
-    assert_eq!(
-        part_snapshot::replace(pg, t(DAY_START + 2 * 86_400), &[])
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(dump(pg, "part_snapshot").await, Vec::<String>::new());
 }
 
 /// The rows of one tick of maintain: `DiskLow`, `InsertRejected` and `heartbeat`, each with `value` as the tick's mark.

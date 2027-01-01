@@ -214,7 +214,7 @@ async fn last(db: &TempDb, census: &Store) -> (u32, u32, [u32; 4]) {
 // last round is the highest of every table that a round writes before its `rounds` row: 0 with none; 1 from the
 // census checks of round 1 with no `rounds` row; 12 from the `rounds` rows 1 to 12 alone; 13 from census checks of
 // round 13 after the start of round 12, the newest `rounds` row; 14 from a PostgreSQL relay_state_log row of round 14
-// with no copy; 15 from a copy of round 15 (a PostgreSQL that reconcile rebuilt); a collect row, also one with a
+// with no copy; 15 from a copy of round 15 (a PostgreSQL of an earlier night); a collect row, also one with a
 // round, and a log row with a negative round change nothing. Each of the four tables decides one assertion. Source
 // of truth: the max of each table, read with the SQL of this file.
 #[tokio::test]

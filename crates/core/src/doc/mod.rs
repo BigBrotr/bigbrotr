@@ -119,8 +119,7 @@ pub use status::{
     Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending,
     PresentLeft, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen,
     ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
-    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

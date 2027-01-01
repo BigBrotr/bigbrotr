@@ -22,7 +22,6 @@ use crate::partition::only;
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{self, State};
 use crate::pg::rows::open_epoch::BodyWriter;
-use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::Table;
 use crate::writer::Runs;
 use crate::{Error, Store, ch_error};
@@ -91,21 +90,13 @@ pub(super) async fn hold(store: &Store, run: NonZeroU16) -> Result<Option<JobLoc
     JobLock::try_take(store, Key::import(run)).await
 }
 
-/// Of the events of the partition `p`, those that a restore did not leave without a copy (`kept`): nothing says any more who
-/// brought such a one, so it goes with no import, whoever has a copy of it since.
-fn no_survivor(p: u32) -> String {
-    let here = only(p);
-    format!("(created_at, id) NOT IN (SELECT created_at, id FROM prune_kept WHERE {here})")
-}
-
 /// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its copies; `only`: no other
 /// source brought the event.
 fn by_event(run: NonZeroU16, p: u32) -> String {
     format!(
-        "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AND {} AS only, \
+        "SELECT created_at, id, min(import_id) = {run} AND max(import_id) = {run} AS only, \
            uniqExactIf((relay_url_id, change_number, method, with_auth), import_id = {run}) AS n \
          FROM copy_changes WHERE {} GROUP BY created_at, id",
-        no_survivor(p),
         only(p)
     )
 }
@@ -116,9 +107,8 @@ fn by_event(run: NonZeroU16, p: u32) -> String {
 fn unseen(since: u16, p: u32) -> String {
     let rows = format!("{} AND insert_day >= {since}", only(p));
     format!(
-        "SELECT created_at, id FROM events WHERE {rows} AND {} \
-           AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {rows}) GROUP BY created_at, id",
-        no_survivor(p)
+        "SELECT created_at, id FROM events WHERE {rows} \
+           AND (created_at, id) NOT IN (SELECT created_at, id FROM copy_changes WHERE {rows}) GROUP BY created_at, id"
     )
 }
 
@@ -487,7 +477,6 @@ pub(super) async fn forget(
         .await
         .map_err(ch_error("delete the imports row"))?;
     keys::gone(store, "imports", &of_run).await?;
-    part_snapshot::forget(store.postgres(), "imports", &["all"]).await?;
     Ok(statistics
         .queued
         .iter()

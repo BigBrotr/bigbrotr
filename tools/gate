@@ -207,7 +207,7 @@ fast() {
 
 # The engines start in the background while the fast checks or the build run; engines waits for that start and
 # prints its output when it failed, then checks them as before.
-# The service s3 (the S3 server of the backup tests, docs/spec/deploy.md#test-s3) starts with them. A backup test
+# The service s3 (the S3 server of the tests of a backup) starts with them. Such a test
 # starts it itself when it is not up, and nextest runs each test in a process of its own: two "docker compose up" of
 # a service that is not there both create its container, and all but one fail with "Conflict. The container name is
 # already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). With the
@@ -599,11 +599,8 @@ passed() {
 # on hosted CI: nextest names a test SLOW at each BUDGET seconds and stops it at HARD ("TMT", "1 timed out" in the
 # summary), and a stopped test has failed. The gate gives nextest the limit in a file of its own (--tool-config-file,
 # which no key of .config/nextest.toml can take away: units config refuses every key there but test groups), so no
-# pull request moves it. 240 s on 2026-12-20: the slowest test of the 3 newest hosted runs took 164 to 168 s
-# (backup::backup_expiry_keeps_bases), and 236 and 238 s were seen once, in a run with other shares (50667027669).
-# Not on the development host: beside the workers the same test takes up to 3 times its hosted seconds
-# (backup_expiry_keeps_bases: 242 and 252 s in two full gates of 2026-12-20), so a limit there would be red by the
-# load of the host, and the gate of a merge is the hosted run. A full gate on the host prints the same budget lines.
+# pull request moves it. On the development host other work runs beside the tests, and the same test takes up to 3 times
+# its hosted seconds: there it prints the same budget lines and stops no test, as the gate of a merge is the hosted run.
 BUDGET=30
 PERIODS=8
 HARD=$(( BUDGET * PERIODS ))
