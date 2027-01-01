@@ -19,7 +19,7 @@ use crate::doors::{Rest, USE_SQL, refused};
 use crate::presence::{DELETION, VANISH};
 use crate::{Budget, Query, ReadError};
 
-/// `id_index` has the first 16 characters of an id.
+/// `ids` has the first 16 characters of an id.
 const ID8: usize = 16;
 
 /// `created_at`, id and number of tags.
@@ -125,11 +125,11 @@ impl<'q> Reader<'q> {
     /// The event, and the insert day on which the record got it.
     pub(super) async fn event(self, id: &EventId) -> Result<(Signed, u16), ReadError> {
         let id = hex::encode(id.0);
-        let before = self.query.look(Locator::IdIndex).await?;
+        let before = self.query.look(Locator::Ids).await?;
         let of = format!("id8 = unhex('{}')", id.get(..ID8).unwrap_or_default());
         // ids that begin alike are few: eight of them is the work of somebody
         let sql = format!(
-            "SELECT DISTINCT kind, created_at, lower(hex(pk4)) FROM bigbrotr.id_index WHERE {of} LIMIT 8"
+            "SELECT DISTINCT kind, created_at, lower(hex(pk4)) FROM bigbrotr.ids WHERE {of} LIMIT 8"
         );
         let keys: Vec<(u16, u64, String)> = self.rows("place of the event", &sql, &[]).await?;
         let mut found: Vec<Found> = Vec::new();
@@ -371,7 +371,7 @@ impl<'q> Reader<'q> {
         let above_keys = match above.is_empty() {
             true => String::new(),
             false => format!(
-                " UNION ALL SELECT DISTINCT kind, created_at, lower(hex(pk4)), toUInt64(0) FROM bigbrotr.id_index \
+                " UNION ALL SELECT DISTINCT kind, created_at, lower(hex(pk4)), toUInt64(0) FROM bigbrotr.ids \
                  WHERE id8 IN ({start})"
             ),
         };
