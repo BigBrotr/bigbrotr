@@ -171,8 +171,7 @@ async fn a_short_key_that_ends_in_zero_is_found() {
         );
         db.clickhouse().query(&event).execute().await.unwrap();
     }
-    let after = [Locator::Ids, Locator::ByTime, Locator::ByAuthor];
-    testkit::locate(db.store(), &after, "insert_day = 20000").await;
+    testkit::locate(db.store(), "insert_day = 20000").await;
 
     let marked = format!(
         "SELECT count() FROM bb.event_by_id(id = '{}') WHERE deletion_requested",

@@ -15,7 +15,6 @@ use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays, ServedCount};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 
 /// The insert day of every body, 2026-11-30: that of `T0`, so none is dated ahead of its arrival.
@@ -40,21 +39,14 @@ pub(crate) async fn run(db: &TempDb, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// Writes the rows of `locators` for the insert day of the fixture.
-pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
-    rebuild_day(db, locators, INS).await;
+/// Writes the rows of `ids` for the insert day of the fixture.
+pub(crate) async fn rebuild(db: &TempDb) {
+    rebuild_day(db, INS).await;
 }
 
-pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], insert_day: i32) {
-    testkit::locate(db.store(), locators, &format!("insert_day = {insert_day}")).await;
+pub(crate) async fn rebuild_day(db: &TempDb, insert_day: i32) {
+    testkit::locate(db.store(), &format!("insert_day = {insert_day}")).await;
 }
-
-pub(crate) const ALL: [Locator; 4] = [
-    Locator::Ids,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
-];
 
 /// A migrated test database whose relay map loads: the dictionary `relay_of_url_now` logs in as `canon_loader`
 /// (docs/spec/security.md#secrets), made here as the store tests make it, with `SELECT` on the map of this database.

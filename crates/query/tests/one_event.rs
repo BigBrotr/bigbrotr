@@ -12,7 +12,7 @@ use bigbrotr_pages::event::{Event, State};
 use bigbrotr_query::{EventAsked, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 
-use common::{A1, ALL, ANSWER, INS, acknowledge, anonymous, database, query, rebuild, run};
+use common::{A1, ANSWER, INS, acknowledge, anonymous, database, query, rebuild, run};
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
@@ -183,7 +183,7 @@ async fn record() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     acknowledge(&db, &[1_000 * (AT + 1_000)]).await;
     db
 }
@@ -235,7 +235,7 @@ async fn an_old_profile_is_found_and_outlives_its_month() {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     let q = query(&db).await;
     let every = EventAsked {
         every_relay: true,

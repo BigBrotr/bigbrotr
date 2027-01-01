@@ -202,10 +202,10 @@ async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
 
 // Property: `prune --before 2025-01 --confirm=2025-01` leaves exactly the partitions of 2025 in `events` and
 // `copy_changes`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of
-// the dropped partitions, and one queued `rebuild:<locator>` job per locator; the event of the last second of 2024-12
+// the dropped partitions, and `lists` and `ids` with the rows of the events that stay, and no job; the event of the last second of 2024-12
 // goes and the one of the first second of 2025-01 stays; `--dry-run` gives the same plan and changes nothing. Source of
 // truth: docs/spec/config.md#prune (whole `created_at` months), docs/spec/data.md#prune (the
-// marker, the locator rebuild), the rows counted here with SQL before the prune, and the planted events.
+// marker, the locators), the rows counted here with SQL before the prune, and the planted events.
 #[tokio::test]
 async fn before_drops_months() {
     let (db, events, _) = setup().await;
@@ -244,15 +244,8 @@ async fn before_drops_months() {
             want_rows
         )]
     );
-    // jsonb writes the shorter key first.
-    let args = r#"{"prune": 1, "months": [202411, 202412]}"#.to_owned();
-    assert_eq!(
-        jobs(&db).await,
-        ["by_author", "by_time", "tags"]
-            .iter()
-            .map(|l| (format!("rebuild:{l}"), "queued".to_owned(), args.clone()))
-            .collect::<Vec<_>>()
-    );
+    assert!(jobs(&db).await.is_empty());
+    assert_eq!(db.lists_differ().await, [(0, 0); 2]);
     let kept: BTreeSet<String> = events
         .iter()
         .filter(|e| e.created_at >= m_start())
@@ -273,7 +266,7 @@ async fn before_drops_months() {
     let again = prune_m(db.store()).await.unwrap();
     assert_eq!((again.months.len(), again.id), (0, None));
     assert_eq!(log(&db).await.len(), 1);
-    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
+    assert!(jobs(&db).await.is_empty());
     db.known_by_the_rule().await;
 }
 
@@ -480,7 +473,7 @@ async fn restart_after_crash() {
         assert_eq!(keys, 0);
         assert_eq!(record_rows(&db).await, want, "step {stop}");
         assert_eq!(log(&db).await, want_log, "step {stop}");
-        assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
+        assert!(jobs(&db).await.is_empty());
         // Nothing is left to finish.
         assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
         db.known_by_the_rule().await;
@@ -531,7 +524,7 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 }
 
 /// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
-/// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
+/// locators (docs/spec/data.md#prune).
 const PRUNED: &[&str] = &[
     "events",
     "copy_changes",
@@ -540,9 +533,6 @@ const PRUNED: &[&str] = &[
     "prune_keys",
     "lists",
     "ids",
-    "tags",
-    "by_time",
-    "by_author",
 ];
 
 /// The rows and the sum of the row hashes of every other table of the record.
@@ -719,7 +709,7 @@ async fn keep_form() {
             3
         )]
     );
-    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
+    assert!(jobs(&db).await.is_empty());
     doctor_clean(&db).await;
 
     let again = prune::keep(db.store(), old).await.unwrap();
@@ -1012,17 +1002,29 @@ async fn waits_on_job(db: &TempDb) {
     }
 }
 
+/// `lists` waits for a rebuild, so an action leaves it to one.
+async fn lists_wait(db: &TempDb) {
+    let wait = "INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
+                VALUES ('lists', 0, 1, 0, 0, 'rebuilding', now())";
+    db.postgres().batch_execute(wait).await.unwrap();
+}
+
 // Property: each statement of the end has its own proof of the lock. The backend of the lock ends once step 3 is
 // logged. With a copy whose body step 3 dropped, the run exits 1 before the delete: the copy stays. With
-// none, it exits 1 before the rebuild jobs: no job. When the backend ends while the statement that queues the jobs
-// waits for the table `job`, that statement ends (4 jobs) and the run exits 1 before `done`. In all three the row
-// stays `running` at step 3 with no later version, and maintain's start finishes it: `done`, no row before the month,
-// 4 jobs. Source of truth: docs/spec/data.md#prune-restart ("the action proves its lock": "with no answer the action
+// none, it exits 1 before the job that builds `lists` again, whose state is `rebuilding` here: no job. When the backend
+// ends while the statement that queues the job waits for the table `job`, that statement ends (1 job) and the run exits 1
+// before `done`. In all three the row stays `running` at step 3 with no later version, and maintain's start finishes it:
+// `done`, no row before the month, 1 job. Source of truth: docs/spec/data.md#prune-restart ("the action proves its lock": "with no answer the action
 // exits 1 and changes nothing more"), `pg_terminate_backend` and `LOCK TABLE` called here, the rows read with SQL.
 #[tokio::test]
 async fn lock_lost_at_the_end() {
+    // jsonb writes the shorter key first.
+    let args = r#"{"prune": 1, "months": [202411, 202412]}"#;
+    let one_job = [("rebuild:lists", "queued", args)];
+    let one_job = one_job.map(|(name, state, args)| (name.into(), state.into(), args.into()));
     for torn in [true, false] {
         let (db, events, relays) = setup().await;
+        lists_wait(&db).await;
         let mut at_step_3 = 0;
         let e = prune::before_with(
             db.store(),
@@ -1050,10 +1052,11 @@ async fn lock_lost_at_the_end() {
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         assert_eq!(before_m(&db).await, (0, 0), "torn {torn}");
         assert_eq!(log(&db).await[0].3, "done", "torn {torn}");
-        assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len(), "torn {torn}");
+        assert_eq!(jobs(&db).await, one_job, "torn {torn}");
     }
 
     let (db, _, _) = setup().await;
+    lists_wait(&db).await;
     prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(3))
         .await
         .unwrap();
@@ -1065,21 +1068,21 @@ async fn lock_lost_at_the_end() {
     let store = another_store(&db).await;
     let mut run = tokio::spawn(async move { prune::finish_running(&store).await });
     tokio::select! {
-        () = within("the run queues its rebuild jobs", waits_on_job(&db)) => {}
-        r = &mut run => panic!("the run ended before it queued its jobs: {r:?}"),
+        () = within("the run queues its job", waits_on_job(&db)) => {}
+        r = &mut run => panic!("the run ended before it queued its job: {r:?}"),
     }
     end_prune_holder(&db).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     assert_lock_lost(&run.await.unwrap().unwrap_err());
-    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
+    assert_eq!(jobs(&db).await, one_job);
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 3));
     assert_eq!(last_version(&db, 1).await, at_step_3);
 
-    // The jobs are still queued, so the finish queues no second set.
+    // The job is still queued, so the finish queues no second one.
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(log(&db).await[0].3, "done");
-    assert_eq!(jobs(&db).await.len(), prune::REBUILDS.len());
+    assert_eq!(jobs(&db).await, one_job);
 }
 
 /// The epoch `number` with the copies `(event, relay, seen)`, sealed after the record.
@@ -2119,12 +2122,8 @@ async fn import_removes_one_run() {
     let mut want = marks(&["copy_changes"], &[202_411, 202_501, 202_503]);
     want.extend(marks(&["events"], &[202_411, 202_503]));
     assert_eq!(marked(&db).await, want);
-    assert_eq!(
-        doc.rebuilds.len(),
-        prune::REBUILDS.len(),
-        "{:?}",
-        doc.rebuilds
-    );
+    assert_eq!(doc.rebuilds, Vec::<String>::new());
+    assert_eq!(db.lists_differ().await, [(0, 0); 2]);
     doctor_clean(&db).await;
 
     assert_eq!(
@@ -3251,14 +3250,8 @@ async fn author_and_id_exact() {
         vec![28, 24, 3, 6, 0, 0, 0, 0]
     );
     assert_eq!(keys_left(&db).await, 0);
-    assert_eq!(
-        jobs(&db)
-            .await
-            .iter()
-            .map(|j| j.0.clone())
-            .collect::<Vec<_>>(),
-        ["rebuild:by_author", "rebuild:by_time", "rebuild:tags"]
-    );
+    assert!(jobs(&db).await.is_empty());
+    assert_eq!(db.lists_differ().await, [(0, 0); 2]);
     assert_eq!(
         marked(&db).await,
         marks(
@@ -3551,7 +3544,7 @@ async fn copies_rows(db: &TempDb) -> Vec<String> {
 // Property: `--kinds 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
 // no content and keeps its tags, signature, `content_len` and `insert_day`; kind 1 and the copies are as before; its plan
 // names `full → lean`, 12 rows in 4 partitions, and changes nothing. Then `--to meta` takes them from `lean` to `meta`
-// (none of the tags `t` and `e`, a signature of zeros) and queues the rebuild of `tags`; a third run finds
+// (none of the tags `t` and `e`, a signature of zeros) and out of the lists of those tags; a third run finds
 // nothing to rewrite and writes no row. Each run marks the partitions of `events` that it rewrote. Source of truth:
 // docs/spec/data.md#levels (the columns of each level), docs/spec/data.md#prune (insert, then delete; same `insert_day`),
 // the rows read before the prunes.
@@ -3603,9 +3596,10 @@ async fn level_rewrites_in_place() {
     let meta = to(Poorer::Meta, Level::Skip);
     let doc = confirmed(db.store(), meta.clone()).await;
     assert_eq!(
-        (doc.rows, doc.kinds[0].from.clone(), doc.rebuilds.clone()),
-        (12, vec!["lean".to_owned()], vec!["rebuild:tags".to_owned()])
+        (doc.rows, doc.kinds[0].from.clone(), doc.rebuilds.len()),
+        (12, vec!["lean".to_owned()], 0)
     );
+    assert_eq!(db.lists_differ().await, [(0, 0); 2]);
     let want: Vec<Body> = before.iter().map(|b| at("meta", b)).collect();
     assert_eq!(bodies(&db).await, want);
     assert_eq!(confirmed(db.store(), meta).await.kinds[0].id, None);

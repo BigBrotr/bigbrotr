@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::sync::set_of;
 use super::{Client, common, start, trust};
 use crate::record::fixture::{id_of, quote};
-use crate::record::{ALL, INS, acknowledge, database, done, rebuild, rebuild_day, run};
+use crate::record::{INS, acknowledge, database, done, rebuild, rebuild_day, run};
 
 /// The last closed day, and the first second of the day after it, 2026-12-01.
 const CLOSED: i32 = INS;
@@ -157,7 +157,7 @@ async fn world(versions: &[Version]) -> TempDb {
     let db = database().await;
     insert(&db, versions).await;
     for day in [CLOSED, CLOSED + 1] {
-        rebuild_day(&db, &ALL, day).await;
+        rebuild_day(&db, day).await;
     }
     run(
         &db,
@@ -391,7 +391,7 @@ async fn a_version_that_is_being_stored_replaces_the_old_one() {
                 }
             }
         }
-        rebuild_day(&db, &ALL, CLOSED + 1).await;
+        rebuild_day(&db, CLOSED + 1).await;
         acknowledge(&db, &[EPOCH]).await;
     }
 }
@@ -426,7 +426,7 @@ async fn a_list_of_people_takes_the_statements_of_one() {
         &of(PEOPLE / 3, &format!("{TODAY} + number"), CLOSED + 1),
     )
     .await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     let newest: HashMap<String, String> = db
         .clickhouse()
         .query("SELECT lower(hex(pubkey)), lower(hex(argMax(id, created_at))) FROM events GROUP BY pubkey")

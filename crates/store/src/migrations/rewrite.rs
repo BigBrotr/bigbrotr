@@ -22,7 +22,7 @@ use crate::pg::Again;
 use crate::pg::rows::job::{self, Newest, State};
 use crate::{Error, Store, ch_error};
 
-/// The partition in a statement of a rewrite: `ALTER TABLE tags MATERIALIZE COLUMN v IN PARTITION ID {partition:String}`.
+/// The partition in a statement of a rewrite: `ALTER TABLE lists MATERIALIZE COLUMN v IN PARTITION ID {partition:String}`.
 pub const PARTITION: &str = "{partition:String}";
 /// The kind of the query id of a rewrite, so `bulk::cancel` finds an `OPTIMIZE` and the wait for a mutation.
 const BULK: &str = "rewrite";
@@ -470,9 +470,9 @@ mod tests {
             sql,
         };
         let sql = "-- heavy\nALTER TABLE online_part ADD COLUMN x UInt8;\n-- rewrite\n\
-                   -- ALTER TABLE comment\nALTER TABLE bigbrotr.tags MATERIALIZE COLUMN v;\n\
-                   alter table `events` UPDATE x = 1 WHERE 1;\nOPTIMIZE TABLE tags FINAL;\nSELECT 1";
-        assert_eq!(file(sql).rewritten(), ["tags", "events"]);
+                   -- ALTER TABLE comment\nALTER TABLE bigbrotr.lists MATERIALIZE COLUMN v;\n\
+                   alter table `events` UPDATE x = 1 WHERE 1;\nOPTIMIZE TABLE lists FINAL;\nSELECT 1";
+        assert_eq!(file(sql).rewritten(), ["lists", "events"]);
         assert!(
             file("-- online\nALTER TABLE t DELETE WHERE 1")
                 .rewritten()
@@ -507,13 +507,13 @@ mod tests {
         let all = [
             p("events", "202501"),
             p("events", "202503"),
-            p("tags", "202501"),
+            p("lists", "202501"),
         ];
         assert_eq!(at(None).left(&all), all);
         assert_eq!(at(Some(("events", "202501"))).left(&all), &all[1..]);
         assert_eq!(at(Some(("events", "202502"))).left(&all), &all[1..]);
         assert_eq!(at(Some(("events", "202503"))).left(&all), &all[2..]);
-        assert_eq!(at(Some(("tags", "202501"))).left(&all), []);
+        assert_eq!(at(Some(("lists", "202501"))).left(&all), []);
         assert_eq!(at(None).left(&[]), []);
     }
 }

@@ -26,21 +26,12 @@ text_enum! {
     Locator {
         Lists = "lists",
         Ids = "ids",
-        Tags = "tags",
-        ByTime = "by_time",
-        ByAuthor = "by_author",
         ByArrival = "by_arrival",
     }
 }
 
-/// The locators that an epoch writes with its bodies (`lists`) and after them. `by_arrival` is written before them.
-pub const LOCATORS: [Locator; 5] = [
-    Locator::Lists,
-    Locator::Ids,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
-];
+/// The locators that an epoch writes with its bodies (`lists`) and after them (`ids`). `by_arrival` is written before them.
+pub const LOCATORS: [Locator; 2] = [Locator::Lists, Locator::Ids];
 
 /// The first `bytes` bytes of the pubkey or the id `of`, as the locators hold them: each statement that makes a short key
 /// has it from here. `substring` gives a `String`, and a `FixedString` column that ends in a zero byte is not found among
@@ -244,7 +235,7 @@ mod tests {
     /// A look after a rebuild that wrote its state at the second `at`.
     fn look(rebuild: Option<(State, u64)>) -> Look {
         Look {
-            locator: Locator::Tags,
+            locator: Locator::Lists,
             unfinished: Unfinished {
                 open: vec![7, 9],
                 journaled: Vec::new(),
@@ -279,7 +270,7 @@ mod tests {
             (None, ended),
         ] {
             let gap = Err(Incomplete {
-                locator: Locator::Tags,
+                locator: Locator::Lists,
                 progress: Some(0),
             });
             let (before, later) = (look(before), look(later));

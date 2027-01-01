@@ -346,7 +346,8 @@ pub struct RelayDoc {
     /// The failed checks of the last 24 h of a relay that is `up`; null with none.
     pub failing: Option<Failing>,
     // docs/spec/census.md#seen-by.
-    /// Of a relay that is `down`: the other monitors that saw it up in the last 24 h. Null for any other relay.
+    /// Of a relay that is `down`: the other monitors that saw it up in the last 24 h. Null for any other relay, and, with
+    /// `not_measured` in `missing`, while the table that leads to their events is made again.
     pub seen_up_by: Option<u64>,
     /// This installation collects events from the relay.
     pub collected: bool,

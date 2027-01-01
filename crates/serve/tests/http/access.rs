@@ -33,7 +33,7 @@ use crate::common::{
     Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
     send_from, start, visitor,
 };
-use crate::record::{ALL, INS, database, done, rebuild, run};
+use crate::record::{INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R};
 
 /// The header of a token.
@@ -407,7 +407,7 @@ async fn paid_relays() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     for table in [
         "author_counts",
         "author_kind",
@@ -825,7 +825,7 @@ async fn public_serves_the_record() {
         rows.join(", ")
     );
     run(&db, &sql).await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     let api = Routes::default()
         .public(__path_list, list)
         .public(__path_by_id, by_id);

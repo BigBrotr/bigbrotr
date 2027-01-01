@@ -67,7 +67,7 @@ pub struct LooksAt {
     /// It looks for relays by itself; the others come from a file or from a command.
     pub finds_relays: bool,
     pub relays_from_file: u64,
-    /// The first ones, and how many.
+    /// The first ones, and how many: `null` when they were not read in time.
     pub excluded: List<String>,
     /// Unix seconds; `null` for the first event of each relay.
     pub reads_back_to: Option<u64>,
@@ -403,6 +403,8 @@ fn looks_at(i: &Installation) -> Section {
             .total
             .map(|n| quiet(say::many(n, "relay", "relays")));
         facts.push(Fact::new("Excluded", excluded).more(all.into_iter().collect::<Line>()));
+    } else if l.excluded.total.is_none() {
+        facts.push(Fact::new("Excluded", quiet("No data")));
     }
     facts.extend(
         l.memory_limit

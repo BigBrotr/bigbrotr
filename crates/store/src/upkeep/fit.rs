@@ -19,8 +19,7 @@ use crate::upkeep::{Turn, Waits};
 use crate::{Error, Store, ch_error};
 
 /// The tables that lead to an event, each with the kind and the time of it and with no partition by month.
-pub(crate) const INDEXES: [&str; 6] =
-    ["ids", "lists", "tags", "by_time", "by_author", "by_arrival"];
+pub(crate) const INDEXES: [&str; 3] = ["ids", "lists", "by_arrival"];
 /// The tables of a month, the copies first.
 const RECORD: [&str; 2] = ["copy_changes", "events"];
 /// The kind of the query ids of these statements, by which `bulk::cancel` finds them.

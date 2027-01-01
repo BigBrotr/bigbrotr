@@ -824,7 +824,7 @@ SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e
 FROM page AS e
 ORDER BY created_at DESC, id
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events of {author} of the kinds {kinds}, newest first, as bb.events; kinds = [] gives every kind, through by_author.';
+COMMENT 'The events of {author} of the kinds {kinds}, newest first, as bb.events; kinds = [] gives every kind, through the list of the author.';
 
 CREATE OR REPLACE VIEW bb.feed (
   id          String                                       COMMENT 'Event id, lower-case hex.',

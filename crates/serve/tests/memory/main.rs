@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::own_events::Publication;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::future::join_all;
 use futures_util::{SinkExt, StreamExt};
-use record::{A1, ALL, INS, T0, acknowledge, arrive, database, rebuild, run};
+use record::{A1, INS, T0, acknowledge, arrive, database, rebuild, run};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
@@ -193,7 +193,7 @@ async fn floor_set() -> TempDb {
     run(&db, &copies).await;
     let winners = "INSERT INTO current SELECT kind, pubkey, tags[1][2], (created_at, bitNot(id)), 2 FROM events";
     run(&db, winners).await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     db
 }
 

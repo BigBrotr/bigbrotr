@@ -100,20 +100,13 @@ pub(crate) async fn record(db: &TempDb) {
 
 /// The rows that `tbl` must hold for the rows of `events` that `filter` keeps, each as text, built here from
 /// docs/spec/data.md#locators: the prefixes of the id and the pubkey, for `lists` the pubkey, the kind, the address and
-/// each row of `tags`, for `tags` each tag of at least two elements
-/// whose name is one letter a to z or A to Z, and for `by_arrival` the last epoch of
+/// each tag of at least two elements whose name is one letter a to z or A to Z, and for `by_arrival` the last epoch of
 /// `batch` with the insert day of the event, or the last one of all.
 pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSet<String> {
     let sql = match tbl {
         Locator::Ids => format!(
             "SELECT DISTINCT concat(hex(left(id, 8)), '/', toString(created_at), '/', toString(kind), '/', \
              hex(left(pubkey, 4))) FROM events WHERE {filter}"
-        ),
-        Locator::Tags => format!(
-            "SELECT DISTINCT concat(t[1], '/', t[2], '/', toString(created_at), '/', toString(kind), '/', \
-             hex(left(pubkey, 4)), '/', hex(left(id, 4))) FROM events \
-             ARRAY JOIN arrayFilter(t -> length(t) > 1 AND length(t[1]) = 1 \
-               AND ((t[1] >= 'a' AND t[1] <= 'z') OR (t[1] >= 'A' AND t[1] <= 'Z')), tags) AS t WHERE {filter}"
         ),
         Locator::Lists => format!(
             "SELECT DISTINCT concat(l.1, '/', hex(l.2), '/', toString(created_at), '/', toString(kind), '/', \
@@ -122,14 +115,6 @@ pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSe
                if(kind >= 30000 AND kind < 40000 AND NOT arrayExists(t -> t[1] = 'd', tags), [('d', '')], []), \
                arrayMap(t -> (t[1], t[2]), arrayFilter(t -> length(t) > 1 AND length(t[1]) = 1 \
                  AND ((t[1] >= 'a' AND t[1] <= 'z') OR (t[1] >= 'A' AND t[1] <= 'Z')), tags))) AS l WHERE {filter}"
-        ),
-        Locator::ByTime => format!(
-            "SELECT DISTINCT concat(toString(kind), '/', toString(created_at), '/', hex(left(id, 8)), '/', \
-             hex(left(pubkey, 4))) FROM events WHERE {filter}"
-        ),
-        Locator::ByAuthor => format!(
-            "SELECT DISTINCT concat(hex(left(pubkey, 8)), '/', toString(created_at), '/', toString(kind), '/', \
-             hex(left(id, 8))) FROM events WHERE {filter}"
         ),
         Locator::ByArrival => return arrivals(db, filter).await,
     };
@@ -175,19 +160,9 @@ pub(crate) async fn actual(db: &TempDb, tbl: Locator) -> BTreeSet<String> {
         Locator::Ids => {
             "concat(hex(id8), '/', toString(created_at), '/', toString(kind), '/', hex(pk4))"
         }
-        Locator::Tags => {
-            "concat(toString(name), '/', value, '/', toString(created_at), '/', toString(kind), '/', hex(pk4), '/', \
-             hex(id4))"
-        }
         Locator::Lists => {
             "concat(toString(name), '/', hex(value), '/', toString(created_at), '/', toString(kind), '/', hex(pk4), '/', \
              hex(id4))"
-        }
-        Locator::ByTime => {
-            "concat(toString(kind), '/', toString(created_at), '/', hex(id8), '/', hex(pk4))"
-        }
-        Locator::ByAuthor => {
-            "concat(hex(pk8), '/', toString(created_at), '/', toString(kind), '/', hex(id8))"
         }
         Locator::ByArrival => {
             "concat(toString(epoch), '/', hex(id8), '/', toString(kind), '/', toString(created_at), '/', hex(pk4))"
@@ -359,25 +334,26 @@ async fn locator_equals_events() {
         assert_eq!(states(&db, tbl).await, ok("ok"), "{tbl:?}");
         assert_eq!(jobs(&db, tbl).await, ["done"], "{tbl:?}");
     }
-    // The edges: the tags of the edge row are p/x, T/w and p/'' and t/u; of the meta row d/k.
-    let tags = actual(&db, Locator::Tags).await;
-    let edge: Vec<&String> = tags
+    // The edges: the tags of the edge row are p/x, T/w and p/'' and t/u; of the meta row d/k. Each has its pubkey and its
+    // kind beside them.
+    let lists = actual(&db, Locator::Lists).await;
+    let edge: Vec<&String> = lists
         .iter()
         .filter(|t| t.ends_with("/1/1E1E1E1E/E1E1E1E1"))
         .collect();
-    assert_eq!(edge.len(), 4, "{edge:?}");
-    let meta: Vec<&String> = tags
+    assert_eq!(edge.len(), 6, "{edge:?}");
+    let meta: Vec<&String> = lists
         .iter()
         .filter(|t| t.contains("/30007/1D1D1D1D/"))
         .collect();
-    assert_eq!(meta.len(), 1, "{meta:?}");
-    assert!(meta[0].starts_with("d/k/"), "{meta:?}");
+    assert_eq!(meta.len(), 3, "{meta:?}");
+    assert!(meta.iter().any(|t| t.starts_with("d/6B/")), "{meta:?}");
 }
 
-// Property: a month of `tags` whose insert does not fit the memory of a job is cut by id, and the locator gets the same
+// Property: a month of `lists` whose insert does not fit the memory of a job is cut by id, and the locator gets the same
 // rows. Source of truth: the rows of the rebuild with no such limit, and the codes in `system.query_log`.
 #[tokio::test]
-async fn a_month_of_tags_that_does_not_fit_is_cut() {
+async fn a_month_of_lists_that_does_not_fit_is_cut() {
     let db = TempDb::new().await;
     let events = format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, insert_day) \
@@ -389,29 +365,28 @@ async fn a_month_of_tags_that_does_not_fit_is_cut() {
     );
     db.clickhouse().query(&events).execute().await.unwrap();
     let rows = async || -> (u64, u64) {
-        let sql = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        let sql = "SELECT count(), sum(cityHash64(*)) FROM lists FINAL";
         db.clickhouse().query(sql).fetch_one().await.unwrap()
     };
-    rebuild_on(db.store(), Locator::Tags, Hooks::default()).await;
+    rebuild_on(db.store(), Locator::Lists, Hooks::default()).await;
     let whole = rows().await;
-    assert_eq!(whole.0, 800_000);
+    assert_eq!(whole.0, 880_000);
 
     let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
     let store = db.store_limited(small).await;
-    rebuild_on(&store, Locator::Tags, Hooks::default()).await;
+    rebuild_on(&store, Locator::Lists, Hooks::default()).await;
     assert_eq!(rows().await, whole);
     let refused = "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
                    AND exception_code IN (241, 734) AND match(query_id, '^bulk:[^:]+:rebuild[.]')";
     assert!(!db.query_log::<i32>(refused, 1).await.is_empty());
 }
 
-// rebuild::tags_reads_winner. Property: after `--marked --to meta` a rebuild of `tags` leaves of a lowered event the
-// row of its
-// `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in `events`; the
-// rows of every other event stay. Source of truth: docs/spec/data.md#marked-gone and #levels, and the events written
+// rebuild::lists_read_the_winner. Property: after `--marked --to meta` a rebuild of `lists` leaves of the tags of a
+// lowered event its `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in
+// `events`; its pubkey and its kind stay, and so do the rows of every other event. Source of truth: docs/spec/data.md#marked-gone and #levels, and the events written
 // here.
 #[tokio::test]
-async fn tags_reads_winner() {
+async fn lists_read_the_winner() {
     let db = TempDb::new().await;
     let event = |n: u64, kind: u16| {
         let tags = [["d", "name"], ["t", "topic"], ["p", "aa"]];
@@ -427,17 +402,18 @@ async fn tags_reads_winner() {
     db.lower_to(&[events[0].id, events[1].id], Poorer::Meta)
         .await;
     let rows = async || -> Vec<(u16, u64, String)> {
-        let sql = "SELECT kind, created_at, arrayStringConcat(arraySort(groupUniqArray(toString(name))), '') FROM tags \
+        let sql = "SELECT kind, created_at, arrayStringConcat(arraySort(groupUniqArray(toString(name))), '') FROM lists \
                    GROUP BY kind, created_at ORDER BY created_at";
         db.clickhouse().query(sql).fetch_all().await.unwrap()
     };
     let of = |e: &Event, names: &str| (e.kind.0, e.created_at, names.to_owned());
-    assert_eq!(rows().await, events.each_ref().map(|e| of(e, "dpt")));
-    rebuild_on(db.store(), Locator::Tags, Hooks::default()).await;
+    assert_eq!(rows().await, events.each_ref().map(|e| of(e, ".:dpt")));
+    rebuild_on(db.store(), Locator::Lists, Hooks::default()).await;
     let want = [
-        of(&events[0], "d"),
-        of(&events[2], "dpt"),
-        of(&events[3], "dpt"),
+        of(&events[0], ".:d"),
+        of(&events[1], ".:"),
+        of(&events[2], ".:dpt"),
+        of(&events[3], ".:dpt"),
     ];
     assert_eq!(rows().await, want);
 }
@@ -451,21 +427,20 @@ async fn lacking_names_each_open_locator() {
     let lacking = async || rebuild::lacking(db.store()).await.unwrap();
     let write = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
     write(
-        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('canon', 'queued'), \
+        "INSERT INTO job (name, state) VALUES ('rebuild:lists', 'queued'), ('canon', 'queued'), \
            ('rebuild:deletion', 'queued'), ('rebuild:ids', 'running'); \
-         UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:ids'); \
+         UPDATE job SET state = 'done' WHERE name IN ('rebuild:lists', 'rebuild:ids'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
            VALUES ('ids', 0, 1, 0, 0, 'ok', now()), ('deletion', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, []);
-    write("INSERT INTO job (name, state) VALUES ('rebuild:by_time', 'queued')").await;
-    assert_eq!(lacking().await, [Locator::ByTime]);
+    write("INSERT INTO job (name, state) VALUES ('rebuild:by_arrival', 'queued')").await;
+    assert_eq!(lacking().await, [Locator::ByArrival]);
     write(
-        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:ids', 'queued'); \
+        "INSERT INTO job (name, state) VALUES ('rebuild:lists', 'running'), ('rebuild:ids', 'queued'); \
          INSERT INTO derived (tbl, done_insert_day, epoch, map_version, rolled, state, updated) \
-           VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now()), \
-             ('by_arrival', 0, 1, 0, 0, 'rebuilding', now()), ('lists', 0, 1, 0, 0, 'rebuilding', now())",
+           VALUES ('by_arrival', 0, 1, 0, 0, 'failed', now()), ('lists', 0, 1, 0, 0, 'rebuilding', now())",
     )
     .await;
     assert_eq!(lacking().await, REBUILT);
@@ -482,7 +457,7 @@ async fn rebuild_restarts_after_a_kill() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::ByAuthor;
+    let tbl = Locator::Ids;
     let busy = AtomicBool::new(false);
     let second = async {
         let before = actual(&db, tbl).await;
@@ -524,7 +499,7 @@ async fn a_locator_ends_with_its_row() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::ByAuthor;
+    let tbl = Locator::Ids;
     let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
                     $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
                   CREATE TRIGGER refuse BEFORE UPDATE ON job FOR EACH ROW \
@@ -847,7 +822,7 @@ async fn rebuild_survives_a_stop_of_the_engine() {
     lock_free(&db, tbl).await;
     let own = db
         .clickhouse_as(&user)
-        .query("TRUNCATE TABLE by_time")
+        .query("TRUNCATE TABLE lists")
         .execute()
         .await;
     let done = with_go_ahead(&db, &collect, rebuild_on(&limited, tbl, Hooks::default())).await;
@@ -903,7 +878,7 @@ async fn rebuild_waits_for_the_go_ahead() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::Tags;
+    let tbl = Locator::Lists;
     let held = Held::new(&db, &collect, Disk::History, Bulk::Days).await;
     let paused = AtomicBool::new(false);
     let waited = async {
@@ -936,7 +911,7 @@ async fn a_rebuild_of_the_worker_ends_at_the_history_guard() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::Tags;
+    let tbl = Locator::Lists;
     let mut done = |_: &MonthDone| {};
     let mut run = async || rebuild::run_by_worker(db.store(), tbl, ROOM, &mut done).await;
     let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
@@ -968,7 +943,7 @@ async fn rebuild_as_the_sql_users() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
     record(&db).await;
-    let tbl = Locator::ByTime;
+    let tbl = Locator::Ids;
     let rows = actual(&db, tbl).await;
     let store = db.store_as("census").await;
     let census = with_go_ahead(&db, &lock, rebuild::run(&store, tbl, ROOM, &mut |_| {})).await;

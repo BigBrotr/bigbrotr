@@ -692,7 +692,7 @@ mod tests {
         };
         assert!(taken.is_loss(Some(&on_disk)));
         // The table had no part at all when its last sync ended.
-        assert!(!part(Some(1)).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
+        assert!(!part(Some(1)).is_loss(Some(&Blocks([("lists".to_owned(), 7)].into()))));
     }
 
     // Property: the boot id of this host reads as one line with no space around it. Source of truth: the kernel file

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::auth::URL;
 use super::{Client, common, start, trust};
 use crate::record::fixture::quote;
-use crate::record::{ALL, INS, T0, database, rebuild, run};
+use crate::record::{INS, T0, database, rebuild, run};
 
 /// The key of the monitor.
 pub(crate) const MONITOR: u8 = 0x5a;
@@ -80,7 +80,7 @@ pub(crate) async fn store(db: &TempDb, events: &[&Event]) {
         );
         run(db, &sql).await;
     }
-    rebuild(db, &ALL).await;
+    rebuild(db).await;
 }
 
 /// The relay at `URL` of a public installation that stores `kinds`, whose census signs or not.

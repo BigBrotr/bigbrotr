@@ -13,7 +13,7 @@ use bigbrotr_query::{Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{A1, ALL, ANSWER, INS, T0, anonymous, database, rebuild, run};
+use common::{A1, ANSWER, INS, T0, anonymous, database, rebuild, run};
 
 /// The counts up to 2026-11-30, a Monday, by the numbers 4 and 7; 8 did not get to its end.
 async fn record() -> TempDb {
@@ -99,7 +99,7 @@ async fn record() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     db.postgres()
         .batch_execute(
             "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE SELECT n, n || '.example', 'clearnet' FROM generate_series(1, 2) n; \

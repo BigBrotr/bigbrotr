@@ -192,7 +192,7 @@ impl Blocks {
                 .filter(|key| stored.contains(&key.id.0))
                 .collect();
             if self.has_bodies {
-                rebuild::of_bodies(door, &keys).await?;
+                rebuild::ids_of_bodies(door, &keys).await?;
                 arrivals(door, block.epoch, &keys).await?;
             } else {
                 bodies(door, &keys).await?;

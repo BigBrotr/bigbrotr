@@ -26,19 +26,18 @@ mod chain {
 
     use super::*;
 
-    // The whole chain: hosts and checks, by_arrival before the bodies, by_time and by_author beside the other locators,
+    // The whole chain: hosts and checks, by_arrival before the bodies,
     // and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_core::relay_check::{Answer, State};
     use bigbrotr_core::relay_fact::FactName;
     use bigbrotr_store::chain::Item;
-    use bigbrotr_store::locator::Locator as Loc;
     use bigbrotr_store::pg::rows::relay_fact::Fact;
     use bigbrotr_store::writer::{CheckKind, CheckRow, Hot, OpenedFor, RelayCheck, UnsureBodies};
 
     /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
-    const CHAIN_STEPS: [&str; 14] = [
+    const CHAIN_STEPS: [&str; 11] = [
         "hosts",
         "relay_urls",
         "by_arrival",
@@ -48,9 +47,6 @@ mod chain {
         "relay_checks",
         "relay_facts",
         "ids",
-        "tags",
-        "by_time",
-        "by_author",
         "readings",
         "batch",
     ];
@@ -146,7 +142,7 @@ mod chain {
     /// neither is compared.
     async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
         let mut out = Vec::new();
-        for table in &CHAIN_STEPS[..13] {
+        for table in &CHAIN_STEPS[..10] {
             let columns = if *table == "relay_urls" {
                 "* EXCEPT (discovered_at)"
             } else {
@@ -214,7 +210,7 @@ mod chain {
         const RELAYS: usize = 3;
         let (db, twin) = tokio::join!(TempDb::without_fsync(), TempDb::without_fsync());
         for pair in [&db, &twin] {
-            for table in &CHAIN_STEPS[..13] {
+            for table in &CHAIN_STEPS[..10] {
                 let sql = format!("SYSTEM STOP MERGES {table}");
                 pair.clickhouse().query(&sql).execute().await.unwrap();
             }
@@ -374,8 +370,8 @@ mod chain {
 
     // Property: over 200 random epochs (new bodies and richer rows of stored ids, on 6 insert days, a right revoked at
     // a random step), every `events` row has its row in each locator, and no locator has a row of an event that `events`
-    // does not hold: the `ANTI JOIN` of `events` and `by_time` (and `by_author`, `ids`) is empty on both sides. Source of truth: the rows read by SQL and
-    // the locator rules of docs/spec/data.md#locators (every body row, a richer one included).
+    // does not hold: the `ANTI JOIN` of `events` with `ids` and with two lists of each event is empty on both sides.
+    // Source of truth: the rows read by SQL and the locator rules of docs/spec/data.md#locators (every body row, a richer one included).
     #[test]
     fn locators_cover_every_body() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -437,30 +433,26 @@ mod chain {
             )
             .await;
             assert!(zero_end > 0, "no id8 that ends in a zero byte");
-            let (id8, pk8) = (
-                "toFixedString(substring(e.id, 1, 8), 8)",
-                "toFixedString(substring(e.pubkey, 1, 8), 8)",
-            );
+            let of_lists = |name: &str, value: &str| {
+                let on = format!(
+                    "{value} = l.value AND l.id4 = toFixedString(substring(e.id, 1, 4), 4)"
+                );
+                (format!("(SELECT * FROM lists WHERE name = '{name}')"), on)
+            };
             for (table, on) in [
                 (
-                    Loc::Ids,
-                    format!("l.id8 = {id8} AND l.created_at = e.created_at"),
+                    "ids".to_owned(),
+                    "l.id8 = toFixedString(substring(e.id, 1, 8), 8)".to_owned(),
                 ),
-                (
-                    Loc::ByTime,
-                    format!("l.kind = e.kind AND l.created_at = e.created_at AND l.id8 = {id8}"),
-                ),
-                (
-                    Loc::ByAuthor,
-                    format!("l.pk8 = {pk8} AND l.created_at = e.created_at AND l.id8 = {id8}"),
-                ),
+                of_lists(":", "toString(e.kind)"),
+                of_lists(".", "substring(e.pubkey, 1, 8)"),
             ] {
                 for side in ["LEFT", "RIGHT"] {
                     let apart = format!(
-                        "SELECT count() FROM events AS e {side} ANTI JOIN {} AS l ON {on}",
-                        table.as_str()
+                        "SELECT count() FROM events AS e {side} ANTI JOIN {table} AS l \
+                         ON {on} AND l.created_at = e.created_at"
                     );
-                    assert_eq!(ch_count(&db, &apart).await, 0, "{side}, {}", table.as_str());
+                    assert_eq!(ch_count(&db, &apart).await, 0, "{side}, {table}");
                 }
             }
         });
@@ -610,11 +602,11 @@ mod chain {
         assert_eq!(counted().await, [(5, 3), (7, 1), (62, 1)]);
     }
 
-    /// The rows of an id in `events` and in `tags` as `columns` of each, in order.
-    async fn body_rows(db: &TempDb, e: &Event, events: &str, tags: &str) -> Vec<String> {
+    /// The rows of an id in `events` and in the lists of its tags as `columns` of each, in order.
+    async fn body_rows(db: &TempDb, e: &Event, events: &str, lists: &str) -> Vec<String> {
         let sql = format!(
             "SELECT * FROM (SELECT {events} WHERE id = unhex(?) UNION ALL \
-             SELECT {tags} WHERE id4 = unhex(?)) ORDER BY ALL"
+             SELECT {lists} WHERE id4 = unhex(?) AND name = 'e') ORDER BY ALL"
         );
         let id = id_hex(e);
         let rows = db.clickhouse().query(&sql).bind(&id).bind(&id[..8]);
@@ -622,7 +614,7 @@ mod chain {
     }
 
     // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in `events`, and its rows in
-    // `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
+    // `lists`, at any level, also when the stored rows wait for a merge and when the id was made richer
     // before; at the stored level or below it, or of a lowered row, it changes no stored value. It is a richer row when
     // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
     // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
@@ -663,7 +655,7 @@ mod chain {
         testkit::seal(&mut first, SEAL_MS, W_MS);
         w.commit(&first).await.unwrap();
         // The id 5 as a prune leaves it.
-        for (table, key) in [("events", "id"), ("tags", "id4")] {
+        for (table, key) in [("events", "id"), ("lists", "id4")] {
             admin(
                 &db,
                 &format!(
@@ -678,7 +670,7 @@ mod chain {
         stop_merges(&db).await;
         let kept = async |e: &Event| {
             let row = "hex(toString(tuple(*, ver))) FROM events FINAL";
-            body_rows(&db, e, row, "hex(toString(tuple(*))) FROM tags FINAL").await
+            body_rows(&db, e, row, "hex(toString(tuple(*))) FROM lists FINAL").await
         };
         let unchanged = [&ev[2], &ev[3], &ev[9]];
         let mut before = Vec::new();
@@ -736,7 +728,7 @@ mod chain {
             .enumerate()
             {
                 let days = "DISTINCT toString(insert_day) FROM events";
-                let tags = "DISTINCT concat(toString(name), ' ', value) FROM tags";
+                let tags = "DISTINCT concat(toString(name), ' ', value) FROM lists";
                 let day = day.to_string();
                 assert_eq!(
                     body_rows(&db, &ev[i], days, tags).await,
@@ -744,13 +736,13 @@ mod chain {
                     "id {i}, merged: {merged}"
                 );
                 let row = "concat(toString(level), ' ', toString(insert_day)) FROM events FINAL";
-                let kept = body_rows(&db, &ev[i], row, "'' FROM tags").await;
+                let kept = body_rows(&db, &ev[i], row, "'' FROM lists").await;
                 assert_eq!(kept.last(), Some(&format!("{level} {day}")), "id {i}");
             }
             for (e, before) in unchanged.into_iter().zip(&before) {
                 assert_eq!(&kept(e).await, before, "merged: {merged}");
             }
-            for table in ["events", "tags"] {
+            for table in ["events", "lists"] {
                 admin(&db, &format!("SYSTEM START MERGES {table}")).await;
                 admin(&db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
             }
@@ -842,7 +834,7 @@ mod chain {
                 repeated: 0,
             };
             assert_eq!(ack.unsure, want, "epoch {n}");
-            for table in ["events", "by_arrival", "ids", "by_time", "by_author"] {
+            for table in ["events", "by_arrival", "ids"] {
                 let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
                 assert_eq!(rows, bodies, "{table} after epoch {n}");
             }
@@ -1286,12 +1278,9 @@ mod chain {
         }
         assert!(!epoch.is_finished());
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 3);
-        for table in ["ids", "by_time", "by_author"] {
-            let bodies = format!(
-                "SELECT count() FROM {table} WHERE id8 IN (SELECT substring(id, 1, 8) FROM events)"
-            );
-            assert!(ch_count(&db, &bodies).await >= 30, "{table}");
-        }
+        let bodies =
+            "SELECT count() FROM events WHERE substring(id, 1, 8) IN (SELECT id8 FROM ids)";
+        assert!(ch_count(&db, bodies).await >= 30);
         release.send(()).unwrap();
         epoch.await.unwrap().unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
@@ -1318,15 +1307,12 @@ mod chain {
             tables,
             BTreeSet::from([
                 "by_arrival",
-                "by_author",
-                "by_time",
                 "events",
                 "hosts",
                 "ids",
                 "copy_changes",
                 "readings",
-                "relay_urls",
-                "tags"
+                "relay_urls"
             ])
         );
     }

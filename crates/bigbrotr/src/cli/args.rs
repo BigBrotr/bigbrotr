@@ -355,7 +355,7 @@ pub(crate) struct UpgradeArgs {
 /// `rebuild <table>`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct RebuildArgs {
-    /// A locator: ids, tags, by_time or by_author
+    /// A table that leads to the events: lists, ids or by_arrival
     pub(crate) table: String,
 }
 

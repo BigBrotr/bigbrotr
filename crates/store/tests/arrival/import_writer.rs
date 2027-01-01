@@ -382,7 +382,7 @@ async fn a_failed_sync_sends_the_block_again() {
             Ok(())
         });
         let bodies = ["events", "by_arrival"];
-        let speak = ["copy_changes", "ids", "by_time", "by_author"];
+        let speak = ["copy_changes", "ids"];
         for table in bodies.iter().chain(&speak).chain(&["relay_urls"]) {
             let stop = format!("SYSTEM STOP MERGES {table}");
             db.clickhouse().query(&stop).execute().await.unwrap();
@@ -583,7 +583,7 @@ async fn ids() {
     assert_ne!(a.unwrap().epoch, b.unwrap().epoch);
     assert!(!db.store().import_stopped(RUN).await.unwrap());
     // The copies of the host and the relay once, then for each block the arrivals, one month of bodies, the copies and
-    // the four other locators.
+    // `ids`.
     let sent: Vec<(String, String)> = db
         .query_log(
             &format!(
@@ -591,10 +591,10 @@ async fn ids() {
                  AND query_kind = 'Insert' AND type != 'QueryStart' AND startsWith(query_id, 'import:{}:7:') ORDER BY query_id",
                 db.name()
             ),
-            16,
+            10,
         )
         .await;
-    assert_eq!(sent.len(), 2 + 2 * 7);
+    assert_eq!(sent.len(), 2 + 2 * 4);
     let token = token(&db).await;
     let want: BTreeSet<(String, String)> = (0..sent.len())
         .map(|n| {
@@ -850,12 +850,7 @@ async fn block_is_an_epoch() {
     let tagged = "arrayExists(t -> length(t) > 1 AND match(t[1], '^[a-zA-Z]$'), tags)";
     let bodies = format!("SELECT count() FROM events WHERE {tagged}");
     assert!(ch_count(&db, &bodies).await > 0);
-    for (table, id, bodies) in [
-        ("ids", "id8", "1"),
-        ("by_time", "id8", "1"),
-        ("by_author", "id8", "1"),
-        ("tags", "id4", tagged),
-    ] {
+    for (table, id, bodies) in [("ids", "id8", "1"), ("lists", "id4", "1")] {
         let missing = format!(
             "SELECT count() FROM events WHERE {bodies} \
              AND substring(id, 1, {}) NOT IN (SELECT {id} FROM {table})",
@@ -998,16 +993,7 @@ async fn run_that_goes_on_writes_its_cut_block_whole() {
     let events = synthetic(6);
     let (cut, other) = events.split_at(4);
     let record = async |db: &TempDb| -> Vec<Vec<String>> {
-        let tables = [
-            "events",
-            "copy_changes",
-            "by_arrival",
-            "ids",
-            "tags",
-            "by_time",
-            "by_author",
-            "lists",
-        ];
+        let tables = ["events", "copy_changes", "by_arrival", "ids", "lists"];
         let mut record = Vec::new();
         for table in tables {
             let sql = format!("SELECT hex(toString(tuple(*))) FROM {table} FINAL ORDER BY 1");
@@ -1191,7 +1177,7 @@ async fn failed_release_hides_no_other() {
 }
 
 // Property: what the release of a cut block reads of the tags follows what the block held, not what others stored on its
-// day: with 20 events of more than 1 MB between the keys of its bodies, the statement that writes its `tags` rows reads less
+// day: with 20 events of more than 1 MB between the keys of its bodies, the statement that writes its `lists` rows reads less
 // than one of them. Source of truth: docs/spec/data.md#import, the events written here, `system.query_log`.
 #[tokio::test]
 async fn cut_block_reads_the_tags_of_its_own_bodies() {
@@ -1200,7 +1186,7 @@ async fn cut_block_reads_the_tags_of_its_own_bodies() {
     let role = db.store_as("collect").await;
     let events = small_events();
     let mut run = import(&db, &role).await;
-    refuse(&db, "tags").await;
+    refuse(&db, "lists").await;
     let cut = run
         .block(block(&events, relay), |_| Checkpoint::new())
         .await;
@@ -1208,8 +1194,11 @@ async fn cut_block_reads_the_tags_of_its_own_bodies() {
     large_neighbours(&db, &events[0]).await;
     drop(run);
     assert_eq!(released(&db).await.unwrap(), 1);
-    assert_eq!(ch_count(&db, "SELECT count() FROM tags").await, 4);
-    let read = read_for_tags(&db).await;
+    assert_eq!(
+        ch_count(&db, "SELECT count() FROM lists FINAL WHERE name = 't'").await,
+        4
+    );
+    let read = read_for_lists(&db).await;
     assert!(read < 1_000_000, "{read} bytes");
 }
 
@@ -1254,7 +1243,6 @@ async fn cut_block_gets_its_locators() {
     let cuts = std::iter::once(&LOCATORS[..]);
     for refused in cuts.chain(LOCATORS.each_ref().map(std::slice::from_ref)) {
         let (db, role, relay) = start().await;
-        canon_loader(&db).await;
         let mut run = import(&db, &role).await;
         for locator in refused {
             refuse(&db, locator.as_str()).await;
@@ -1308,6 +1296,9 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
          FROM numbers(50056)"
     );
     db.clickhouse().query(&own).execute().await.unwrap();
+    // These bodies came by SQL: a row of `lists` from here on is of the release.
+    let of_sql = "TRUNCATE TABLE lists";
+    db.clickhouse().query(of_sql).execute().await.unwrap();
     let mut keys: Vec<Key> = (0..50_056)
         .map(|n: u64| Key {
             kind: Kind(1),
@@ -1322,7 +1313,7 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
 
     let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
     let from = clock_us(&db).await;
-    let rows = "SELECT count() FROM by_time FINAL";
+    let rows = "SELECT count() FROM ids FINAL";
     let mut seen = Vec::new();
     let freed = loop {
         let freed = db.store().free_stopped_writers(now).await.unwrap();
@@ -1337,30 +1328,22 @@ async fn a_cut_block_is_released_in_slices_of_its_keys() {
     let (most, month, all) = marks_of_events(&db, from).await;
     assert!(most <= month && month < all / 2, "{most} {month} {all}");
 
-    // The bodies of the others came by SQL and have no locator row.
-    for (locator, key, of) in [
+    // The bodies of the others have no row.
+    for (locator, among, key, of) in [
         (
             "ids",
+            "1",
             "id8, created_at, kind, pk4",
             "substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4)",
         ),
         (
-            "by_time",
-            "kind, created_at, id8, pk4",
-            "kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4)",
-        ),
-        (
-            "by_author",
-            "pk8, created_at, kind, id8",
-            "substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8)",
-        ),
-        (
-            "tags",
+            "lists",
+            "name = 't'",
             "name, value, created_at, kind, pk4, id4",
             "'t', tags[1][2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
         ),
     ] {
-        let all = format!("SELECT count() FROM {locator} FINAL");
+        let all = format!("SELECT uniqExact({key}) FROM {locator} WHERE {among}");
         let lacks = format!(
             "SELECT count() FROM events FINAL WHERE insert_day != 1 AND ({of}) NOT IN (SELECT {key} FROM {locator})"
         );
@@ -1435,6 +1418,8 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
     }
     let stored = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active";
     assert_eq!(ch_count(&db, stored).await, 90);
+    // These bodies came by SQL: a row of `lists` from here on is of the release.
+    run("TRUNCATE TABLE lists".to_owned()).await;
 
     cut_block(&db, &named).await;
     let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
@@ -1443,9 +1428,7 @@ async fn a_cut_block_is_whole_whatever_the_parts() {
     for (locator, id, long) in [
         ("by_arrival", "id8", 16),
         ("ids", "id8", 16),
-        ("by_time", "id8", 16),
-        ("by_author", "id8", 16),
-        ("tags", "id4", 8),
+        ("lists", "id4", 8),
     ] {
         let found: Vec<String> = db
             .clickhouse()
@@ -1493,21 +1476,21 @@ async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
     let relay = relays(&db, 1).await[0];
     let role = db.store_as("collect").await;
     let mut run = import(&db, &role).await;
-    refuse(&db, "by_time").await;
+    refuse(&db, "ids").await;
     let cut = run
         .block(block(&synthetic(4), relay), |_| Checkpoint::new())
         .await;
     assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
     drop(run);
 
-    swallow(&db, "by_time").await;
+    swallow(&db, "ids").await;
     for _ in 0..2 {
         let freed = released(&db).await;
         assert!(
             matches!(
                 freed,
                 Err(Error::LocatorRows {
-                    table: "by_time",
+                    table: "ids",
                     lacks: 4
                 })
             ),
@@ -1515,10 +1498,10 @@ async fn a_block_whose_locator_lacks_a_row_keeps_its_number() {
         );
         assert_eq!(open_rows(&db).await.len(), 1);
     }
-    keep(&db, "by_time").await;
+    keep(&db, "ids").await;
     assert_eq!(released(&db).await.unwrap(), 1);
     assert_eq!(open_rows(&db).await, []);
-    assert_eq!(ch_count(&db, "SELECT count() FROM by_time").await, 4);
+    assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 4);
 }
 
 // Property: a block that was cut before its bodies names them and none is stored: `maintain` frees its number all the same, writes no locator row, and the walk goes on. Source of truth: the right on `events` that the test
@@ -1546,7 +1529,7 @@ async fn a_block_with_no_stored_body_is_released() {
     assert_eq!(open_rows(&db).await, []);
     let named = "SELECT count() FROM by_arrival FINAL";
     assert_eq!(ch_count(&db, named).await, 4);
-    for table in ["events", "ids", "by_time", "by_author"] {
+    for table in ["events", "ids"] {
         let rows = format!("SELECT count() FROM {table}");
         assert_eq!(ch_count(&db, &rows).await, 1, "{table}");
     }
@@ -1555,7 +1538,7 @@ async fn a_block_with_no_stored_body_is_released() {
 }
 
 // Property: a slice whose tags do not fit the memory of a job is cut, for the bodies that are written again and for the
-// rows of `tags`, and gets the same rows. Source of truth: the rows of the release with no such limit, and the codes in
+// rows of `lists`, and gets the same rows. Source of truth: the rows of the release with no such limit, and the codes in
 // `system.query_log`.
 #[tokio::test]
 async fn a_slice_of_tags_that_does_not_fit_is_cut() {
@@ -1575,20 +1558,20 @@ async fn a_slice_of_tags_that_does_not_fit_is_cut() {
         })
         .collect();
     let release = async |store: &Store| -> (u64, u64) {
-        run("TRUNCATE TABLE tags").await;
+        run("TRUNCATE TABLE lists").await;
         cut_block(&db, &keys).await;
         let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
         let freed = store.free_stopped_writers(now).await.unwrap();
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-        let rows = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        let rows = "SELECT count(), sum(cityHash64(*)) FROM lists FINAL";
         db.clickhouse().query(rows).fetch_one().await.unwrap()
     };
     let whole = release(db.store()).await;
-    assert_eq!(whole.0, 800_000);
+    assert_eq!(whole.0, 816_000);
     let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
     let small = db.store_limited(small).await;
     assert_eq!(release(&small).await, whole);
-    for table in ["events", "tags"] {
+    for table in ["events", "lists"] {
         let refused = format!(
             "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
              AND exception_code IN (241, 734) AND startsWith(query, 'INSERT INTO {table} ')"
@@ -2064,14 +2047,7 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
     }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    for table in [
-        "events",
-        "by_arrival",
-        "ids",
-        "tags",
-        "by_time",
-        "by_author",
-    ] {
+    for table in ["events", "by_arrival", "ids", "lists"] {
         let sql = format!("TRUNCATE TABLE {table}");
         db.clickhouse().query(&sql).execute().await.unwrap();
     }

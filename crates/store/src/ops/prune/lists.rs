@@ -151,14 +151,6 @@ impl Table {
 }
 
 impl Lost {
-    /// The other locators with a row of them, which a rebuild makes new.
-    pub(super) fn queued(self) -> &'static [Locator] {
-        match self {
-            Lost::All => &super::REBUILDS,
-            Lost::Tags => &[Locator::Tags],
-        }
-    }
-
     /// The lists that the events are no longer in, by the column `name`.
     fn among(self, name: &str) -> String {
         match self {

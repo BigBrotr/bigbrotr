@@ -75,7 +75,7 @@ fn day(days: i64) -> u16 {
 // writer::lowered_row_wins. Property: an event lowered from `full` keeps its lowered row, with its first insert day, by
 // `FINAL` and after the merge, whatever comes later: a full body with an earlier and one with a later insert day, as a
 // writer that has not read the row leaves them, and an import of the full event. A copy whose key the chain reads
-// writes neither a body nor a row of `tags`, so a tag that the lowering took out does not come back; a new event of the
+// writes neither a body nor a row of `lists`, so a tag that the lowering took out does not come back; a new event of the
 // same epoch does. Source of truth: docs/spec/data.md#marked-level and #events (the version rule), the events sent
 // here.
 #[tokio::test]
@@ -89,8 +89,8 @@ async fn lowered_row_wins() {
     run(&db, "SYSTEM STOP MERGES events").await;
     db.lower_to(&[lean.id], Poorer::Lean).await;
     db.lower_to(&[meta.id], Poorer::Meta).await;
-    // What the rebuild of `tags` after the lowering leaves.
-    run(&db, "TRUNCATE TABLE tags").await;
+    // So each row of it from here on is of the chain.
+    run(&db, "TRUNCATE TABLE lists").await;
     let want = [
         (lean, lowered("lean", day(0))),
         (meta, lowered("meta", day(0))),
@@ -101,14 +101,14 @@ async fn lowered_row_wins() {
     for (e, _) in &want {
         assert_eq!(stored(*e).await, 2, "the chain read the key: no third row");
     }
-    let tags: Vec<(String, u64)> = db
+    let lists: Vec<(String, u64)> = db
         .clickhouse()
-        .query("SELECT lower(hex(id4)), count() FROM tags GROUP BY id4")
+        .query("SELECT lower(hex(id4)), count() FROM lists GROUP BY id4")
         .fetch_all()
         .await
         .unwrap();
-    // `d` and `t`: a tag of more than one letter is in no row.
-    assert_eq!(tags, [(hex::encode(&new.id.0[..4]), 2)]);
+    // The pubkey, the kind, `d` and `t`: a tag of more than one letter is in no row.
+    assert_eq!(lists, [(hex::encode(&new.id.0[..4]), 4)]);
     let copies: u64 = db
         .clickhouse()
         .query("SELECT uniqExact(id) FROM copy_changes")

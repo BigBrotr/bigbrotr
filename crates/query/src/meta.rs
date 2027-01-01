@@ -1,6 +1,6 @@
 //! `bigbrotr.meta/1` (docs/spec/api.md#res-meta): what this installation is and has, from its file, the status rows of
-//! PostgreSQL and the record. The parts of the record are null while ClickHouse does not answer, so the page about the
-//! installation stays.
+//! PostgreSQL and the record. The parts of the record are null while ClickHouse does not answer, or not in time, so the
+//! page about the installation stays.
 
 use std::collections::BTreeMap;
 
@@ -107,19 +107,19 @@ impl Query {
         let index = index.filter(|_| search != SearchSurface::Disabled);
         let rank: Option<RankStatus> = self.of_maintain(RANK).await?;
         let rest = Rest::of(budget);
-        let recorded = match rest.within(self.recorded(rest)).await {
-            Ok(recorded) => Some(recorded),
-            Err(e) if is_away(&e) => None,
-            Err(e) => return Err(crate::from_lookup(e, Sought::Event)),
-        };
+        let of_record = rest.extra(async |rest| self.recorded(rest).await).await;
+        let of_record = of_record.map_err(|e| crate::from_lookup(e, Sought::Event))?;
+        let recorded = of_record.ok();
         let census = if collection.roles.contains(&CollectionRole::Census) {
             CensusSurface::Full
         } else {
             CensusSurface::Off
         };
         let vantage = if census == CensusSurface::Full && recorded.is_some() {
-            let place = rest.within(lookup::place(self.door(rest))).await;
-            place.map_err(|e| crate::from_lookup(e, Sought::Event))?
+            let place = rest.extra(async |rest| lookup::place(self.door(rest)).await);
+            let place = place.await;
+            let place = place.map_err(|e| crate::from_lookup(e, Sought::Event))?;
+            place.ok().flatten()
         } else {
             None
         };
@@ -292,16 +292,4 @@ fn asked_from(since: u64) -> String {
 
 fn network(name: &str) -> Option<Network> {
     serde_json::from_value(name.into()).ok()
-}
-
-/// ClickHouse did not answer, as opposed to an answer that is an error.
-fn is_away(e: &LookupError) -> bool {
-    use clickhouse::error::Error::{Network, TimedOut};
-    matches!(
-        e,
-        LookupError::Store(bigbrotr_store::Error::ClickHouse {
-            source: Network(_) | TimedOut,
-            ..
-        })
-    )
 }

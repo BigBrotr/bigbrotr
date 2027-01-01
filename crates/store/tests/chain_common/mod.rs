@@ -32,13 +32,12 @@ pub(crate) const SEAL_DAY: u16 = 20_796;
 pub(crate) const W_MS: i64 = SEAL_MS - 300_000;
 
 /// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
-pub(crate) const STEPS: [&str; 8] = [
+pub(crate) const STEPS: [&str; 7] = [
     "relay_urls",
     "by_arrival",
     "events",
     "copy_changes",
     "ids",
-    "tags",
     "readings",
     "batch",
 ];
@@ -273,7 +272,6 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
         ("events", "*"),
         ("copy_changes", "*"),
         ("ids", "*"),
-        ("tags", "*"),
         ("lists", "*"),
         ("readings", "*"),
     ] {
@@ -612,7 +610,7 @@ pub(crate) async fn canon_loader(db: &TempDb) {
 }
 
 /// Every row of `LOCATORS`, as TSV.
-pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 5] {
+pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 2] {
     let mut out = LOCATORS.map(|_| Vec::new());
     for (rows, locator) in out.iter_mut().zip(LOCATORS) {
         let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
@@ -687,10 +685,10 @@ pub(crate) async fn large_neighbours(db: &TempDb, e: &Event) {
     db.clickhouse().query(&sql).execute().await.unwrap();
 }
 
-/// The most bytes that a statement read which made rows of `tags` from `events`.
-pub(crate) async fn read_for_tags(db: &TempDb) -> u64 {
+/// The most bytes that a statement read which made rows of `lists` from `events`.
+pub(crate) async fn read_for_lists(db: &TempDb) -> u64 {
     let sql = "SELECT max(read_bytes) FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
-               AND startsWith(query, 'INSERT INTO tags (name')";
+               AND startsWith(query, 'INSERT INTO lists (name')";
     db.query_log::<u64>(sql, 1).await[0]
 }
 

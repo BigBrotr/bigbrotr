@@ -475,8 +475,6 @@ const COPIES: (Table, &str) = (
 );
 /// The tables that a form which removes events takes rows from, in the order of the steps.
 const TABLES: [&str; 2] = ["copy_changes", "events"];
-/// The locators that maintain makes new after a removal of events; from `lists` and `ids` it takes its rows itself.
-pub const REBUILDS: [Locator; 3] = [Locator::Tags, Locator::ByTime, Locator::ByAuthor];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
@@ -2023,8 +2021,7 @@ async fn steps(
     if !months.is_empty()
         && let Some((of, lost)) = run.form.loses(run.id)
     {
-        let mut again = lists::take(store, lock, &of, lost).await?;
-        again.extend(lost.queued());
+        let again = lists::take(store, lock, &of, lost).await?;
         rebuilds = queue_rebuilds(store, lock, run.id, &months, &again).await?;
     }
     if let Form::Import(undo) = &mut run.form {

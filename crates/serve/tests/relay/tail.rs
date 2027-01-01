@@ -13,9 +13,7 @@ use tokio::net::TcpSocket;
 
 use super::{Client, common, start};
 use crate::record::fixture::{Ev, bodies, fixture, insert_events, tag};
-use crate::record::{
-    A1, ALL, INS, T0, acknowledge, acknowledge_of, arrive, database, rebuild, run,
-};
+use crate::record::{A1, INS, T0, acknowledge, acknowledge_of, arrive, database, rebuild, run};
 
 /// A number for an epoch of now: a tail starts at the last one.
 pub(crate) fn epoch(after_ms: u64) -> u64 {
@@ -85,7 +83,7 @@ async fn live_tail_by_arrival() {
     acknowledge(&db, &[base]).await;
     // in the store, and not acknowledged
     write(&db, base + 10, &[of(2)]).await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
 
     let addr = start(common::app(&db).await).await;
     let mut client = Client::open(addr).await;
@@ -147,7 +145,7 @@ async fn live_tail_by_arrival() {
     write(&db, base + 60, &both).await;
     acknowledge(&db, &[base + 60]).await;
     assert_eq!(next_of(&mut client, "s", 1).await, [both[1].id.clone()]);
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     client.send(&json!(["COUNT", "c", { "kinds": [7] }])).await;
     assert_eq!(client.next().await, json!(["COUNT", "c", { "count": 3 }]));
 }
@@ -182,7 +180,7 @@ async fn new_events_of_history() {
     assert_eq!(next_of(&mut client, "s", 1).await, [new(1).id]);
 
     write_of(&db, "bulk", base + 30, &[new(4)]).await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     client.ask("REQ", &[json!({ "limit": 1 })]).await;
     let (got, _) = client.events("s").await;
     assert_eq!(got, [new(4).id]);

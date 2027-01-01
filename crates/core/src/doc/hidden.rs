@@ -2,8 +2,7 @@
 //! `ops` token. What an event holds stays as its author signed it.
 
 use super::{
-    AuthorDoc, ChecksDoc, CoverageItems, EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc,
-    RelayDoc, RelaysDoc,
+    ChecksDoc, CoverageItems, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayDoc, RelaysDoc,
 };
 use crate::url::canonical;
 
@@ -81,24 +80,6 @@ impl NamesRelays for Nip11VersionDoc {
         if hide(&mut self.relay) {
             self.links.self_ = None;
         }
-    }
-}
-
-/// The relays that `with=relays` gives to each item.
-impl NamesRelays for EventsDoc {
-    fn hide_paths(&mut self) {
-        let items = self.items.iter_mut().flatten();
-        let seen = items.flat_map(|item| item.relays.iter_mut().flatten());
-        hide_all(seen.map(|seen| &mut seen.relay));
-    }
-}
-
-impl NamesRelays for AuthorDoc {
-    fn hide_paths(&mut self) {
-        // The order of `relay_list` stays: the list itself is an event, which everybody reads.
-        let list = self.relay_list.iter_mut().flatten();
-        hide_all(list.map(|declared| &mut declared.relay));
-        hide_all(self.found_on.iter_mut().flatten().map(|f| &mut f.relay));
     }
 }
 

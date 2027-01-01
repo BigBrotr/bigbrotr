@@ -20,7 +20,6 @@ use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use super::compact::ROOM;
 use super::doctor::break_a_part;
 use super::governor::with_go_ahead;
-use super::prune::canon_loader;
 use super::rebuild::{actual, commit, expected, noon, ok, states};
 
 /// The insert day of the tests: 2026-12-10.
@@ -58,7 +57,6 @@ async fn set_back(db: &TempDb, key: &str, s: i64) {
 async fn a_stop_of_clickhouse_alone_loses_nothing() {
     let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
     let db = TempDb::on_clickhouse(&own.url()).await;
-    canon_loader(&db).await;
     for table in SYNCED {
         let sql = format!(
             "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
@@ -203,7 +201,7 @@ async fn a_part_that_a_stop_cut_is_removed() {
                 )
                 .await
                 .unwrap();
-                for table in ["events", "tags"] {
+                for table in ["events", "lists"] {
                     let sql = format!("TRUNCATE TABLE {table}");
                     db.clickhouse().query(&sql).execute().await.unwrap();
                 }
@@ -220,12 +218,12 @@ async fn a_part_that_a_stop_cut_is_removed() {
             .await
             .unwrap();
         }
-        for table in ["events", "tags"] {
+        for table in ["events", "lists"] {
             break_a_part(&db, table).await;
         }
         start_back(&db, 3).await;
         let check = repair::run(db.store(), &boot, None, now).await.unwrap();
-        let rebuilds: &[&str] = if lost { &["rebuild:tags"] } else { &[] };
+        let rebuilds: &[&str] = if lost { &["rebuild:lists"] } else { &[] };
         assert_eq!(check.queued, rebuilds, "{case}");
         assert_eq!(
             check.cut.len(),
@@ -256,19 +254,19 @@ async fn a_part_set_aside_after_the_check_is_judged_by_the_boot() {
         .await
         .unwrap();
     for (epoch, lost) in [(2, false), (3, true)] {
-        for table in ["events", "tags"] {
+        for table in ["events", "lists"] {
             let sql = format!("TRUNCATE TABLE {table}");
             db.clickhouse().query(&sql).execute().await.unwrap();
         }
         commit(&db, epoch, &synthetic_at(6, BASE + epoch), D).await;
         start_back(&db, 3).await;
         assert_eq!(tick().await.cut, Vec::<String>::new());
-        for table in ["events", "tags"] {
+        for table in ["events", "lists"] {
             break_a_part(&db, table).await;
         }
         assert_eq!(lost_parts(db.store()).await.unwrap(), u64::from(lost));
         let check = tick().await;
-        let rebuilds: &[&str] = if lost { &["rebuild:tags"] } else { &[] };
+        let rebuilds: &[&str] = if lost { &["rebuild:lists"] } else { &[] };
         assert_eq!(check.queued, rebuilds, "{epoch}");
         assert_eq!(check.cut.len(), if lost { 0 } else { 2 }, "{check:?}");
         assert_eq!(aside(&db).await.len(), if lost { 2 } else { 0 });
@@ -311,7 +309,6 @@ async fn repair_as_the_sql_users() {
 #[tokio::test]
 async fn a_miss_waits_for_the_queued_rebuild() {
     let db = TempDb::new().await;
-    canon_loader(&db).await;
     let collect = db.store().collect_lock().await.unwrap();
     // Two months, so the first one is a part of the table when the second one starts.
     let lost = synthetic_at(5, BASE);
@@ -364,8 +361,8 @@ async fn rebuild_jobs(db: &TempDb) -> Vec<(String, String)> {
         .collect()
 }
 
-// Property: after a start, a part of `tags` that the engine set aside as broken queues `rebuild:tags` once and leaves the
-// state of `tags`, and of no other locator, `rebuilding`, as the part can hold the rows of any insert day; after the
+// Property: after a start, a part of `lists` that the engine set aside as broken queues `rebuild:lists` once and leaves the
+// state of `lists`, and of no other locator, `rebuilding`, as the part can hold the rows of any insert day; after the
 // whole rebuild the next start finds the same part, queues nothing more and keeps the state `ok`. A broken part of
 // `events` queues nothing (no rebuild gives a record row back: `doctor` and `RecordPartBroken` report it). Source of
 // truth: docs/spec/data.md#unclean-stop, step 2, the reason that `system.detached_parts` gives the parts cut here, and
@@ -382,18 +379,18 @@ async fn broken_derived_part() {
             .queued,
         Vec::<String>::new()
     );
-    let reason = break_a_part(&db, "tags").await;
+    let reason = break_a_part(&db, "lists").await;
     assert!(reason.starts_with("broken"), "{reason}");
     start_back(&db, 3).await;
     let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    assert_eq!(check.queued, ["rebuild:tags"]);
-    assert_eq!(states(&db, Locator::Tags).await, ok("rebuilding"));
+    assert_eq!(check.queued, ["rebuild:lists"]);
+    assert_eq!(states(&db, Locator::Lists).await, ok("rebuilding"));
     assert_eq!(states(&db, Locator::Ids).await, (None, None));
     let lacking = whole::lacking(db.store()).await.unwrap();
-    assert_eq!(lacking, [Locator::Tags]);
+    assert_eq!(lacking, [Locator::Lists]);
     let collect = db.store().collect_lock().await.unwrap();
     let mut progress = |_: &whole::MonthDone| ();
-    let run = whole::run(db.store(), Locator::Tags, ROOM, &mut progress);
+    let run = whole::run(db.store(), Locator::Lists, ROOM, &mut progress);
     with_go_ahead(&db, &collect, run).await.unwrap();
     start_back(&db, 3).await;
     assert_eq!(
@@ -410,9 +407,9 @@ async fn broken_derived_part() {
     assert_eq!(check.queued, Vec::<String>::new());
     assert_eq!(
         rebuild_jobs(&db).await,
-        [("rebuild:tags".to_owned(), "done".to_owned())]
+        [("rebuild:lists".to_owned(), "done".to_owned())]
     );
-    assert_eq!(states(&db, Locator::Tags).await, ok("ok"));
+    assert_eq!(states(&db, Locator::Lists).await, ok("ok"));
 }
 
 // Property: a part of the record that the engine set aside goes only once its month is whole again. Of one that no copy can

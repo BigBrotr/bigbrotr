@@ -380,7 +380,7 @@ pub(crate) fn hex_of(tag: u8, n: u64) -> String {
     )
 }
 
-/// One `full` event: its body row, its rows in `ids`, `by_author` and `by_time`, inserted on the day of `created_at`.
+/// One `full` event: its body row, which fills `lists`, and its row in `ids`, inserted on the day of `created_at`.
 #[derive(Clone, Debug)]
 pub(crate) struct Ev {
     pub(crate) id: String,
@@ -425,37 +425,12 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
         ),
     )
     .await;
-    let only = format!("WHERE id = unhex('{}')", e.id);
     ch(
         db,
         &format!(
             "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
-             {only}"
-        ),
-    )
-    .await;
-    ch(
-        db,
-        &format!(
-            "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events \
-             {only}"
-        ),
-    )
-    .await;
-    ch(
-        db,
-        &format!(
-            "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events \
-             {only}"
-        ),
-    )
-    .await;
-    // the rows of docs/spec/data.md#locators: one of each tag with a one-letter name and a value
-    ch(
-        db,
-        &format!(
-            "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
-             FROM events ARRAY JOIN tags AS t {only} AND length(t) >= 2 AND match(t[1], '^[a-zA-Z]$')"
+             WHERE id = unhex('{}')",
+            e.id
         ),
     )
     .await;

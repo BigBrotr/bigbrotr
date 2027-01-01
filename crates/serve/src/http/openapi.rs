@@ -71,8 +71,8 @@ pub(crate) fn example(name: &str) -> Option<&'static str> {
         };
     }
     golden! {
-        "author" "checks" "count" "coverage" "events" "index" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
-        "relay_counts" "relays" "resolve" "status" "status.hours"
+        "checks" "coverage" "index" "meta" "nip11" "nip11_doc" "rank" "rank_estimate" "readings" "relay"
+        "relay_counts" "relays" "status" "status.hours"
     }
 }
 

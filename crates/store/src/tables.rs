@@ -60,9 +60,6 @@ pub const TABLES: &[Table] = &[
     ch("undone_events", Again, Some("pubkey")),
     ch("ids", Again, Some("pk4")),
     ch("lists", Again, Some("pk4")),
-    ch("tags", Again, Some("pk4")),
-    ch("by_time", Again, Some("pk4")),
-    ch("by_author", Again, Some("pk8")),
     ch("by_arrival", Again, Some("pk4")),
     // What was seen of the relays.
     ch("relay_urls", Whole, None),

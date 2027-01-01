@@ -1756,14 +1756,12 @@ fn unix_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Writes the rows of `locators` for the rows of `events` that `filter` keeps, as the chain does after its bodies: for the
-/// bodies that a test wrote by SQL.
-pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
-    for &locator in locators {
-        let insert = rebuild::Rows::of_chain(locator).insert(filter);
-        let insert = doubt::in_one_go(store.clickhouse().query(&insert));
-        insert.execute().await.expect("the locator rows");
-    }
+/// Writes the rows of `ids` for the rows of `events` that `filter` keeps, as the chain does after its bodies: for the
+/// bodies that a test wrote by SQL. `lists` has theirs.
+pub async fn locate(store: &Store, filter: &str) {
+    let insert = rebuild::Rows::of_chain(Locator::Ids).insert(filter);
+    let insert = doubt::in_one_go(store.clickhouse().query(&insert));
+    insert.execute().await.expect("the rows of ids");
 }
 
 /// `locator` waits for its whole rebuild from now on, or is whole again, as a rebuild says it.

@@ -28,15 +28,12 @@ const NOON: i64 = 1_796_817_600_000;
 const HOUR: i64 = 3_600_000;
 
 /// The tables of one epoch in the order in which the chain writes them, and the transaction that ends it.
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 7] = [
     "relay_urls",
     "by_arrival",
     "events",
     "copy_changes",
     "ids",
-    "tags",
-    "by_time",
-    "by_author",
     "readings",
     "batch",
 ];

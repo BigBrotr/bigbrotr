@@ -541,7 +541,7 @@ async fn marks_wait_for_the_rebuild_of_deletion() {
 // prune::lower_by_keys. Property: the action is one row of `prune_log`, `done` at step 3 with the rows written, whose
 // arguments name the level; it marks each partition of its events in `repeats` with the rows it wrote there, and leaves
 // no key; at
-// `meta` it queues the rebuild of `tags`, and at `lean`, where every tag stays, no job. `--id` of a lowered event then
+// `meta` it takes the tags that went out of `lists`; no job is queued. `--id` of a lowered event then
 // removes it as any other. Source of truth: docs/spec/data.md#marked-level ("The action"), the partitions of `cases`.
 #[tokio::test]
 async fn lower_by_keys() {
@@ -568,7 +568,8 @@ async fn lower_by_keys() {
     assert_eq!(written().await, PARTS.map(|p| (p, in_part(p))));
     assert_eq!(marked(&db).await, marks(&["events"], &PARTS));
     let meta = confirmed(db.store(), Action::Marked(Poorer::Meta)).await;
-    assert_eq!(meta.rebuilds, ["rebuild:tags"]);
+    assert_eq!(meta.rebuilds, Vec::<String>::new());
+    assert_eq!(db.lists_differ().await, [(0, 0); 2]);
     let row = |to: &str| {
         let arg = format!(r#"{{"marked":true,"to":"{to}"}}"#);
         (

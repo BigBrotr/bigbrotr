@@ -874,8 +874,8 @@ async fn derived_lag() {
         };
         checkpoint::put(db.postgres(), &row).await.unwrap();
     };
-    put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
-    put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
+    put("lists", checkpoint::State::Failed, NOW - 25 * HOUR).await;
+    put("lists", checkpoint::State::Rebuilding, NOW - 60_000).await;
     put("ids", checkpoint::State::Failed, NOW - 2 * HOUR).await;
 
     let url = db.postgres_url();
@@ -894,9 +894,9 @@ async fn derived_lag() {
     assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
     let r = stored_row(&db, "DerivedLag").await;
     assert_eq!(r.severity, alert_state::Severity::Warn);
-    assert_eq!(r.value.as_deref(), Some("tags not whole for 26 h"));
+    assert_eq!(r.value.as_deref(), Some("lists not whole for 26 h"));
 
-    put("tags", checkpoint::State::Ok, from + HOUR).await;
+    put("lists", checkpoint::State::Ok, from + HOUR).await;
     tick(from + HOUR + 10_000).await;
     assert_eq!(tick(from + HOUR + 20_000).await, none);
     unlock(m).await;

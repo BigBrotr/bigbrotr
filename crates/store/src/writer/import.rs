@@ -19,8 +19,7 @@ use tokio_postgres::{Client, GenericClient};
 
 use super::{
     COMMIT_CEILING, ChangeRow, Epoch, EventRow, Found, ImportIds, PresenceChange, by_arrival_rows,
-    by_author_rows, by_time_rows, content_len, copied_ids, ids_rows, insert_client, registry_rows,
-    row_bytes, send, tag_rows,
+    content_len, copied_ids, ids_rows, insert_client, registry_rows, row_bytes, send,
 };
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::coverage;
@@ -769,14 +768,10 @@ impl ImportWriter {
         self.insert_refs(lock, "events", &bodies).await?;
         self.wait_for_disk(since, waited, waits).await?;
         let changes: Vec<&ChangeRow> = epoch.changes.values().collect();
-        let (ids, tags) = (ids_rows(epoch, found), tag_rows(epoch, found));
-        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
+        let ids = ids_rows(epoch, found);
         tokio::try_join!(
             self.insert_refs(lock, "copy_changes", &changes),
             self.insert(lock, "ids", &ids),
-            self.insert(lock, "tags", &tags),
-            self.insert(lock, "by_time", &by_time),
-            self.insert(lock, "by_author", &by_author),
         )?;
         self.wait_for_disk(since, waited, waits).await
     }

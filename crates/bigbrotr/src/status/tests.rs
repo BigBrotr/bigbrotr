@@ -70,7 +70,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
             "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
-            "derived": { "tables": ["ids", "tags"], "oldest_ms": 1400 }
+            "derived": { "tables": ["ids", "lists"], "oldest_ms": 1400 }
         }
     })
 }

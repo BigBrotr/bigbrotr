@@ -91,10 +91,6 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
                 .to_owned(),
             None,
         ),
-        (MissingWord::NotKeptPerInsertDay, _) => (
-            "only the last count is kept: ask without as_of".to_owned(),
-            None,
-        ),
         (MissingWord::OverBudget, _) => (
             "a shorter period or a smaller filter is read".to_owned(),
             None,

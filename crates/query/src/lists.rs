@@ -31,7 +31,7 @@ const SHORT: u64 = 100_000;
 /// A list with more rows is not counted event by event. An event whose rows were written twice has both until a merge, and
 /// only `FINAL` counts it once: 960 ms for a list of 24 million rows, which it reads whole, where the index alone gives the
 /// number of rows in 4 ms.
-const EXACT: u64 = 5_000_000;
+pub(crate) const EXACT: u64 = 5_000_000;
 /// The first step back in time, in seconds, and how much longer each next one is.
 const STEP: u64 = 3_600;
 const LONGER: u64 = 16;
@@ -711,7 +711,7 @@ impl Reader<'_> {
                 let is_twice = lists
                     .first()
                     .is_some_and(|list| !list.is_one && ![':', '.'].contains(&list.name));
-                is_about = !is_twice && length > EXACT;
+                is_about = !is_twice && length > self.query.exact;
                 let rows = counted_rows(&lists, f, &time);
                 let of = match (is_twice, is_about) {
                     (true, _) => {

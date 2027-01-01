@@ -17,7 +17,7 @@ use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
 use common::fixture::{A2, A3, A4, quote, tag};
-use common::{A1, ALL, ANSWER, INS, T0, acknowledge, anonymous, database, query, rebuild, run};
+use common::{A1, ANSWER, INS, T0, acknowledge, anonymous, database, query, rebuild, run};
 
 /// The first batch of arrival, and how many there are.
 const E0: u64 = 1_796_100_000_000;
@@ -153,7 +153,7 @@ async fn record(all: &[Ev]) -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     let ready = r#"{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}"#;
     let says = format!(
         "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), '{ready}')"

@@ -592,15 +592,8 @@ fn statements() -> Vec<String> {
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, insert_day) VALUES {}",
         list(bodies.collect())
     ));
-    // The locators, as the chain writes them for every body row.
+    // As the chain writes it for every body row; `lists` fills itself.
     out.push("INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events".to_owned());
-    out.push("INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events".to_owned());
-    out.push("INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events".to_owned());
-    out.push(
-        "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
-         FROM events ARRAY JOIN tags AS t WHERE length(t[1]) = 1"
-            .to_owned(),
-    );
     let changes = changes().into_iter().map(|c| {
         let body = BODIES.iter().find(|b| b.id == c.id).unwrap();
         format!(
@@ -695,13 +688,11 @@ fn statements() -> Vec<String> {
 }
 
 /// The tables that the fixture writes and that a merge changes.
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 12] = [
     "relay_urls",
     "events",
     "ids",
-    "by_time",
-    "by_author",
-    "tags",
+    "lists",
     "copy_changes",
     "readings",
     "current",

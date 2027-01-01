@@ -171,6 +171,7 @@ impl Query {
             count,
             is_about: true,
         };
+        let counted = COUNTED.min(usize::try_from(self.exact).unwrap_or(COUNTED));
         let parts = Parts::of(f, &self.signers_for(f).await?);
         // the table of the own events says how many it has
         if let (None, Some(own)) = (
@@ -187,12 +188,12 @@ impl Query {
         }
         if f.is_all() {
             let count = reader.count(f, By::All).await?.sum();
-            if count > whole(COUNTED) {
+            if count > whole(counted) {
                 return Ok(about(count));
             }
         }
-        let ids = Box::pin(reader.served_ids(f, &parts, COUNTED)).await?;
-        if ids.len() > COUNTED {
+        let ids = Box::pin(reader.served_ids(f, &parts, counted)).await?;
+        if ids.len() > counted {
             return Ok(about(reader.count(f, By::All).await?.sum()));
         }
         Ok(ServedCount {

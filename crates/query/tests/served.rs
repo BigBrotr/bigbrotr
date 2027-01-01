@@ -9,7 +9,6 @@ mod common;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::{Digest, Kind, Sha256};
 use bigbrotr_query::{Budget, Page, Query};
@@ -17,6 +16,7 @@ use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
 use common::{A1, ANSWER, T0, anonymous, bodies, budget, exact, filter, query, run};
+use serde_json::Value;
 
 /// The rows of `current` for the events of `rows`: the newest version of each coordinate, the lowest id of one second.
 async fn winners(db: &TempDb, rows: &[Ev]) {
@@ -62,13 +62,14 @@ async fn pages(q: &Query, json: &str, limit: u16, bytes: u64) -> Vec<String> {
         let page = q.served(&f, page, ANSWER).await.unwrap();
         assert!(page.events.len() <= usize::from(limit), "{json}");
         for e in page.events {
-            let event: EventBody = serde_json::from_str(&e.clone().json()).unwrap();
-            assert_eq!(event.content.as_deref(), Some("text"), "{json}");
-            assert!(event.tags.is_some() && event.sig.is_some(), "{json}");
-            assert_eq!(
-                (event.id, event.created_at),
-                (hex::encode(e.id.0), e.created_at)
+            let event: Value = serde_json::from_str(&e.clone().json()).unwrap();
+            assert_eq!(event["content"], "text", "{json}");
+            assert!(
+                event["tags"].is_array() && event["sig"].is_string(),
+                "{json}"
             );
+            assert_eq!(event["id"], hex::encode(e.id.0));
+            assert_eq!(event["created_at"], e.created_at);
             ids.push(hex::encode(e.id.0));
         }
         match page.next {
@@ -275,7 +276,7 @@ async fn an_own_key_by_a_walk() {
     bodies(&db, "own", 5, ["1", &author, &at, "[]"]).await;
     let (kind, author) = ("number % 1000", "SHA256(toString(number))");
     bodies(&db, "far", 100_000, [kind, author, &at, "[]"]).await;
-    common::rebuild(&db, &common::ALL).await;
+    common::rebuild(&db).await;
     let q = query(&db).await.with_own_events(&[Publication::Nip66]);
     let f = filter(&format!(r#"{{"authors": ["{key}"]}}"#));
     let n = q.served_count(&f, budget(60_000)).await;

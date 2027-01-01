@@ -441,10 +441,7 @@ mod chain {
             );
             cases.extend(STEPS.map(|step| (lane, true, step)));
         }
-        // Each with a row in `tags`, so every step has something to insert.
-        let mut events = synthetic(20 * cases.len());
-        events.retain(|e| e.tags.iter().any(|t| t.len() > 1 && t[0].len() == 1));
-        assert!(events.len() >= cases.len());
+        let events = synthetic(cases.len());
         let mut map = Recent::default();
         for (n, (&(of_body, in_body, step), e)) in cases.iter().zip(&events).enumerate() {
             let case = format!("the body in {of_body:?}, its own chain {in_body}, {step}");
@@ -1038,15 +1035,12 @@ mod one_sync {
 
     const EPOCHS: &str = "SELECT count(DISTINCT epoch) FROM live_journal";
     const BATCHES: &str = "SELECT count(*) FROM batch";
-    const TABLES: [&str; 10] = [
+    const TABLES: [&str; 7] = [
         "relay_urls",
         "events",
         "copy_changes",
         "readings",
         "ids",
-        "tags",
-        "by_time",
-        "by_author",
         "by_arrival",
         "check_day",
     ];
@@ -1680,7 +1674,6 @@ mod one_sync {
     #[tokio::test]
     async fn a_miss_in_an_epoch_of_a_journal_is_index_incomplete() {
         let (db, disk, relays) = setup().await;
-        canon_loader(&db).await;
         let events = synthetic(21);
         let answer = async |e: &Event| lookup::find(db.store(), &e.id).await;
         let Lanes { mut live, mut bulk } = db.writers().await;

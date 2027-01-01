@@ -1051,7 +1051,7 @@ impl Writer {
             .collect();
         self.insert_chain("by_arrival", arrived.iter()).await?;
         let door = self.copy_door().await?;
-        rebuild::of_bodies(&door, &bodies).await?;
+        rebuild::ids_of_bodies(&door, &bodies).await?;
         drop(door);
         known.extend(
             row.entries
@@ -1162,7 +1162,7 @@ impl Writer {
     }
 
     /// The read of the `Unsure` keys -> hosts and relays copies and the `epoch_journal` row in parallel -> by_arrival ->
-    /// events -> copy_changes, checks, ids, tags, by_time and by_author in parallel -> readings, each step
+    /// events -> copy_changes, checks and ids in parallel -> readings, each step
     /// acknowledged before the next; then the `batch` row, the facts of the relays, the repeated rows and the delete of the
     /// journal row and of the open number in one PostgreSQL transaction. `Err` means
     /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
@@ -1397,17 +1397,9 @@ impl Writer {
             self.wait_for_disk(w, m).await?;
         }
         let at = Instant::now();
-        let (ids, tags) = (ids_rows(epoch, &w.found), tag_rows(epoch, &w.found));
-        let by_time = by_time_rows(epoch, &w.found);
-        let by_author = by_author_rows(epoch, &w.found);
-        let (ids, tags, by_time, by_author) = (
-            self.locator(m, w, Locator::Ids, &ids, at),
-            self.locator(m, w, Locator::Tags, &tags, at),
-            self.locator(m, w, Locator::ByTime, &by_time, at),
-            self.locator(m, w, Locator::ByAuthor, &by_author, at),
-        );
+        let ids = ids_rows(epoch, &w.found);
         let facts: Vec<relay_fact::Record> = epoch.new_facts().map(Into::into).collect();
-        let (changes, checks, relay_checks, relay_facts, ids, tags, by_time, by_author) = tokio::join!(
+        let (changes, checks, relay_checks, relay_facts, ids) = tokio::join!(
             maybe(
                 !w.has("copy_changes"),
                 timed(
@@ -1444,10 +1436,7 @@ impl Writer {
                     self.insert_chain("relay_facts", facts.iter())
                 )
             ),
-            ids,
-            tags,
-            by_time,
-            by_author
+            self.locator(m, w, Locator::Ids, &ids, at),
         );
         let parallel = [
             w.step("copy_changes", changes),
@@ -1455,9 +1444,6 @@ impl Writer {
             w.step("relay_checks", relay_checks),
             w.step("relay_facts", relay_facts),
             w.locator(Locator::Ids, ids),
-            w.locator(Locator::Tags, tags),
-            w.locator(Locator::ByTime, by_time),
-            w.locator(Locator::ByAuthor, by_author),
         ];
         parallel.into_iter().collect::<Result<Vec<()>, Error>>()?;
         if waits && !epoch.readings.is_empty() {
@@ -1978,53 +1964,6 @@ fn by_arrival_row(
     }
 }
 
-/// The `by_time` row of each body row: every level (docs/spec/data.md#locators).
-fn by_time_rows(epoch: &Epoch, found: &Found) -> Vec<ByTimeRow> {
-    epoch
-        .written(found)
-        .map(|b| ByTimeRow {
-            kind: b.row.kind,
-            created_at: b.row.created_at,
-            id8: prefix(&b.row.id),
-            pk4: prefix(&b.row.pubkey),
-        })
-        .collect()
-}
-
-/// The `by_author` row of each body row: every level.
-fn by_author_rows(epoch: &Epoch, found: &Found) -> Vec<ByAuthorRow> {
-    epoch
-        .written(found)
-        .map(|b| ByAuthorRow {
-            pk8: prefix(&b.row.pubkey),
-            created_at: b.row.created_at,
-            kind: b.row.kind,
-            id8: prefix(&b.row.id),
-        })
-        .collect()
-}
-
-/// The `tags` rows: the single-letter tags with a value that each body row keeps.
-fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
-    epoch
-        .written(found)
-        .map(|b| &b.row)
-        .flat_map(|b| {
-            b.tags.iter().filter_map(move |t| match t.as_slice() {
-                [name, value, ..] if is_single_letter(name) => Some(TagRow {
-                    name: [name.as_bytes()[0]],
-                    value: value.clone(),
-                    created_at: b.created_at,
-                    kind: b.kind,
-                    pk4: prefix(&b.pubkey),
-                    id4: prefix(&b.id),
-                }),
-                _ => None,
-            })
-        })
-        .collect()
-}
-
 /// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
 /// below it; 0 with no time. The limit of the epoch transaction (`writer::commit_limit`) uses it.
 fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
@@ -2134,32 +2073,6 @@ struct ByArrivalRow {
     pk4: [u8; 4],
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct ByTimeRow {
-    kind: u16,
-    created_at: u64,
-    id8: [u8; 8],
-    pk4: [u8; 4],
-}
-
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct ByAuthorRow {
-    pk8: [u8; 8],
-    created_at: u64,
-    kind: u16,
-    id8: [u8; 8],
-}
-
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
-struct TagRow {
-    name: [u8; 1],
-    value: String,
-    created_at: u64,
-    kind: u16,
-    pk4: [u8; 4],
-    id4: [u8; 4],
-}
-
 /// A `FixedString(N)` is a tuple of N bytes for the RowBinary serializer; serde derives it only up to 32 bytes.
 fn fixed<S: Serializer, const N: usize>(bytes: &[u8; N], s: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeTuple;
@@ -2174,11 +2087,6 @@ fn prefix<const N: usize>(bytes: &[u8; 32]) -> [u8; N] {
     let mut out = [0; N];
     out.copy_from_slice(&bytes[..N]);
     out
-}
-
-/// NIP-01 indexes the tags whose name is one letter, a to z or A to Z.
-fn is_single_letter(name: &str) -> bool {
-    name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic()
 }
 
 /// The stored number of a level: meta 10, lean 20, full 30; `skip` stores nothing.

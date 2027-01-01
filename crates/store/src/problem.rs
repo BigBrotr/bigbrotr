@@ -867,7 +867,7 @@ mod errors {
             ),
             (
                 Error::LocatorRows {
-                    table: "by_time",
+                    table: "ids",
                     lacks: 3,
                 },
                 ("internal", 500, 1),

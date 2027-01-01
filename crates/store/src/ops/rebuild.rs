@@ -1,6 +1,6 @@
 //! `rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
 //! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild). Also the one SQL that
-//! builds the rows of a locator, for the bodies of a writer that ended after them too (`of_bodies`).
+//! builds the rows of a locator, for the bodies of a writer that ended after them too (`lists_of_bodies`, `ids_of_bodies`).
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -52,14 +52,6 @@ pub(super) const LISTS: (&str, &str) = (
     "name, value, created_at, kind, pk4, id4",
     "l.name, l.value, created_at, kind, pk4, substring(id, 1, 4)",
 );
-const BY_TIME: (&str, &str) = (
-    "kind, created_at, id8, pk4",
-    "kind, created_at, toFixedString(substring(id, 1, 8), 8), toFixedString(substring(pubkey, 1, 4), 4)",
-);
-const BY_AUTHOR: (&str, &str) = (
-    "pk8, created_at, kind, id8",
-    "toFixedString(substring(pubkey, 1, 8), 8), created_at, kind, toFixedString(substring(id, 1, 8), 8)",
-);
 
 impl Rows {
     async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
@@ -72,9 +64,7 @@ impl Rows {
                     gone: row.map_or(0, |row| row.rolled),
                 }
             }
-            Locator::Lists | Locator::Ids | Locator::Tags | Locator::ByTime | Locator::ByAuthor => {
-                Rows::of_chain(tbl)
-            }
+            Locator::Lists | Locator::Ids => Rows::of_chain(tbl),
         })
     }
 
@@ -88,16 +78,15 @@ impl Rows {
     }
 
     /// The statement that inserts the rows of the rows of `events` that `filter` keeps: those that the chain writes for
-    /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `tags` holds the single-letter tags with a value,
-    /// NIP-01's `[A-Za-z]`, that the row keeps at its level: of the row that wins (`FINAL`), as a lowered row beside
-    /// its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of the id and the
-    /// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
+    /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `lists` are of the row that wins (`FINAL`), as a
+    /// lowered row beside its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of
+    /// the id and the pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
     pub(crate) fn insert(&self, filter: &str) -> String {
         self.insert_from("events", &format!("WHERE ({filter})"))
     }
 
     /// `insert` of the rows of `table` that `filter` keeps, a text with its own `WHERE`. A table with the columns of the
-    /// key of `events` is enough for a locator but `tags`.
+    /// key of `events` is enough for a locator but `lists`.
     fn insert_from(&self, table: &str, filter: &str) -> String {
         let arrival = format!(
             "{}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4)",
@@ -107,32 +96,20 @@ impl Rows {
         let (columns, select) = match tbl {
             Locator::Ids => IDS,
             Locator::Lists => LISTS,
-            Locator::Tags => (
-                "name, value, created_at, kind, pk4, id4",
-                "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
-            ),
-            Locator::ByTime => BY_TIME,
-            Locator::ByAuthor => BY_AUTHOR,
             Locator::ByArrival => ("epoch, id8, kind, created_at, pk4", arrival.as_str()),
         };
         let joined = match tbl {
             Locator::Lists => " FINAL ARRAY JOIN lists AS l",
-            Locator::Tags => " FINAL ARRAY JOIN tags AS tag",
             _ => "",
         };
         let own = match tbl {
             Locator::Lists => format!(" {PER_PARTITION}, {SMALL_BLOCKS}"),
-            Locator::Tags => {
-                format!(
-                    " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}, {SMALL_BLOCKS}"
-                )
-            }
             // The bodies of one month can have arrived in any week.
             Locator::ByArrival => format!(
                 " AND insert_day > {} SETTINGS max_partitions_per_insert_block = 0",
                 self.gone
             ),
-            Locator::Ids | Locator::ByTime | Locator::ByAuthor => String::new(),
+            Locator::Ids => String::new(),
         };
         format!(
             "INSERT INTO {} ({columns}) SELECT {select} FROM {table}{joined} {filter}{own}",
@@ -143,16 +120,12 @@ impl Rows {
 
 /// The rows of `lists` for each body of `keys` that `events` holds, for a writer that ended after its bodies. The view
 /// wrote them only if it ended too, and it sees no body that was merged since. The caller waits for the disk before
-/// `of_bodies`: an id that `ids` holds is not asked for again, so its event is in every list.
+/// `ids_of_bodies`: an id that `ids` holds is not asked for again, so its event is in every list.
 pub(crate) async fn lists_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
-    from_events(door, Locator::Lists, keys).await
-}
-
-async fn from_events(door: &CopyDoor, tbl: Locator, keys: &[Key]) -> Result<(), Error> {
     let mut months = fallback::by_month(keys);
     while let Some(of) = months.pop() {
         let (filter, fields) = of.filter();
-        if let Err(e) = send(door, tbl, "events", &filter, &fields).await {
+        if let Err(e) = send(door, Locator::Lists, "events", &filter, &fields).await {
             fallback::in_halves(&mut months, of, e)?;
         }
     }
@@ -172,37 +145,27 @@ async fn send(
     door.send(&at, query).await
 }
 
-/// The rows of the other `LOCATORS` for the bodies of `keys`, which `events` holds and whose `lists_of_bodies` are on the
-/// disk: those that the chain writes for them. The key of a body gives them but its tags, which are read by key.
-/// `LocatorRows` when one of the three with a row for each body lacks some afterwards: the caller then closes nothing.
-pub(crate) async fn of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
-    let ch = door.ch();
-    from_events(door, Locator::Tags, keys).await?;
+/// The rows of `ids` for the bodies of `keys`, which `events` holds and whose `lists_of_bodies` are on the disk: the key
+/// of a body gives its row. `LocatorRows` when `ids` lacks some afterwards: the caller then closes nothing.
+pub(crate) async fn ids_of_bodies(door: &CopyDoor, keys: &[Key]) -> Result<(), Error> {
+    let name = Locator::Ids.as_str();
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
-        for tbl in [Locator::Ids, Locator::ByTime, Locator::ByAuthor] {
-            send(door, tbl, &table, "", &fields).await?;
-        }
+        send(door, Locator::Ids, &table, "", &fields).await?;
     }
     for batch in keys.chunks(fallback::BATCH) {
         let (table, fields) = fallback::as_table(batch);
-        for (tbl, (columns, select)) in [
-            (Locator::Ids, IDS),
-            (Locator::ByTime, BY_TIME),
-            (Locator::ByAuthor, BY_AUTHOR),
-        ] {
-            let name = tbl.as_str();
-            let sql = format!(
-                "SELECT count() FROM {table} WHERE ({select}) NOT IN \
-                 (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"
-            );
-            let lacks: u64 = fallback::with_fields(ch.query(&sql), &fields)
-                .fetch_one()
-                .await
-                .map_err(ch_error(format!("count the {name} rows of stored bodies")))?;
-            if lacks > 0 {
-                return Err(Error::LocatorRows { table: name, lacks });
-            }
+        let (columns, select) = IDS;
+        let sql = format!(
+            "SELECT count() FROM {table} WHERE ({select}) NOT IN \
+             (SELECT {columns} FROM {name} WHERE ({columns}) IN (SELECT {select} FROM {table}))"
+        );
+        let lacks: u64 = fallback::with_fields(door.ch().query(&sql), &fields)
+            .fetch_one()
+            .await
+            .map_err(ch_error(format!("count the {name} rows of stored bodies")))?;
+        if lacks > 0 {
+            return Err(Error::LocatorRows { table: name, lacks });
         }
     }
     Ok(())
@@ -842,7 +805,7 @@ mod tests {
     // at its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
     #[tokio::test]
     async fn a_release_of_a_lost_lock_is_an_error() {
-        const NAME: &str = "rebuild:by_time";
+        const NAME: &str = "rebuild:ids";
         let db = TempDb::new().await;
         let lock = Lock::take(db.store(), NAME).await.unwrap().unwrap();
         assert!(Lock::take(db.store(), NAME).await.unwrap().is_none());

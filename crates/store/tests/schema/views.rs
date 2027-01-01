@@ -665,7 +665,7 @@ async fn tagged_reads_its_authors_only() {
 
 // Property: bb.feed is exact at any count of copies of a locator row. 200 events of kind 1, event i at T0 + i, with
 // their rows of lists in N unmerged parts, N = 1 to 6 and then 50: at each N the feed is the same 100 events, i = 199
-// down to 100. The view of the second review read a window of the newest 400 by_time rows, so it gave 80 events at
+// down to 100. The view of the second review read a window of the newest 400 rows of the feed, so it gave 80 events at
 // N = 5. Source of truth: the ids written here, and the count of the rows, 200 N: no merge removed a copy.
 #[tokio::test]
 async fn feed_exact_at_any_copy_count() {

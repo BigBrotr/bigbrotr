@@ -26,7 +26,6 @@ mod chain {
 
     use bigbrotr_store::chain::Item;
     use bigbrotr_store::dedupe::Recent;
-    use bigbrotr_store::locator::Locator;
     use bigbrotr_store::ops::LOCATORS;
     use bigbrotr_store::writer::{ColdBytes, Hot, Most};
     use proptest::prelude::*;
@@ -643,13 +642,13 @@ mod chain {
     // `collect`, with its grants. Source of truth: the parts the test made (one per insert block while merges stop), the
     // table settings that delay an insert, and the rows read by SQL.
     #[tokio::test]
-    async fn an_epoch_waits_for_each_locator() {
+    async fn an_epoch_waits_for_its_locator() {
         let db = TempDb::without_fsync().await;
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        ch.query("SYSTEM STOP MERGES ids").execute().await.unwrap();
         ch.query(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-             SELECT 'p', toString(number), number, 1, 'abcd', 'abcd' FROM numbers(301) \
+            "INSERT INTO ids (id8, created_at, kind, pk4) \
+             SELECT toString(number), number, 65535, 'abcd' FROM numbers(301) \
              SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
              min_insert_block_size_bytes = 0",
         )
@@ -657,7 +656,7 @@ mod chain {
         .await
         .unwrap();
         ch.query(
-            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+            "ALTER TABLE ids MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
              max_delay_to_insert = 3, min_delay_to_insert_ms = 3000",
         )
         .execute()
@@ -669,28 +668,20 @@ mod chain {
         let rows = async || {
             let mut rows = Vec::new();
             for table in LOCATORS {
-                let sql = match table {
-                    Locator::Tags => "SELECT countIf(name = 't') FROM tags".to_owned(),
-                    other => format!("SELECT count() FROM {}", other.as_str()),
-                };
+                let sql = format!("SELECT count() FROM {} WHERE kind != 65535", table.as_str());
                 rows.push(ch_count(&db, &sql).await);
             }
             rows
         };
-        // `tags` comes last: a commit that it alone refuses is no acknowledgement either, and the last one waits for it.
-        let refused = ["ids", "by_time", "by_author", "tags"];
-        for table in refused {
-            db.revoke_insert(table).await;
-        }
-        for table in refused {
-            assert!(w.commit(&epoch).await.is_err());
-            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
-            db.grant_insert(table).await;
-        }
+        // `lists` has no insert of its own: the view writes it with the bodies.
+        db.revoke_insert("ids").await;
+        assert!(w.commit(&epoch).await.is_err());
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+        db.grant_insert("ids").await;
         let ack = w.commit(&epoch).await.unwrap();
         assert!(ack.locators_ms >= 3_000, "{ack:?}");
         // `lists`: the pubkey and the kind of each, and the 10 tags
-        assert_eq!(rows().await, [70, 30, 10, 30, 30]);
+        assert_eq!(rows().await, [70, 30]);
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 30);
     }
 

@@ -15,7 +15,7 @@ use bigbrotr_store::locator::Locator;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::testkit::TempDb;
 
-use common::{A1, ALL, ANSWER, INS, T0, acknowledge, database, filter, query, rebuild, run};
+use common::{A1, ANSWER, INS, T0, acknowledge, database, filter, query, rebuild, run};
 
 /// Another pubkey that starts as `A1`.
 const STRANGER: &str = "1111111177777777777777777777777777777777777777777777777777777777";
@@ -74,7 +74,7 @@ async fn found_on_one(db: &TempDb, events: &[(String, u16, u64)]) {
 }
 
 async fn open(db: &TempDb) -> Query {
-    rebuild(db, &ALL).await;
+    rebuild(db).await;
     acknowledge(db, &[1_000 * (T0 + 1_000)]).await;
     query(db).await
 }

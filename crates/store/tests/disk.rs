@@ -280,7 +280,7 @@ fn auto_value() {
         (
             vec![
                 partition("events", 100 * GB, true),
-                partition("tags", 500 * GB, false),
+                partition("lists", 500 * GB, false),
                 standing,
             ],
             120 * GB,

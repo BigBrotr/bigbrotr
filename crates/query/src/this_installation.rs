@@ -42,10 +42,12 @@ impl Query {
         let config = from.config().await?;
         let meta = self.meta(&from.about, limits, budget).await?;
         let db = Reader::new(self, Sought::Relay, budget);
-        let excluded = db.registry(lookup::excluded(&self.store)).await?;
-        let excluded: Vec<String> = excluded.iter().map(|url| self.shown(url)).collect();
+        let excluded = db.part(|db| db.registry(lookup::excluded(&self.store)));
+        let excluded = excluded.await;
+        let excluded: Option<Vec<String>> =
+            excluded.map(|urls| urls.iter().map(|url| self.shown(url)).collect());
 
-        let mut answer = of(&status, &meta, &config, &excluded);
+        let mut answer = of(&status, &meta, &config, excluded.as_deref());
         let night = db.part(Reader::night).await.flatten();
         answer.counted_to = night.map(|night| night.to());
         answer.not_valid = db.part(|db| db.rejected(status.as_of_ms)).await;
@@ -86,7 +88,7 @@ fn of(
     status: &StatusDoc,
     meta: &MetaDoc,
     config: &ConfigDoc,
-    excluded: &[String],
+    excluded: Option<&[String]>,
 ) -> place::Installation {
     let now = seconds(status.as_of_ms);
     let first = meta.collect.as_ref().and_then(|periods| periods.first());
@@ -130,7 +132,7 @@ fn looks_at(
     status: &StatusDoc,
     meta: &MetaDoc,
     config: &ConfigDoc,
-    excluded: &[String],
+    excluded: Option<&[String]>,
 ) -> place::LooksAt {
     let relays = status.roles.collect.as_ref().map(|collect| collect.relays);
     let of = |n: fn(&bigbrotr_core::doc::CollectRelays) -> u64| relays.as_ref().map_or(0, n);
@@ -146,9 +148,15 @@ fn looks_at(
         relays_from_file: meta.collection.relays.unwrap_or(0),
         excluded: List {
             approximate: false,
-            total: Some(whole(excluded.len())),
+            total: excluded.map(|all| whole(all.len())),
             first: 1,
-            rows: excluded.iter().take(EXCLUDED).cloned().collect(),
+            rows: excluded
+                .iter()
+                .copied()
+                .flatten()
+                .take(EXCLUDED)
+                .cloned()
+                .collect(),
             next: None,
         },
         reads_back_to: since

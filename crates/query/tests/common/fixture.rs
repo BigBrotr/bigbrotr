@@ -3,11 +3,11 @@
 
 use bigbrotr_store::testkit::TempDb;
 
-use super::{A1, ALL, INS, T0, database, rebuild, run};
+use super::{A1, INS, T0, database, rebuild, run};
 
 pub(crate) const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 pub(crate) const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
-/// The first 8 bytes of A1: one `by_author` prefix and one `by_time` prefix for two authors.
+/// The first 8 bytes of A1: one value of `lists` and one prefix of `events` for two authors.
 pub(crate) const A4: &str = "1111111111111111999999999999999999999999999999999999999999999999";
 /// Two ids with one 8-byte prefix and one `created_at`: one `ids` group.
 pub(crate) const TWIN1: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000001";
@@ -211,6 +211,6 @@ pub(crate) async fn fixture() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     db
 }

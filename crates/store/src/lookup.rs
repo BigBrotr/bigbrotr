@@ -1,18 +1,16 @@
 //! The key reads of the relays (docs/spec/api.md#query-core): one relay, the relay list, and the checks and readings of a
 //! relay, from the registry and the census rows, as the ClickHouse user of the store and with the limits of the request
-//! (`Door`). Beside them the current version of a coordinate, and the addresses of the relay counts (`address_counts`).
+//! (`Door`). Beside them the addresses of the relay counts (`address_counts`).
 
 mod addresses;
 mod candidates;
 mod check;
 mod choice;
 mod collection;
-mod current;
 pub(crate) mod cursor;
 mod door;
 mod evidence;
 mod heard;
-mod latest;
 mod nip11;
 mod others;
 mod pages;
@@ -22,13 +20,13 @@ mod relays;
 
 use std::fmt;
 
+#[cfg(feature = "testkit")]
 use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
     ChecksDoc, Nip11VersionDoc, Nip11VersionsDoc, ReadingsDoc, RelayCountsDoc, RelayDoc,
     RelayState, RelaysBy, RelaysDoc,
 };
-use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::url::RelayUrl;
 
 use crate::locator::Incomplete;
@@ -43,12 +41,10 @@ pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates, last_tries, one as candidate};
 pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
-pub use current::{AT_ONCE, Version, Versions, WHOLE_TEXT, is_text, text_hash};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use evidence::{LimitedCount, limited_rounds};
 pub use heard::{LiveReading, heard};
-pub use latest::{Keys, at_once, d_of, latest, versioned};
 pub use pages::{CheckFilter, ReadingFilter};
 pub use registry::{
     Address, Collect, Log, Registered, Relays, addresses, all as registered, excluded,
@@ -131,17 +127,6 @@ impl std::error::Error for LookupError {
             _ => None,
         }
     }
-}
-
-/// The id of the current version of `coordinate`, without the document of `event`: `NotFound` when none is stored.
-pub async fn current(
-    door: impl Into<Door<'_>>,
-    coordinate: &Coordinate,
-) -> Result<EventId, LookupError> {
-    let of = std::slice::from_ref(coordinate);
-    let (versions, _) = door.into().versions(of).await?;
-    let current = versions.into_iter().next().and_then(|of| of.current);
-    current.map(|v| v.id).ok_or(LookupError::NotFound)
 }
 
 /// The document of the relay of `url` (any address: an alias gives its own document, with no measurements) at

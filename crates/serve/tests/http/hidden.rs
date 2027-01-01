@@ -6,7 +6,7 @@ use crate::access::signed;
 use crate::common::{OPS, asked, get};
 use crate::place::{OTHER, with_secret_relays};
 use crate::public::open;
-use crate::record::{ALL, rebuild_day, run};
+use crate::record::{rebuild_day, run};
 use crate::recorded::D;
 use crate::story::{SECRET, event, id};
 
@@ -136,7 +136,7 @@ async fn no_answer_tells_a_secret_path_that_a_tag_names() {
     for sql in counted(&events).into_iter().chain([current]) {
         run(&db, &sql).await;
     }
-    rebuild_day(&db, &ALL, D.into()).await;
+    rebuild_day(&db, D.into()).await;
     let addr = open(&db).await;
 
     let (mut told, mut found) = (Vec::new(), Vec::new());

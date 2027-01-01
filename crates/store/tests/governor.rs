@@ -721,7 +721,7 @@ async fn row_carries_collect_part() {
     stop_merges(&db).await;
     for i in 0..2 {
         ch.query(&format!(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
+            "INSERT INTO lists (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
         ))
         .execute()
         .await
@@ -731,7 +731,7 @@ async fn row_carries_collect_part() {
         .execute()
         .await
         .unwrap();
-    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived; the
+    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `lists` is derived; the
     // `created_at` of the event is in the partition of every month before 2020, whole and in the past.
     ch.query("INSERT INTO config_log (at, config_hash, levels) VALUES (1, repeat('a', 32), '{}')")
         .execute()
@@ -782,7 +782,7 @@ async fn row_carries_collect_part() {
     assert_eq!(
         s["store"],
         serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0,
-            "most_parts": {"table": "tags", "partition": "tuple()"}, "tables": of_each,
+            "most_parts": {"table": "lists", "partition": "tuple()"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "copies_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "copies_bytes": 0}]}})
     );

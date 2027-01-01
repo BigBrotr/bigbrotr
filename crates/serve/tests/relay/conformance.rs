@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{Client, common, serve};
 use crate::record::fixture::quote;
-use crate::record::{ALL, INS, T0, database, rebuild, run};
+use crate::record::{INS, T0, database, rebuild, run};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/filters-1000.jsonl");
 const EVENTS: usize = 2_000;
@@ -224,7 +224,7 @@ async fn world() -> TempDb {
         )
         .await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     db
 }
 

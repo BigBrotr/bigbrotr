@@ -11,7 +11,7 @@
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start.
 
--- The record: events, copy_changes, readings, relay_urls, config_log, and the locators ids, lists and tags
+-- The record: events, copy_changes, readings, relay_urls, config_log, and the locators ids and lists
 -- (docs/spec/data.md).
 
 CREATE TABLE IF NOT EXISTS events (
@@ -289,42 +289,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS lists_of_events TO lists SQL SECURITY NON
 SELECT l.name AS name, l.value AS value, created_at, kind, pk4, substring(id, 1, 4) AS id4
 FROM events ARRAY JOIN lists AS l;
 
-CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
-  name       FixedString(1) CODEC(ZSTD(3)),
-  value      String         CODEC(ZSTD(3)),
-  created_at UInt64         CODEC(ZSTD(3)),
-  kind       UInt16         CODEC(ZSTD(3)),
-  pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-) ENGINE = ReplacingMergeTree
-ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
-         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
-
--- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_of_url with its
--- dictionary relay_of_url_now, the prune log, the import runs, and the checkpoint of the derived tables
--- (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
-
-CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest first
-  kind       UInt16         CODEC(ZSTD(3)),
-  created_at UInt64         CODEC(Delta, ZSTD(3)),
-  id8        FixedString(8) CODEC(ZSTD(3)),
-  pk4        FixedString(4) CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree
-ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
-         storage_policy = 'derived';
-
-CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author, newest first
-  pk8        FixedString(8) CODEC(ZSTD(3)),
-  created_at UInt64         CODEC(Delta, ZSTD(3)),
-  kind       UInt16         CODEC(ZSTD(3)),
-  id8        FixedString(8) CODEC(ZSTD(3)),
-) ENGINE = ReplacingMergeTree
-ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, min_compress_block_size = 16384,
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
-         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
+-- The locator by_arrival, the relay map relay_of_url with its dictionary relay_of_url_now, the prune log, the import runs,
+-- and the checkpoint of the derived tables (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
 -- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.

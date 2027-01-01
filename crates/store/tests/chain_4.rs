@@ -431,17 +431,17 @@ mod chain {
             epoch.push(known_copy_at(&e, relay, 1, Level::Full), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        refuse(&db, "tags").await;
+        refuse(&db, "lists").await;
         let cut = testkit::commit(&mut db.writers().await.bulk, &mut epoch).await;
         cut.unwrap_err();
-        allow(&db, "tags").await;
+        allow(&db, "lists").await;
 
         let from = clock_us(&db).await;
         let mut start = db.writers().await.bulk;
         assert_eq!(start.complete_journal().await.unwrap().len(), 1);
         let (most, month, all) = marks_of_events(&db, from).await;
         assert!(most <= month && month < all / 2, "{most} {month} {all}");
-        let tags = "SELECT count() FROM tags FINAL WHERE name = 't' AND value = 'cut'";
+        let tags = "SELECT count() FROM lists FINAL WHERE name = 't' AND value = 'cut'";
         assert_eq!(ch_count(&db, tags).await, 20);
     }
 
@@ -480,10 +480,7 @@ mod chain {
         }
         let mut start = db.writers().await.bulk;
         assert_eq!(start.complete_journal().await.unwrap().len(), 1);
-        for locator in ["ids", "by_time", "by_author"] {
-            let rows = format!("SELECT count() FROM {locator} FINAL");
-            assert_eq!(ch_count(&db, &rows).await, 4, "{locator}");
-        }
+        assert_eq!(ch_count(&db, "SELECT count() FROM ids FINAL").await, 4);
         // What a tag that it lost has too many, the prune takes out (`prune::lists`).
         let lacking = db.lists_differ().await.map(|(_, lacking)| lacking);
         assert_eq!(lacking, [0; 2], "{is_merged}");
@@ -501,21 +498,21 @@ mod chain {
             epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        refuse(&db, "by_author").await;
+        refuse(&db, "ids").await;
         let mut cut = db.writers().await.bulk;
         assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
         drop(cut);
-        allow(&db, "by_author").await;
+        allow(&db, "ids").await;
         let journal = "SELECT count(*) FROM epoch_journal";
 
-        swallow(&db, "by_author").await;
+        swallow(&db, "ids").await;
         let mut start = db.writers().await.bulk;
         let ended = start.complete_journal().await;
         assert!(
             matches!(
                 ended,
                 Err(bigbrotr_store::Error::LocatorRows {
-                    table: "by_author",
+                    table: "ids",
                     lacks: 4
                 })
             ),
@@ -524,15 +521,15 @@ mod chain {
         assert_eq!(pg_count(&db, journal).await, 1);
         drop(start);
 
-        keep(&db, "by_author").await;
+        keep(&db, "ids").await;
         let mut start = db.writers().await.bulk;
         assert_eq!(start.complete_journal().await.unwrap().len(), 1);
         assert_eq!(pg_count(&db, journal).await, 0);
-        assert_eq!(ch_count(&db, "SELECT count() FROM by_author").await, 4);
+        assert_eq!(ch_count(&db, "SELECT count() FROM ids").await, 4);
     }
 
     // Property: what the end of a cut epoch reads follows what the epoch held, not what others stored beside it: with 20
-    // events of more than 1 MB between the keys of its bodies, the statement that writes the `tags` rows of the epoch reads
+    // events of more than 1 MB between the keys of its bodies, the statement that writes the `lists` rows of the epoch reads
     // less than one of them. Source of truth: docs/spec/data.md#unclean-stop, the events written here, `system.query_log`.
     #[tokio::test]
     async fn a_cut_epoch_reads_the_tags_of_its_own_bodies() {
@@ -544,16 +541,19 @@ mod chain {
             epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
-        refuse(&db, "tags").await;
+        refuse(&db, "lists").await;
         let mut cut = db.writers().await.bulk;
         assert!(testkit::commit(&mut cut, &mut epoch).await.is_err());
         drop(cut);
-        allow(&db, "tags").await;
+        allow(&db, "lists").await;
         large_neighbours(&db, &events[0]).await;
         let mut start = db.writers().await.bulk;
         assert_eq!(start.complete_journal().await.unwrap().len(), 1);
-        assert_eq!(ch_count(&db, "SELECT count() FROM tags").await, 4);
-        let read = read_for_tags(&db).await;
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM lists FINAL WHERE name = 't'").await,
+            4
+        );
+        let read = read_for_lists(&db).await;
         assert!(read < 1_000_000, "{read} bytes");
     }
 
@@ -568,7 +568,6 @@ mod chain {
         const EACH: usize = 4;
         const DAY_MS: i64 = 86_400_000;
         let (db, uncut) = (TempDb::without_fsync().await, TempDb::without_fsync().await);
-        canon_loader(&db).await;
         let mut relay = Vec::new();
         for db in [&db, &uncut] {
             relay.push(relays(db, 1).await[0]);
@@ -626,8 +625,7 @@ mod chain {
             allow(&db, table.as_str()).await;
             let lacks = ch_count(&db, "SELECT uniqExact(id) FROM events").await
                 - ch_count(&db, "SELECT uniqExact(id8) FROM ids").await;
-            let is_cut_before_ids = matches!(table, Locator::Ids | Locator::Lists);
-            assert_eq!(lacks > 0, is_cut_before_ids, "{case}");
+            assert!(lacks > 0, "{case}");
             for e in bodies {
                 let got = answer(e).await;
                 let waits = matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress.is_none());
@@ -1387,12 +1385,11 @@ mod chain {
         202_612, 202_611, 202_301, 202_302, 202_303, 202_304, 202_305,
     ];
     /// The steps that a random epoch can refuse, in the order of the chain.
-    const FAULTS: [&str; 7] = [
+    const FAULTS: [&str; 6] = [
         "by_arrival",
         "events",
         "copy_changes",
         "ids",
-        "tags",
         "readings",
         "batch",
     ];

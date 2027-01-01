@@ -134,6 +134,8 @@ pub struct Query {
     hides_paths: bool,
     /// The publications whose events, which the installation signs, are among those that a relay serves.
     own: Arc<[Publication]>,
+    /// A list with more events is counted by its index, and the answer says `approximate`.
+    exact: u64,
     /// What the callers of this core share; `None`: each question is read.
     shared: Option<Arc<Shared>>,
 }
@@ -161,6 +163,7 @@ impl Query {
             limits_in_profile: false,
             hides_paths: false,
             own: Arc::default(),
+            exact: lists::EXACT,
             shared: None,
         })
     }
@@ -188,6 +191,7 @@ impl Query {
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
             own: Arc::clone(&self.own),
+            exact: self.exact,
             // another class of callers
             shared: self.shared.as_ref().map(|_| Arc::default()),
         }
@@ -220,6 +224,12 @@ impl Query {
             own: publications.into(),
             ..self
         }
+    }
+
+    /// This core, which counts a list of up to `exact` events one by one.
+    #[must_use]
+    pub fn exact_to(self, exact: u64) -> Query {
+        Query { exact, ..self }
     }
 
     /// The installation that the answers are of.

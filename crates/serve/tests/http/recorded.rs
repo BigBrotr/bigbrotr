@@ -2,7 +2,6 @@
 //! the checks of these two, and one closed day of the tables that the job of a day keeps.
 
 use crate::world::{self, R};
-use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 
 /// The insert day of every row, 2026-12-09, the newest closed one.
@@ -55,17 +54,7 @@ pub(crate) async fn located(db: &TempDb) {
         ))
         .await
         .unwrap();
-    testkit::locate(
-        db.store(),
-        &[
-            Locator::Ids,
-            Locator::Tags,
-            Locator::ByTime,
-            Locator::ByAuthor,
-        ],
-        "1",
-    )
-    .await;
+    testkit::locate(db.store(), "1").await;
 }
 
 /// The user that loads the dictionary of the canonical relays, which a write of the registry needs.

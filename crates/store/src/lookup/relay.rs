@@ -103,9 +103,12 @@ pub(super) async fn relay(
     alerts.extend(measured.alerts);
     let silent = r.health == Some(Health::Down) || r.state == RelayState::Dormant;
     let seen_up_by = match r.health {
-        Some(Health::Down) => Some(others::seen_up(&reads, url, now_ms).await?),
+        Some(Health::Down) => others::seen_up(&reads, url, now_ms).await?,
         _ => None,
     };
+    if seen_up_by.is_none() && r.health == Some(Health::Down) {
+        missing.push(("seen_up_by".to_owned(), MissingWord::NotMeasured));
+    }
     Ok(RelayDoc {
         format: RelayFormat::V1,
         url: r.url.clone(),

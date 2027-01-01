@@ -141,3 +141,28 @@ pub struct EstimatedKey {
     /// The estimated share of the ranking mass that the key holds, 0 to 1.
     pub score: f64,
 }
+
+// docs/spec/statistics.md#rank.
+/// The run: its cut, its seeds and the coverage of its graph (`rank_runs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthorRankRun {
+    pub run: u32,
+    /// The cut of the graph: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// The seeds as npubs, in the byte order of their keys.
+    pub seeds: Vec<String>,
+    /// SHA-256 of the concatenated seed keys in that order, hex.
+    pub seeds_hash: String,
+    /// The keys of the graph.
+    pub nodes: u32,
+    /// The nodes whose follow list at the cut has known tags.
+    pub listed: u32,
+    /// The nodes with no out-edge.
+    pub dangling: u32,
+    /// The follows between the keys of the graph.
+    pub edges: u64,
+    /// The passes that the run made over the graph.
+    pub passes: u16,
+    /// The run ended because the scores no longer moved, not at the limit of passes.
+    pub converged: bool,
+}

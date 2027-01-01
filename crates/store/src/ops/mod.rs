@@ -33,14 +33,7 @@ pub use crate::locator::LOCATORS;
 
 /// The locators that a whole rebuild makes from `events`, the first one first when several need it, as after a restore:
 /// an id that `ids` has says that its event is in its lists.
-pub const REBUILT: [Locator; 6] = [
-    Locator::Lists,
-    Locator::Ids,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
-    Locator::ByArrival,
-];
+pub const REBUILT: [Locator; 3] = [Locator::Lists, Locator::Ids, Locator::ByArrival];
 
 /// The one way to use a change of `bigbrotr.toml` or of the secret files.
 pub const APPLY: &str = "bigbrotr apply";

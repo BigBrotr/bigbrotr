@@ -38,7 +38,7 @@ flowchart LR
     relays[(relay_urls / hosts / relay_state_log / relay_of_url)]
   end
   subgraph DER[ClickHouse derived, rebuilt by SQL]
-    loc[ids / tags / by_time / by_author / by_arrival]
+    loc[ids / lists / by_arrival]
     stats[statistics and coverage tables]
     census[relay_latest / relay_health_day]
   end
@@ -57,7 +57,7 @@ flowchart LR
 | `readings` | one reading of a URL: live or a past time, how far it got, why it ended | `(relay_url_id, started_at, looks_at)` | ≪ 1 |
 | `relay_of_url` | one version of the relay that a URL belongs to | `(relay_url_id, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, written_by, host, relay_url_id, at)` | — |
-| `ids`, `tags`, `by_time`, `by_author`, `by_arrival` | locators into the `events` key; `by_arrival` keeps the last 35 days (default) | by id, tag, kind and time, author and time, arrival | 1, 2.86, 1, 1, 1 |
+| `ids`, `lists`, `by_arrival` | locators into the `events` key. An event is in a list of its pubkey, of its kind and of each one-letter tag; `by_arrival` keeps the last 35 days (default) | by id, by list and time, by arrival | 1, 4.86, 1 |
 | statistics tables | counts per insert day, exact by `FINAL` or `GROUP BY` | see [spec/statistics.md](spec/statistics.md) | — |
 
 Rules that hold the model together:
@@ -79,7 +79,7 @@ Measured on the whole test corpus (167.4 M events, 1.62 G pairs of an event and 
 | `events`, the default levels (`encrypted = "lean"`) | about 282 (estimate from measured shares, [spec/data.md#kind-groups](spec/data.md#kind-groups)) |
 | `sightings`, one row per canonical relay | 52.1 (measured: 5.38 B per row × 9.69) |
 | `sightings`, one row per address, as an import writes them | 69.3 (measured: 3.00 B per row × 23.08) |
-| locators | 75.8 (measured: `ids` 16.3, `tags` 37, `by_time` 11.2, `by_author` 11.3) |
+| locators | 63.9 (measured: `ids` 16.3, `lists` 47.6) |
 | statistics | 40.8 (measured: 6.82 GB on the test corpus, with fewer tables than today) |
 | `samples` | about 4 (estimate: 40.3 B per row, measured on synthetic rows, [spec/data.md#samples](spec/data.md#samples)) |
 
@@ -89,15 +89,15 @@ Planning size: 10 G events at about 10 M new events per day (estimate). The stat
 
 | Case | Per event | At 10 G events | Record only |
 |---|---|---|---|
-| base: default levels on test corpus bodies, 9.69 relays per event, ms times (+1.53 B per sighting, measured) | 481 B | 4.81 TB | 3.64 TB |
-| all full: the same with every kind `full` | 646 B | 6.46 TB | 5.29 TB |
-| heavy: 1,150 B bodies at `full`, 23.08 rows per event | 1,441 B | 14.41 TB | 13.24 TB |
+| base: default levels on test corpus bodies, 9.69 relays per event, ms times (+1.53 B per sighting, measured) | 469 B | 4.69 TB | 3.64 TB |
+| all full: the same with every kind `full` | 634 B | 6.34 TB | 5.29 TB |
+| heavy: 1,150 B bodies at `full`, 23.08 rows per event | 1,429 B | 14.29 TB | 13.24 TB |
 
 Against the target machine:
 
 | Resource | Need | Source |
 |---|---|---|
-| Disk growth | 4.8 GB per day in the base case | 481 B × 10 M (estimate) |
+| Disk growth | 4.7 GB per day in the base case | 469 B × 10 M (estimate) |
 | Free space for compaction and the disk guard | the largest month of the record: a month of 300 M events is about 85 GB of `events` (base), 345 GB (heavy) | estimate ([spec/data.md#partitions](spec/data.md#partitions)) |
 | Write rate | 300,000 sightings/s peak in a history sync; the chain wrote 2 M sightings/s with fsync | measured, engine probe |
 | Statistics job | 54.3 s per test corpus day for all tables of both sets; 10.5 to 22 min for a day that touches every month at 10 G events | measured; estimate, linear |

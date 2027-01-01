@@ -430,40 +430,40 @@ fn the_grants_are_what_an_answer_reads() {
     );
 }
 
-// Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
-// 1,100,000 rows takes a few granules, for the anonymous reader and for `reader`, though most granules start with another
-// person. Source of truth: the rows written here, `index_granularity` of the two tables, and `EXPLAIN ESTIMATE`.
+// Property: the index of `lists` has the time: a slice of 2% of the time of a tag or a pubkey with 100,000 of the
+// 1,100,000 rows of its name takes a few granules, for the anonymous reader and for `reader`, though most granules start
+// with another value. Source of truth: the rows written here, `index_granularity` of the table, and `EXPLAIN ESTIMATE`.
 #[tokio::test]
-async fn a_slice_of_a_person_is_a_slice() {
+async fn a_slice_of_a_list_is_a_slice() {
     let db = TempDb::new().await;
-    for sql in [
-        "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-         SELECT 'p', lower(hex(MD5(toString(number % 200000)))), number, 1, 'abcd', reinterpretAsFixedString(toUInt32(number)) \
-         FROM numbers(1000000)",
-        "INSERT INTO by_author (pk8, created_at, kind, id8) \
-         SELECT left(MD5(toString(number % 200000)), 8), number, 1, reinterpretAsFixedString(number) FROM numbers(1000000)",
-        "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
-         SELECT 'p', 'one', number * 3, 1, 'abcd', reinterpretAsFixedString(toUInt32(number)) FROM numbers(100000)",
-        "INSERT INTO by_author (pk8, created_at, kind, id8) \
-         SELECT 'one', number * 3, 1, reinterpretAsFixedString(number) FROM numbers(100000)",
-        "OPTIMIZE TABLE tags FINAL",
-        "OPTIMIZE TABLE by_author FINAL",
-    ] {
-        db.clickhouse().query(sql).execute().await.unwrap();
+    for name in ["p", "."] {
+        for (value, at, rows) in [
+            (
+                "lower(hex(MD5(toString(number % 200000))))",
+                "number",
+                1_000_000,
+            ),
+            ("'one'", "number * 3", 100_000),
+        ] {
+            let sql = format!(
+                "INSERT INTO lists (name, value, created_at, kind, pk4, id4) SELECT '{name}', {value}, {at}, 1, 'abcd', \
+                 reinterpretAsFixedString(toUInt32(number)) FROM numbers({rows})"
+            );
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
     }
-    for (table, granule, who) in [
-        ("tags", 8_192, "name = 'p' AND value = 'one'"),
-        ("by_author", 1_024, "pk8 = toFixedString('one', 8)"),
-    ] {
+    let whole = "OPTIMIZE TABLE lists FINAL";
+    db.clickhouse().query(whole).execute().await.unwrap();
+    for name in ["p", "."] {
         let slice = format!(
-            "SELECT uniqExact(created_at) FROM bigbrotr.{table} \
-             WHERE {who} AND created_at BETWEEN 100000 AND 106000"
+            "SELECT uniqExact(created_at) FROM bigbrotr.lists \
+             WHERE name = '{name}' AND value = 'one' AND created_at BETWEEN 100000 AND 106000"
         );
-        // 2,000 rows: the granules that hold them, and one at each end
-        let most = (2_000 / granule + 3) * granule;
+        // 2,000 rows are in one granule or two, and one more at each end
+        let most = 4 * 2_048;
         for user in [db.reader().await, db.reader_public().await] {
             let read = estimate(&db, &user, &slice).await.unwrap();
-            assert!(read <= most, "{table} {user}: {read}");
+            assert!(read <= most, "{name} {user}: {read}");
         }
     }
 }

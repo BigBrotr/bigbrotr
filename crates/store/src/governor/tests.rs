@@ -291,7 +291,7 @@ fn sizes_of_a_reading() {
         part("copy_changes", "202705", 9, 40, true),
         part("wanted_log", "202701", 1, 3, true),
         part("author_kind", "tuple()", 2, 200, false),
-        part("tags", "202705", 5, 500, false),
+        part("lists", "202705", 5, 500, false),
         part("author_kind_next", "202705", 1, 900, false),
     ];
     let small = [part("events", "202705", 2, 5, true)];
@@ -310,7 +310,7 @@ fn sizes_of_a_reading() {
                 "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("copy_changes"),
                 "months": { "count": 4, "events_bytes": 121 * GB, "copies_bytes": 7 * GB,
                             "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] },
-                "tables": [table("tags", 500), table("events", 273), table("author_kind", 200),
+                "tables": [table("lists", 500), table("events", 273), table("author_kind", 200),
                            table("copy_changes", 47), table("wanted_log", 3)] }),
         ),
         (

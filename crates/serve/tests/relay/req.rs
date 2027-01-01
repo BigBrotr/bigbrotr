@@ -1,10 +1,12 @@
 //! `REQ`, `CLOSE`, `COUNT` and `EVENT` over the fixture of the query core, whose rows say what each filter holds.
 
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::http::App;
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
@@ -12,7 +14,7 @@ use serde_json::{Value, json};
 use super::sync::set_of;
 use super::{Client, common, start, trust};
 use crate::record::fixture::{A2, A3, A4, Ev, TWIN1, TWIN2, bodies, fixture, id_of, insert_events};
-use crate::record::{A1, ALL, T0, rebuild, run};
+use crate::record::{A1, T0, rebuild, run};
 
 /// The fixture, with a row of `current` for the kind 0 of `A1`: `id_of(44)` replaces the older ones. Its other keys
 /// have no row, so each of their versions stands.
@@ -214,7 +216,7 @@ async fn a_date_in_the_future() {
         tags: vec![],
     };
     run(&db, &insert_events(&[later])).await;
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     let addr = start(common::app(&db).await).await;
     let mut client = Client::open(addr).await;
     let now = kept(&|e| e.pubkey == A4 && e.kind == 1);
@@ -234,6 +236,47 @@ async fn a_date_in_the_future() {
         assert_eq!(count[2], json!({ "count": n }), "{filter}");
         ids.sort();
         assert_eq!(set_of(&mut client, &filter).await, ids, "{filter}");
+    }
+}
+
+// Property: a list above the bound of an exact count is counted by its index, and each answer says so: `approximate` in the
+// JSON and in `COUNT`, "about" on the page; at the bound none has it. Source of truth: the events of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_list_is_counted_about() {
+    let db = world().await;
+    // a kind with no versions, each event stored full: the relay and the site count the same
+    let n = kept(&|e| e.kind == 7).len();
+    assert_eq!(bodies().iter().filter(|e| e.kind == 7).count(), n);
+    for (exact, is_about) in [(n, false), (n - 1, true)] {
+        let core = async || {
+            let core = common::query(&db, &common::visitor(&db).await).await;
+            core.exact_to(u64::try_from(exact).unwrap())
+        };
+        let about = common::installation(&db.postgres_url()).await;
+        let app = App::public(common::access(), core().await, core().await, about);
+        let app = Arc::new(app.limited(common::HOUR));
+        let addr = super::serve(app, &[Surface::Web, Surface::Api, Surface::Relay]).await;
+
+        let count = Client::open(addr)
+            .await
+            .count(&[json!({ "kinds": [7] })])
+            .await;
+        let want = match is_about {
+            true => json!({ "count": n, "approximate": true }),
+            false => json!({ "count": n }),
+        };
+        assert_eq!(count[2], want);
+        // a page that has the whole list counts its rows
+        let list = common::get(addr, "/v1/events?kind=7&limit=5").await.ok();
+        assert_eq!(
+            (&list["events"]["total"], &list["events"]["approximate"]),
+            (&json!(n), &if is_about { json!(true) } else { Value::Null }),
+            "{list}"
+        );
+        let page = common::get(addr, "/events?kind=7&limit=5").await;
+        assert_eq!(page.status, 200);
+        let says = |words: &str| page.text().contains(&format!(" of {words}{n}"));
+        assert_eq!((says("about "), says("")), (is_about, !is_about));
     }
 }
 

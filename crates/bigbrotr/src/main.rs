@@ -792,7 +792,7 @@ mod tests {
                 fix: text(),
             },
             Error::LocatorRows {
-                table: "by_time",
+                table: "ids",
                 lacks: 1,
             },
             Error::SecretNamed { kind: 62 },

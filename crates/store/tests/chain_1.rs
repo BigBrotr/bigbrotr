@@ -303,13 +303,13 @@ async fn chain_order_events_first() {
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relay_urls"]);
     let bodies = span(&["by_arrival", "events"]);
-    let parallel = span(&["copy_changes", "ids", "tags", "by_time", "by_author"]);
+    let parallel = span(&["copy_changes", "ids"]);
     let readings_step = span(&["readings"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
     assert!(relays_step.1 <= bodies.0, "{log:?}");
     assert!(bodies.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= readings_step.0, "{log:?}");
-    assert_eq!(log.len(), 10, "one insert per table: {log:?}");
+    assert_eq!(log.len(), 7, "one insert per table: {log:?}");
 }
 
 // Property: the same epoch committed twice leaves the record of one commit: equal FINAL counts and rows, and no
@@ -663,7 +663,7 @@ mod writer {
                 .unwrap();
             assert_eq!(days, [day], "{table}");
         }
-        assert!(ch_count(&db, "SELECT count() FROM tags").await > 0);
+        assert!(ch_count(&db, "SELECT count() FROM lists").await > 0);
         let batch: Vec<i32> = db
             .postgres()
             .query("SELECT DISTINCT insert_day FROM batch", &[])
@@ -741,7 +741,7 @@ mod writer {
         assert_eq!(meta.tags, full.tags);
         let tagged: HashSet<String> = db
             .clickhouse()
-            .query("SELECT hex(id4) FROM tags")
+            .query("SELECT hex(id4) FROM lists WHERE name = 't'")
             .fetch_all::<String>()
             .await
             .unwrap()
@@ -752,8 +752,8 @@ mod writer {
     }
 
     // Property: at `meta` an event keeps the first `d` tag of an addressable kind and the first `expiration` tag, each
-    // as its name and value, whatever the value is, and no other tag; the locator `tags` holds a row for each kept `d`
-    // with a value, and none for `expiration`, which is no single letter. Source of truth: docs/spec/data.md#levels,
+    // as its name and value, whatever the value is, and no other tag; an addressable event is in the list of its `d`, the
+    // empty one where it has none, and no event in one of `expiration`, which is no single letter. Source of truth: docs/spec/data.md#levels,
     // applied by hand to the tags below, and the rows read by SQL.
     #[tokio::test]
     async fn meta_keeps_two_tags() {
@@ -823,12 +823,22 @@ mod writer {
         assert_eq!(rows, want);
         let located: Vec<(u16, String, String)> = db
             .clickhouse()
-            .query("SELECT kind, toString(name), value FROM tags ORDER BY kind")
+            .query("SELECT kind, toString(name), value FROM lists WHERE name NOT IN ('.', ':') ORDER BY kind")
             .fetch_all()
             .await
             .unwrap();
         let d = |kind: u16, value: &str| (kind, "d".to_owned(), value.to_owned());
-        assert_eq!(located, [d(30_001, ""), d(30_003, "a"), d(30_023, "v")]);
+        assert_eq!(
+            located,
+            [
+                d(30_000, ""),
+                d(30_001, ""),
+                d(30_002, ""),
+                d(30_003, "a"),
+                d(30_023, "v"),
+                d(39_999, "")
+            ]
+        );
     }
 
     // Property: an id at three levels in one epoch keeps one body row, the richest, whatever the order of the copies,
@@ -979,7 +989,6 @@ mod writer {
             "events",
             "copy_changes",
             "ids",
-            "tags",
             "readings",
             "relay_urls",
         ] {
@@ -1001,7 +1010,6 @@ mod writer {
             "events",
             "copy_changes",
             "ids",
-            "tags",
             "readings",
         ] {
             assert_eq!(
@@ -1033,7 +1041,7 @@ mod writer {
     // `chain_ms`, for an epoch with rows and one with none; at least the delay of the engine when a locator is slow, also
     // on the retry of a transaction that failed after the ClickHouse steps, which runs no step again and whose
     // `chain_ms` still holds the time of those steps. Source of truth: a ClickHouse whose table settings delay each
-    // insert into `tags` by 3 s.
+    // insert into `ids` by 3 s.
     #[tokio::test]
     async fn ack_locator_time() {
         const DELAY_MS: u32 = 3_000;
@@ -1060,19 +1068,19 @@ mod writer {
         testkit::seal(&mut empty, SEAL_MS, W_MS);
         within(&w.commit(&empty).await.unwrap());
 
-        // A slow ClickHouse: each insert into `tags` waits.
+        // A slow ClickHouse: each insert into `ids` waits.
         let ch = db.clickhouse();
-        ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
+        ch.query("SYSTEM STOP MERGES ids").execute().await.unwrap();
         for i in 0..2 {
             ch.query(&format!(
-                "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
+                "INSERT INTO ids (id8, created_at, kind, pk4) VALUES ('{i}', 1, 1, 'abcd')"
             ))
             .execute()
             .await
             .unwrap();
         }
         ch.query(
-            "ALTER TABLE tags MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
+            "ALTER TABLE ids MODIFY SETTING parts_to_delay_insert = 1, parts_to_throw_insert = 1000000, \
              max_delay_to_insert = 3, min_delay_to_insert_ms = 3000",
         )
         .execute()

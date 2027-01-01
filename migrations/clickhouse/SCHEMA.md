@@ -380,7 +380,7 @@ SELECT kind, count() AS events FROM bb.events WHERE kind IN (0, 1, 3) AND create
 
 Lookup view. Parameters: author String, kinds Array(UInt16).
 
-The events of {author} of the kinds {kinds}, newest first, as bb.events; kinds = [] gives every kind, through by_author.
+The events of {author} of the kinds {kinds}, newest first, as bb.events; kinds = [] gives every kind, through the list of the author.
 
 Answers: Which events of these kinds did this author sign? An empty list gives every kind.
 

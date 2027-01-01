@@ -58,7 +58,6 @@ pub(in crate::upkeep) async fn fill(db: &TempDb, world: &[Facts]) {
         "INSERT INTO copy_changes (created_at, id, relay_url_id, change_number, method, first, kind) \
          SELECT created_at, id, 1, 0, 'req', (20000, now64(3), unhex(repeat('07', 8))), kind FROM world".to_owned(),
         "INSERT INTO ids SELECT substring(id, 1, 8), created_at, kind, unhex('07070707') FROM world".to_owned(),
-        "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), unhex('07070707') FROM world".to_owned(),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
@@ -165,11 +164,9 @@ async fn the_record_comes_to_the_rule() {
         let copies = "SELECT lower(hex(id)) AS event FROM copy_changes ORDER BY event";
         let copies: Vec<String> = db.clickhouse().query(copies).fetch_all().await.unwrap();
         assert!(copies.iter().eq(got.iter().map(|(id, _)| id)));
-        for index in ["ids", "by_time"] {
-            let sql = format!("SELECT count() FROM {index}");
-            let rows: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
-            assert_eq!(rows, crate::count(got.len()), "{index}");
-        }
+        let rows = "SELECT count() FROM ids";
+        let rows: u64 = db.clickhouse().query(rows).fetch_one().await.unwrap();
+        assert_eq!(rows, crate::count(got.len()));
         let marked = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND active \
                       AND has_lightweight_delete";
         let marked: u64 = db.clickhouse().query(marked).fetch_one().await.unwrap();

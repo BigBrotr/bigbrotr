@@ -528,6 +528,28 @@ async fn the_first_page_says_what_is_counted() {
     }
 }
 
+// Property: the page of the installation opens while the record gives no answer in the time of a visitor. Source of truth: a
+// table that takes a minute to read.
+#[tokio::test]
+async fn the_installation_opens_while_the_record_is_slow() {
+    let db = crate::record::database().await;
+    for sql in [
+        "RENAME TABLE config_log TO config_log_own",
+        "CREATE VIEW config_log SQL SECURITY NONE AS SELECT * FROM config_log_own \
+         WHERE (SELECT count() FROM numbers(60) WHERE sleepEachRow(1) = 0 SETTINGS max_block_size = 1) > 0",
+    ] {
+        crate::record::run(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    let page = get(addr, "/installation").await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let meta = get(addr, "/v1/meta").await.ok();
+    assert_eq!(
+        (&meta["collect"], &meta["record"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
 // Property: each page of what is counted opens before the first night and after it, its data has the numbers of that night,
 // each link of it answers, and what a reader asks wrong is refused. What nobody counts yet is no data, and never 0. Source of
 // truth: the rows of `counted`.

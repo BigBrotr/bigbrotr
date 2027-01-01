@@ -232,7 +232,7 @@ async fn refuses_what_no_rebuild_takes() {
         let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         let said = stderr(&out);
-        for table in ["ids", "by_author"] {
+        for table in ["ids", "lists"] {
             assert!(said.contains(table), "{args:?}: {said}");
         }
         assert_eq!(state(&db).await, before, "{args:?}");

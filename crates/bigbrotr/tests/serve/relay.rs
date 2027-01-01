@@ -25,7 +25,7 @@ use super::common::history::days_of_last_month;
 use super::common::proxy::Proxy;
 use super::common::role::{Collect as Role, RELAYS_AT, count, env, replay, urls, wait_until};
 use super::common::strfry::Strfry;
-use super::rows::{ALL, database, rebuild_day, run};
+use super::rows::{database, rebuild_day, run};
 use super::{Folder, installed, ops, serving, with};
 
 const HOUR: u64 = 3_600;
@@ -191,7 +191,7 @@ impl Archive {
         let versions = "SELECT kind, pubkey, if(kind = 0, '', 'page'), max((created_at, bitNot(id))), 3 FROM events \
                         WHERE kind IN (0, 30023) GROUP BY kind, pubkey";
         run(&db, &format!("INSERT INTO current {versions}")).await;
-        rebuild_day(&db, &ALL, i32::try_from(came).unwrap()).await;
+        rebuild_day(&db, i32::try_from(came).unwrap()).await;
 
         let (folder, env) = installed(&db, serve).await;
         folder.write("secrets/serve_tokens", tokens);

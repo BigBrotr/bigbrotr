@@ -218,7 +218,7 @@ async fn delete_copied(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u
     Ok(deleted)
 }
 
-/// The partitions whose rows are at the target now, oldest first, for the rebuild job of `tags`.
+/// The partitions whose rows are at the target now, oldest first, for the rebuild job of `lists`.
 pub(super) async fn months(store: &Store, rewrite: Rewrite) -> Result<Vec<u32>, Error> {
     partitions(store, &rewrite.rows(&[rewrite.to.as_str()])).await
 }

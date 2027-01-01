@@ -115,7 +115,7 @@ async fn each_merge_is_synced() {
     let ch = db.clickhouse();
     for copy in [
         "CREATE TABLE events_next AS events",
-        "CREATE TABLE tags_next AS tags SETTINGS min_free_disk_bytes_to_perform_insert = 0",
+        "CREATE TABLE lists_next AS lists SETTINGS min_free_disk_bytes_to_perform_insert = 0",
     ] {
         ch.query(copy).execute().await.unwrap();
     }
@@ -129,7 +129,7 @@ async fn each_merge_is_synced() {
         .unwrap();
     let without: Vec<&String> = tables.iter().filter(|t| !t.1).map(|t| &t.0).collect();
     assert_eq!(without, [""; 0]);
-    for table in ["schema_migrations", "events_next", "tags_next", "day_new"] {
+    for table in ["schema_migrations", "events_next", "lists_next", "day_new"] {
         assert!(tables.iter().any(|t| t.0 == table), "{table}");
     }
 }

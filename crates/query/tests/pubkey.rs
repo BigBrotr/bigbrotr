@@ -13,7 +13,7 @@ use bigbrotr_query::{PubkeyAsked, Query};
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 
-use common::{A1, ALL, ANSWER, INS, T0, anonymous, database, done, rebuild, run};
+use common::{A1, ANSWER, INS, T0, anonymous, database, done, rebuild, run};
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
@@ -170,7 +170,7 @@ async fn record() -> TempDb {
     ] {
         run(&db, &sql).await;
     }
-    rebuild(&db, &ALL).await;
+    rebuild(&db).await;
     for table in ["list_span", "author_counts", "current"] {
         done(&db, table, INS, "ok").await;
     }

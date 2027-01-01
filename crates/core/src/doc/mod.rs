@@ -35,12 +35,8 @@ macro_rules! format_word {
     };
 }
 
-mod author;
-mod count;
 mod coverage;
 mod cut;
-mod event;
-mod events;
 mod failed;
 mod fields;
 mod hidden;
@@ -49,38 +45,23 @@ mod links;
 mod meta;
 mod page;
 mod problem;
+mod profile;
 mod rank;
 mod relay;
 mod relay_facts;
 mod status;
 mod status_hours;
 
-pub use author::{
-    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
-    CHECKED_EVENTS, DeclaredRelay, DeletionRequest, DeletionRequests, DeletionTarget,
-    FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxReason, Profile, RankState,
-    RelaysBucket, RelaysPerEvent, declared,
-};
-pub use count::{
-    Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
-    KindCount,
-};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelays, RelayCoverage, Window,
 };
 pub use cut::{
     Cut, Denominator, FirstCount, METHODS, Period, Source, sats, share, slug, thousands,
 };
-
-pub use event::{EventBody, Marks, Stored};
-pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
 pub use failed::{DISCOVERY, FailedTable, FailedWhy, failed_first, unknown_failure};
 pub use fields::labels;
 pub use hidden::NamesRelays;
-pub use index::{
-    IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
-    ResolvedType, RouteAccess,
-};
+pub use index::{IndexDoc, IndexFormat, IndexLinks, IndexRoute, RouteAccess};
 pub use links::{Link, Links, MAX_TARGET, SelfLink};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
@@ -93,9 +74,10 @@ pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
     ProblemType, Quota, Sought, quoted,
 };
+pub use profile::declared;
 pub use rank::{
-    EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc, RankEstimateFormat,
-    RankFormat, RankedKey,
+    AuthorRankRun, EstimateMeaning, EstimateRun, EstimatedKey, RankDoc, RankEstimateDoc,
+    RankEstimateFormat, RankFormat, RankedKey,
 };
 pub use relay::{
     AddressCounts, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
@@ -156,11 +138,6 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<IndexDoc>,
     },
     Document {
-        name: "resolve",
-        major: 1,
-        schema: schema_of::<ResolveDoc>,
-    },
-    Document {
         name: "relays",
         major: 1,
         schema: schema_of::<RelaysDoc>,
@@ -199,21 +176,6 @@ pub const DOCUMENTS: &[Document] = &[
         name: "problem",
         major: 1,
         schema: schema_of::<ProblemDoc>,
-    },
-    Document {
-        name: "events",
-        major: 1,
-        schema: schema_of::<EventsDoc>,
-    },
-    Document {
-        name: "count",
-        major: 1,
-        schema: schema_of::<CountDoc>,
-    },
-    Document {
-        name: "author",
-        major: 1,
-        schema: schema_of::<AuthorDoc>,
     },
     Document {
         name: "coverage",
@@ -308,8 +270,6 @@ pub enum MissingWord {
     NotYet,
     /// The job tried to count it, and failed: it tries again.
     Failed,
-    /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
-    NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
     /// The engine that holds it did not give it in the time that a screen waits.
@@ -333,7 +293,6 @@ impl MissingWord {
             MissingWord::NotMeasured => "not measured here",
             MissingWord::NotYet => "not counted yet",
             MissingWord::Failed => "failed, tried again",
-            MissingWord::NotKeptPerInsertDay => "not kept by day",
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "not read this time",
             MissingWord::NoLogin => "no login here",
@@ -349,7 +308,6 @@ impl MissingWord {
             MissingWord::NotMeasured => "are not measured here",
             MissingWord::NotYet => "are not counted yet",
             MissingWord::Failed => "could not be counted",
-            MissingWord::NotKeptPerInsertDay => "are not kept by day",
             MissingWord::OverBudget => "do not fit the budget of one request",
             MissingWord::NotRead => "could not be read this time",
             MissingWord::NoLogin => "cannot be read here",
