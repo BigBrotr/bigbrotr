@@ -72,11 +72,18 @@ pub fn page(d: &Data) -> Page {
             .clone()
             .map(|url| Fact::new("As a relay", code(url))),
     );
+    let api = To::from(Place::Api).data();
+    facts.push(
+        Fact::new("For programs", text("OpenAPI").to(api))
+            .more(quiet("each route, its choices and its answer")),
+    );
     let a = &d.address;
     let api = format!(
         "curl {a}/v1/relay/tidewater.example\n\
          curl '{a}/v1/kind/1?list=over_time&format=csv'\n\
          curl {a}/v1/statistic/copies-per-event\n\
+         # with the relays of each event\n\
+         curl '{a}/v1/events?kinds=1&with=relays&format=csv'\n\
          # only new events: each answer has the cursor for the next question\n\
          curl '{a}/v1/events?after=CURSOR'\n\
          # a filter as relays take it (NIP-01)\n\

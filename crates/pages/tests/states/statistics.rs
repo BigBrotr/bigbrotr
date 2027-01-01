@@ -3,92 +3,68 @@
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::time::Date;
 use bigbrotr_pages::filter::Asked;
-use bigbrotr_pages::say::Unit;
 use bigbrotr_pages::shape::*;
-use bigbrotr_pages::statistics::{self, All, Block, Form, NotYet, One};
+use bigbrotr_pages::statistics::{self, All, Block, Each, Form, One, Stand};
 use bigbrotr_pages::to::Place;
 
 use super::kinds::{by_month, copies, delay};
 use super::pubkey::{hours, rows};
 use super::world::*;
 
-fn all() -> All {
-    let count = Count::new;
+/// A number of each of the 17: now, before, and the months without data at the start.
+const NUMBERS: [(&str, f64, f64, usize); 17] = [
+    ("events", 22_060_000.0, 21_440_000.0, 0),
+    ("delay", 1.2, 1.3, 54),
+    ("most-cited-events", 1_811.0, 1_790.0, 60),
+    ("zaps", 1_209_122.0, 1_154_800.0, 24),
+    ("hours-of-the-week", 14_204_118.0, 14_001_500.0, 0),
+    ("active-pubkeys", 402_771.0, 393_300.0, 0),
+    ("returning-pubkeys", 0.184, 0.181, 0),
+    ("most-active-pubkeys", 0.346, 0.338, 0),
+    ("followers", 204_118.0, 202_700.0, 0),
+    ("copies-per-event", 3.6, 3.5, 0),
+    ("relays-for-most-events", 118.0, 120.0, 0),
+    ("events-in-common", 1_204.0, 1_186.0, 25),
+    ("no-longer-found", 14_204_118.0, 13_375_000.0, 54),
+    ("deletion-requests", 291_452.0, 275_200.0, 0),
+    ("relays-online", 1_297.0, 1_285.0, 25),
+    ("relay-lists", 1_240_338.0, 1_225_600.0, 20),
+    ("groups-of-relays", 0.264, 0.26, 25),
+];
+
+pub(crate) fn full() -> All {
+    let stand = |slug| {
+        let found = NUMBERS.iter().find(|(name, ..)| *name == slug);
+        let (_, now, before, from) = *found.unwrap();
+        let course = course(Count::new(slug, slug), now, before, from);
+        Stand::Counted {
+            now: course.now,
+            values: course.values,
+        }
+    };
+    let start = Date::new(2021, 1, 1).unwrap();
     All {
         as_of: NOW,
         counted_to: yesterday(),
         asked: Asked::default(),
-        over_time: months(vec![
-            course(count("events", "Events"), 22_060_000.0, 21_440_000.0, 0),
-            course(
-                Count::of(Unit::Seconds, "delay", "Delay").note("half of the events within"),
-                1.2,
-                1.3,
-                54,
-            ),
-            course(count("zaps", "Zaps"), 1_209_122.0, 1_154_800.0, 24),
-            course(
-                count("active-pubkeys", "Active pubkeys"),
-                402_771.0,
-                393_300.0,
-                0,
-            ),
-            course(
-                Count::share("returning-pubkeys", "Returning pubkeys"),
-                0.184,
-                0.181,
-                0,
-            ),
-            course(
-                Count::of(Unit::Average, "copies-per-event", "Copies per event"),
-                3.6,
-                3.5,
-                0,
-            ),
-            course(
-                count("no-longer-found", "No longer found"),
-                14_204_118.0,
-                13_375_000.0,
-                54,
-            ),
-            course(
-                count("relays-online", "Relays online"),
-                1_297.0,
-                1_285.0,
-                25,
-            ),
-            course(
-                Count::share("groups-of-relays", "Groups of relays"),
-                0.264,
-                0.26,
-                25,
-            ),
-        ]),
-        not_yet: vec![NotYet {
-            statistic: "relay-lists",
-            from: None,
-        }],
+        each: Each::of(start, months(vec![]).read_from, stand),
         hours: Some(hours(900_000)),
     }
 }
 
-/// On its first day.
-fn new() -> All {
-    let wait = |statistic, from| NotYet { statistic, from };
+/// On its first day: some wait for a day, some for what must be counted before, of the others nothing is known.
+pub(crate) fn empty() -> All {
+    let start = Date::new(2027, 1, 1).unwrap();
+    let stand = |slug| match slug {
+        "events" | "relays-online" => Stand::NotYet(Some(start)),
+        "active-pubkeys" => Stand::NotYet(Date::new(2027, 1, 30)),
+        "copies-per-event" => Stand::NotYet(None),
+        _ => Stand::NoData,
+    };
     All {
-        over_time: OverTime {
-            counts: vec![],
-            read_from: None,
-            ..all().over_time
-        },
-        not_yet: vec![
-            wait("events", Date::new(2027, 1, 1)),
-            wait("active-pubkeys", Date::new(2027, 1, 30)),
-            wait("copies-per-event", None),
-            wait("relays-online", Date::new(2027, 1, 1)),
-        ],
+        each: Each::of(start, None, stand),
         hours: None,
-        ..all()
+        ..full()
     }
 }
 
@@ -370,8 +346,8 @@ pub(crate) fn states() -> Vec<super::Made> {
     let page = |name, answer: &One| super::made(name, answer, statistics::one);
     let [delay, copies, hours, cited] = simple();
     vec![
-        super::made("statistics", &all(), statistics::all),
-        super::made("statistics-small", &new(), statistics::all),
+        super::made("statistics", &full(), statistics::all),
+        super::made("statistics-small", &empty(), statistics::all),
         page("statistic-events", &events()),
         page("statistic-active-pubkeys", &active_pubkeys()),
         page("statistic-events-in-common", &in_common()),

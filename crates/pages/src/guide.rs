@@ -160,7 +160,7 @@ fn words(id: &'static str, name: &'static str, words: &Words) -> Section {
 pub fn page(g: &Guide) -> Page {
     let statistics = STATISTICS.iter().map(|one| {
         let page = text("The numbers").to(one.place());
-        Section::new(one.slug, one.name, vec![line(one.counted)])
+        Section::new(one.count.key, one.count.name, vec![line(one.counted)])
             .ways(page.into())
             .open()
     });

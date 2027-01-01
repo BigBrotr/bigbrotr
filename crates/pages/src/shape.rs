@@ -13,8 +13,8 @@ use serde_json::{Value as Json, json};
 
 use crate::filter::{Asked, Choice};
 use crate::page::{
-    Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series, Sign,
-    Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
+    Bit, Cell, Column, Dot, Fact, Grid, Layers, Line, Message, Order, Part, Role, Section, Series,
+    Sign, Step, Table, Text, Where, code, no_data, quiet, strong, text, whole,
 };
 use crate::say::{self, Unit};
 use crate::things::{self, Names, RelayState, Standing};
@@ -469,34 +469,40 @@ impl OverTime {
 
     /// All counts in one table, and under it from which relays they are.
     pub(crate) fn table(&self, first: &str) -> Vec<Part> {
-        self.linked(first, |_| None)
-    }
-
-    /// The same, each name with a link to the place that `to` gives for its key.
-    pub(crate) fn linked(&self, first: &str, to: impl Fn(&str) -> Option<Place>) -> Vec<Part> {
-        let row = |course: &Course| {
-            let name = text(course.count.name);
-            let mut name = vec![match to(course.count.key) {
-                Some(place) => name.to(place),
-                None => name,
-            }];
-            if !course.count.note.is_empty() {
-                name.push(quiet(format!(" {}", course.count.note)));
-            }
-            let unit = course.count.unit;
-            let now = course
-                .now
-                .map_or(String::new(), |m| say::exact(m.now, unit));
-            let change = course.now.map_or(String::new(), |m| m.change(unit));
-            (name, now, change, self.series(course))
-        };
-        let table = Table::over_time(first, self.counts.iter().map(row).collect());
-        let mut parts = vec![Part::Table(table)];
+        let lines = self
+            .counts
+            .iter()
+            .map(|one| self.line(one, None, no_data()));
+        let mut parts = vec![Part::Table(Table::over_time(first, lines.collect()))];
         parts.extend(
             self.read_from
                 .map(|read| Part::Line(vec![quiet(read.words())])),
         );
         parts
+    }
+
+    /// The line of one count, with the place that its name opens; `absent` stands where it has no number now.
+    pub(crate) fn line(
+        &self,
+        course: &Course,
+        to: Option<Place>,
+        absent: Bit,
+    ) -> (Line, Line, String, Series) {
+        let Count {
+            name, note, unit, ..
+        } = course.count;
+        let mut name = vec![match to {
+            Some(place) => text(name).to(place),
+            None => text(name),
+        }];
+        if !note.is_empty() {
+            name.push(quiet(format!(" {note}")));
+        }
+        let now = course
+            .now
+            .map_or(absent, |moved| text(say::exact(moved.now, unit)));
+        let change = course.now.map_or(String::new(), |moved| moved.change(unit));
+        (name, now.into(), change, self.series(course))
     }
 
     /// Of one count alone, with a scale.

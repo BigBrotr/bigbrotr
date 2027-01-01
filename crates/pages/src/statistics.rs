@@ -8,16 +8,17 @@ use serde::{Serialize, Serializer};
 use crate::events::{self, Row};
 use crate::filter::{AS_OF, Asked, Choice, KIND, choice, main};
 use crate::list::List;
-use crate::page::{Line, Page, Part, Section, pairs, quiet, text};
-use crate::say;
-use crate::shape::{self, At, Counts, Hours, Matrix, Measure, OverTime, over_time};
+use crate::page::{Line, Page, Part, Section, Step, Table, no_data, pairs, quiet, text};
+use crate::say::{self, Unit};
+use crate::shape::{
+    self, At, Count, Counts, Course, Hours, Matrix, Measure, Moved, OverTime, ReadFrom, over_time,
+};
 use crate::things::Names;
 use crate::to::{Place, To};
 
 pub(crate) struct Statistic {
-    /// Its word in the address, in the command and in the JSON.
-    pub slug: &'static str,
-    pub name: &'static str,
+    /// Its word in the address, in the command and in the JSON, its name, and the one number of it in the list.
+    pub count: Count,
     pub group: Group,
     /// What it counts, in one line.
     pub what: &'static str,
@@ -43,16 +44,14 @@ const GROUPS: [(Group, &str, &str); 4] = [
 ];
 
 const fn of(
-    slug: &'static str,
-    name: &'static str,
+    count: Count,
     group: Group,
     what: &'static str,
     counted: &'static str,
     choices: &'static [Choice],
 ) -> Statistic {
     Statistic {
-        slug,
-        name,
+        count,
         group,
         what,
         counted,
@@ -60,6 +59,9 @@ const fn of(
     }
 }
 
+/// A number that changed later stands there as it was.
+const AS_OF_WHICH: &str =
+    "As of a day: each of the last 90 days, and each month end, with the numbers of that day.";
 const DAY: &[Choice] = &[AS_OF];
 const OF_KIND: &[Choice] = &[AS_OF, KIND];
 const WEEKS: Choice = choice(
@@ -82,136 +84,121 @@ const CITED: Choice = main(choice(
 
 pub(crate) const STATISTICS: [Statistic; 17] = [
     of(
-        "events",
-        "Events",
+        Count::new("events", "Events"),
         Group::Events,
         "By the month that is written in them.",
         "Each signed event once, on however many relays it is, by the month written in it. Each version of a list or of user metadata is one event. “By the day they were found” uses the day on which the first relay had it here. By NIP: the sum of the kinds that the NIP defines; a NIP that defines no kind has no line.",
         DAY,
     ),
     of(
-        "delay",
-        "Delay",
+        Count::of(Unit::Seconds, "delay", "Delay").note("half of the events within"),
         Group::Events,
         "From the time written in an event to the first relay.",
         "The time at which the first relay sent the event, less the time written in it. Only events that came live. Where the clock of an author is ahead, the time is below zero.",
         OF_KIND,
     ),
     of(
-        "most-cited-events",
-        "Most cited events",
+        Count::new("most-cited-events", "Most cited events").note("pubkeys, the most cited"),
         Group::Events,
         "By the pubkeys that replied, reacted, reposted, quoted or zapped on one day.",
         "Pubkeys that replied to the event, reacted to it, reposted, quoted or zapped it on that day. A pubkey counts once.",
         &[AS_OF, KIND, CITED],
     ),
     of(
-        "zaps",
-        "Zaps",
+        Count::new("zaps", "Zaps"),
         Group::Events,
         "Receipts of zaps.",
         "Events of kind 9735. The sats are those of the invoice in the receipt. Any service can sign a receipt.",
         DAY,
     ),
     of(
-        "hours-of-the-week",
-        "Hours of the week",
+        Count::new("hours-of-the-week", "Hours of the week").note("in the busiest hour"),
         Group::Events,
         "When events are written, UTC.",
         "Events by the hour written in them, UTC, average of the weeks chosen.",
         &[KIND, WEEKS],
     ),
     of(
-        "active-pubkeys",
-        "Active pubkeys",
+        Count::new("active-pubkeys", "Active pubkeys"),
         Group::Pubkeys,
         "Pubkeys that signed an event in a month.",
         "Pubkeys that signed one event or more in the month. New: the first event is of this month. Came back: active before, not in the month before. One-time pubkeys of gift wraps are left out.",
         OF_KIND,
     ),
     of(
-        "returning-pubkeys",
-        "Returning pubkeys",
+        Count::of(Unit::Share, "returning-pubkeys", "Returning pubkeys").note("one month later"),
         Group::Pubkeys,
         "New pubkeys that are active again later.",
         "Pubkeys by the month of their first event. The share that signed one event or more in the later month. First to last event: pubkeys with no event for 90 days.",
         DAY,
     ),
     of(
-        "most-active-pubkeys",
-        "Most active pubkeys",
+        Count::of(Unit::Share, "most-active-pubkeys", "Most active pubkeys")
+            .note("share of the first 100"),
         Group::Pubkeys,
         "Their share of all events.",
         "Pubkeys in the order of their events in 30 days, and the share of all events that they signed.",
         OF_KIND,
     ),
     of(
-        "followers",
-        "Followers",
+        Count::new("followers", "Followers").note("pubkeys with 10 or more"),
         Group::Pubkeys,
         "By the newest follow list of each pubkey.",
         "Pubkeys whose newest follow list (kind 3) names this pubkey.",
         DAY,
     ),
     of(
-        "copies-per-event",
-        "Copies per event",
+        Count::of(Unit::Average, "copies-per-event", "Copies per event").note("relays, on average"),
         Group::Copies,
         "On how many relays one event is.",
         "Relays on which the event is found, or was found at the last check before the relay gave no answer. “Id only” counts as a copy. Older versions of a list or of user metadata are left out. Mirrors as one: relays with 99 % of their events in common count as one relay.",
         OF_KIND,
     ),
     of(
-        "relays-for-most-events",
-        "Relays for most events",
+        Count::new("relays-for-most-events", "Relays for most events").note("for 90 % of them"),
         Group::Copies,
         "Relays that together have most events.",
         "Relays that are online, events of the last full month. First the relay with the most events, then each time the one that adds the most. It is a small set, not proved to be the smallest.",
         DAY,
     ),
     of(
-        "events-in-common",
-        "Events in common",
+        Count::new("events-in-common", "Events in common").note("pairs with 90 % or more"),
         Group::Copies,
         "Pairs of relays that have the same events.",
         "For two relays, the events found on both, and their share of the events of each. Relays with 1,000 events or more; of these the 1,000 largest at most.",
         &[AS_OF, choice("Relay", "relay", &[])],
     ),
     of(
-        "no-longer-found",
-        "No longer found",
+        Count::new("no-longer-found", "No longer found").note("copies, 30 days"),
         Group::Copies,
         "Copies that were found, and are not at the last check.",
         "Copies that were found, and were not in a complete answer of the relay later. What else is known: there is a newer version, its author requested its deletion, it expired (NIP-40), or the oldest event of the relay is newer. A copy can be in more than one row or in none. On no relay: no relay has it, and one or more had it.",
         DAY,
     ),
     of(
-        "deletion-requests",
-        "Deletion requests",
+        Count::new("deletion-requests", "Deletion requests"),
         Group::Copies,
         "Requests, and the copies of the events that they name.",
         "Events of kind 5, and the copies that existed when the relay got the request, checked 30 days later. A request counts for events of its own author only. Requests to vanish are events of kind 62 (NIP-62), and name all events of their author.",
         DAY,
     ),
     of(
-        "relays-online",
-        "Relays online",
+        Count::new("relays-online", "Relays online"),
         Group::Relays,
         "Now, and by month.",
         "Relays whose last check opened a connection and answered. The errors are those of the last check.",
         DAY,
     ),
     of(
-        "relay-lists",
-        "Relay lists",
+        Count::new("relay-lists", "Relay lists"),
         Group::Relays,
         "The relays that pubkeys name for writing and reading.",
         "The newest relay list (kind 10002) of each pubkey. Events on the relays of the list: of the events that a pubkey signed in 30 days, those found on a relay that the list names for writing.",
         DAY,
     ),
     of(
-        "groups-of-relays",
-        "Groups of relays",
+        Count::of(Unit::Share, "groups-of-relays", "Groups of relays")
+            .note("only with one company"),
         Group::Relays,
         "What is found only with one company, country, software or operator.",
         "Relays with events, events of the last full month. Found there: on a relay of the group. Only there: on no relay outside it. Company, AS number and country come from the IP address and a public registry; software and operator from the relay itself.",
@@ -221,11 +208,16 @@ pub(crate) const STATISTICS: [Statistic; 17] = [
 
 impl Statistic {
     pub(crate) fn place(&self) -> Place {
-        match self.slug {
+        match self.count.key {
             "groups-of-relays" => Place::Groups,
             slug => Place::Statistic(slug),
         }
     }
+}
+
+/// The word of each statistic, in the order of the list.
+pub fn words() -> impl Iterator<Item = &'static str> {
+    STATISTICS.iter().map(|one| one.count.key)
 }
 
 /// How the statistic `slug` is counted, in the Guide.
@@ -244,19 +236,106 @@ pub struct All {
     #[serde(serialize_with = "shape::day")]
     pub counted_to: Date,
     pub asked: Asked,
-    /// Each statistic under its word, in the same months.
-    pub over_time: OverTime,
-    /// The statistics without a number yet, and why.
-    pub not_yet: Vec<NotYet>,
+    #[serde(flatten)]
+    pub each: Each,
     pub hours: Option<Hours>,
 }
 
+/// Each statistic of the list, whatever is known of it. It is made by asking for every one, so none can be left out.
 #[derive(Clone, Debug, Serialize)]
-pub struct NotYet {
-    pub statistic: &'static str,
+pub struct Each {
+    /// By its word: `counted`, `not_yet` with the day of its first number, `no_data`.
+    #[serde(serialize_with = "by_word")]
+    statistics: Vec<(&'static str, Stands)>,
+    /// Each statistic under its word, in the same months.
+    over_time: OverTime,
+}
+
+/// What is known of a statistic.
+#[derive(Clone, Debug)]
+pub enum Stand {
+    Counted {
+        now: Option<Moved>,
+        values: Vec<Option<f64>>,
+    },
     /// The day of its first number, when that is known.
-    #[serde(serialize_with = "some_day")]
-    pub from: Option<Date>,
+    NotYet(Option<Date>),
+    NoData,
+}
+
+/// The same without the numbers, which stand in the months.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Stands {
+    Counted,
+    NotYet {
+        #[serde(serialize_with = "some_day")]
+        from: Option<Date>,
+    },
+    NoData,
+}
+
+impl Each {
+    /// From the first month on; `stand` is asked for each word of the list.
+    pub fn of(
+        start: Date,
+        read_from: Option<ReadFrom>,
+        mut stand: impl FnMut(&'static str) -> Stand,
+    ) -> Each {
+        let mut statistics = Vec::new();
+        let mut counts = Vec::new();
+        for one in &STATISTICS {
+            let (stands, now, values) = match stand(one.count.key) {
+                Stand::Counted { now, values } => (Stands::Counted, now, values),
+                Stand::NotYet(from) => (Stands::NotYet { from }, None, vec![]),
+                Stand::NoData => (Stands::NoData, None, vec![]),
+            };
+            statistics.push((one.count.key, stands));
+            counts.push(Course {
+                count: one.count,
+                now,
+                values,
+            });
+        }
+        let months = counts.iter().map(|one| one.values.len()).max();
+        for course in &mut counts {
+            course.values.resize(months.unwrap_or(0).max(1), None);
+        }
+        let over_time = OverTime {
+            start,
+            step: Step::Month,
+            open: true,
+            counts,
+            read_from,
+        };
+        Each {
+            statistics,
+            over_time,
+        }
+    }
+
+    /// The statistics of a group in one table, each a line with its link.
+    fn table(&self, group: Group) -> Vec<Part> {
+        let of_group = STATISTICS.iter().zip(&self.statistics);
+        let of_group = of_group.zip(&self.over_time.counts);
+        let of_group = of_group.filter(|((one, _), _)| one.group == group);
+        let line = |((one, (_, stands)), course): ((&Statistic, &(_, Stands)), &Course)| {
+            let absent = match stands {
+                Stands::NotYet { from: None } => quiet("not counted yet"),
+                Stands::NotYet { from: Some(day) } => quiet(format!("from {}", say::day(*day))),
+                Stands::Counted | Stands::NoData => no_data(),
+            };
+            self.over_time.line(course, Some(one.place()), absent)
+        };
+        vec![Part::Table(Table::over_time(
+            "By month",
+            of_group.map(line).collect(),
+        ))]
+    }
+}
+
+fn by_word<S: Serializer>(all: &[(&'static str, Stands)], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_map(all.iter().copied())
 }
 
 fn some_day<S: Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Error> {
@@ -266,52 +345,9 @@ fn some_day<S: Serializer>(day: &Option<Date>, out: S) -> Result<S::Ok, S::Error
 pub fn all(s: &All) -> Page {
     let mut rows = vec![vec![Section::first(vec![s.asked.form(&[AS_OF])])]];
     for (group, id, name) in GROUPS {
-        let of_group: Vec<&Statistic> =
-            STATISTICS.iter().filter(|one| one.group == group).collect();
-        let counts = OverTime {
-            counts: of_group
-                .iter()
-                .filter_map(|one| {
-                    s.over_time
-                        .counts
-                        .iter()
-                        .find(|course| course.count.key == one.slug)
-                })
-                .cloned()
-                .collect(),
-            read_from: None,
-            ..s.over_time.clone()
-        };
-        let link = |key: &str| {
-            STATISTICS
-                .iter()
-                .find(|one| one.slug == key)
-                .map(Statistic::place)
-        };
-        let mut parts = if counts.counts.is_empty() {
-            vec![]
-        } else {
-            counts.linked("By month", link)
-        };
-        let waits = of_group.iter().filter_map(|one| {
-            let wait = s.not_yet.iter().find(|wait| wait.statistic == one.slug)?;
-            let from = wait.from.map_or("not counted yet".to_owned(), |day| {
-                format!("from {}", say::day(day))
-            });
-            Some(crate::page::Fact::new(one.name, quiet(from)))
-        });
-        let waits: Vec<_> = waits.collect();
-        if !waits.is_empty() {
-            parts.push(Part::Facts(waits));
-        }
-        let list = if counts.counts.is_empty() {
-            ""
-        } else {
-            "over_time"
-        };
         rows.push(vec![Section {
-            list: list.to_owned(),
-            ..Section::new(id, name, parts).open()
+            list: "over_time".to_owned(),
+            ..Section::new(id, name, s.each.table(group)).open()
         }]);
     }
     let hours = Section::of(
@@ -328,16 +364,20 @@ pub fn all(s: &All) -> Page {
     ]);
     let others = vec![
         text("Replies, quotes, length").to(Place::Kind(1)),
+        text(" · "),
         text("Reports").to(Place::Kind(1984)),
+        text(" · "),
         text("Hashtags, clients, other protocols, hosts of files").to(Place::Tags),
+        text(" · "),
         text("How far back we read").to(Place::Installation),
     ];
     rows.push(vec![Section::new(
         "other-pages",
         "On other pages",
-        vec![Part::Ways(others)],
+        vec![Part::Line(others)],
     )]);
     let read = s
+        .each
         .over_time
         .read_from
         .map_or(String::new(), |read| format!(" {}", read.words()));
@@ -439,7 +479,7 @@ pub fn one(s: &One) -> Page {
         names: &s.names,
         now: s.as_of,
     };
-    let statistic = STATISTICS.iter().find(|one| one.slug == s.statistic);
+    let statistic = STATISTICS.iter().find(|one| one.count.key == s.statistic);
     let section = |block: &Block| {
         let list = format!("blocks.{}", shape::list_of(block.id));
         let section = Section::of(block.id, block.name, list, block.form.as_ref(), |form| {
@@ -463,6 +503,9 @@ pub fn one(s: &One) -> Page {
         .map(|(i, one)| one.fact(at.names, i == 0));
     let mut facts = vec![Part::Facts(facts.collect())];
     facts.extend(statistic.map(|one| s.asked.form(one.choices)));
+    if statistic.is_some_and(|one| one.choices.iter().any(|choice| choice.name == AS_OF.name)) {
+        facts.push(Part::Line(quiet(AS_OF_WHICH).into()));
+    }
     let facts = Section::first(facts);
     let mut blocks = s.blocks.iter();
     let mut rows = match blocks.next() {
@@ -479,7 +522,7 @@ pub fn one(s: &One) -> Page {
     let what = statistic.map_or("", |one| one.what);
     Page {
         to: s.asked.to(Place::Statistic(s.statistic)),
-        title: text(statistic.map_or(s.statistic, |one| one.name)).into(),
+        title: text(statistic.map_or(s.statistic, |one| one.count.name)).into(),
         about: [text(format!("{what} "))]
             .into_iter()
             .chain(how(s.statistic))

@@ -43,6 +43,8 @@ pub struct Kind {
     /// Replies and quotes, of a kind that has them.
     pub replies: Option<Counts>,
     pub length: Option<Counts>,
+    /// Of kind 1984: what the reports say, `spam` or `nudity`.
+    pub reasons: Option<Counts>,
     /// Of a kind without a name: the fields of a text that is JSON.
     pub fields: Option<Counts>,
     /// Of a kind without a name: one of its events.
@@ -92,6 +94,9 @@ pub fn page(k: &Kind) -> Page {
         .into_iter()
         .filter(|(_, _, _, counts)| counts.as_ref().is_none_or(|counts| counts.total > 0));
     halves.extend(more.map(|(id, name, first, counts)| at.counts(id, name, first, counts)));
+    if n == 1984 {
+        halves.insert(0, at.counts("reasons", "Reasons", "Reason", &k.reasons));
+    }
     halves.extend(k.example.as_ref().map(|one| {
         let ways = vec![
             text("The event").to(Place::Event(one.event.id.clone())),

@@ -19,6 +19,7 @@ pub struct Search {
     /// What the words can be, when they have the form of an id: `event`, `pubkey`, `relay`.
     pub form: Option<&'static str>,
     pub names: Names,
+    /// An empty list is "none found"; `null` is "no data", when the words could not be looked for.
     pub pubkeys: Option<Counts>,
     pub relays: Option<Counts>,
     pub hashtags: Option<Counts>,
@@ -32,6 +33,7 @@ pub fn page(s: &Search) -> Page {
     };
     let asked = |place: Place, name| To::from(place).with(name, s.asked.clone());
     let mut first = vec![Part::Search(s.asked.clone())];
+    let was_asked = !s.asked.is_empty();
     let mut found = Vec::new();
     for (id, name, head, counts, all) in [
         (
@@ -56,19 +58,20 @@ pub fn page(s: &Search) -> Page {
             asked(Place::Tag("t".to_owned()), "name"),
         ),
     ] {
-        if counts.as_ref().is_some_and(|counts| counts.total > 0) {
+        if was_asked && counts.as_ref().is_none_or(|counts| counts.total > 0) {
             found.push(at.first_of(id, name, head, counts, all).open());
         }
     }
     let mut rows = pairs(found);
-    if let Some(list) = s.events.as_ref().filter(|list| list.total > 0) {
+    if was_asked && s.events.as_ref().is_none_or(|list| list.total > 0) {
         let table = |list: &List<Row>| vec![Part::Table(events::table(at, &list.rows, true))];
-        let section = Section::of("events", "Events", "events", Some(list), table);
-        rows.push(vec![
-            section
-                .all(list.rows.len(), list.total, asked(Place::Events, "search"))
-                .open(),
-        ]);
+        let section = Section::of("events", "Events", "events", s.events.as_ref(), table);
+        let all = asked(Place::Events, "search");
+        let section = match &s.events {
+            Some(list) => section.all(list.rows.len(), list.total, all),
+            None => section,
+        };
+        rows.push(vec![section.open()]);
     }
     if rows.is_empty() {
         first.extend(nothing(s));

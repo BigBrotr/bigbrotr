@@ -4,7 +4,7 @@ use bigbrotr_core::time::Date;
 use serde::Serialize;
 
 use crate::filter::{Asked, Choice, choice, main};
-use crate::page::{Page, Part, Section, pairs, text};
+use crate::page::{Page, Part, Section, no_data, pairs, text};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime};
 use crate::things::Names;
@@ -144,12 +144,12 @@ pub(crate) fn in_short(c: &Changes, at: At) -> Section {
     ];
     let mut parts = vec![Part::Facts(relays)];
     for (name, counts) in [("More than usual", &c.more), ("Less than usual", &c.less)] {
-        if let Some(counts) = counts.as_ref().filter(|counts| !counts.rows.is_empty()) {
-            parts.extend([
-                Part::Title(name),
-                Part::Table(counts.table("Name", at.names, at.now)),
-            ]);
-        }
+        parts.push(Part::Title(name));
+        parts.push(match counts {
+            None => Part::Line(no_data().into()),
+            Some(counts) if counts.rows.is_empty() => Part::Line(text("Nothing.").into()),
+            Some(counts) => Part::Table(counts.table("Name", at.names, at.now)),
+        });
     }
     Section::new("changes", "Changes", parts).note(format!("{}.", span(c)))
 }

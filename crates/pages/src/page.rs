@@ -534,8 +534,8 @@ impl Table {
     }
 
     /// Several counts on the same time: each with its value now, its change, its first value and its course.
-    pub fn over_time(first: &str, rows: Vec<(Line, String, String, Series)>) -> Table {
-        let row = |(name, now, change, series): (Line, String, String, Series)| {
+    pub fn over_time<N: Into<Cell>>(first: &str, rows: Vec<(Line, N, String, Series)>) -> Table {
+        let row = |(name, now, change, series): (Line, N, String, Series)| {
             let known = series.values.iter().enumerate();
             let first = known.into_iter().find_map(|(i, v)| v.map(|v| (i, v)));
             let first = first.map_or(vec![], |(i, v)| {

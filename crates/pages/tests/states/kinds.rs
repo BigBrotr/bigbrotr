@@ -141,6 +141,7 @@ fn short_text_note() -> Kind {
             ],
             2_466_140,
         )),
+        reasons: None,
         replies: Some(words(
             EVENTS,
             &[
@@ -206,6 +207,7 @@ fn unnamed() -> Kind {
             (29, 636_243),
             all,
         )),
+        reasons: None,
         replies: none(),
         length: none(),
         fields: Some(Counts::parts(
@@ -548,11 +550,28 @@ fn on_all_relays() -> Copies {
     }
 }
 
+fn reports() -> Kind {
+    let reasons = [
+        ("spam", 30_204),
+        ("nudity", 4_118),
+        ("impersonation", 1_204),
+    ];
+    let reasons = reasons.map(|(name, n)| (Thing::Name(name.into()), n));
+    Kind {
+        info: KindInfo::of(1984),
+        events: 41_204,
+        reasons: Some(Counts::parts(EVENTS, reasons.into(), 41_204)),
+        replies: none(),
+        ..short_text_note()
+    }
+}
+
 pub(crate) fn states() -> Vec<super::Made> {
     let kind = |name, answer: Kind| super::made(name, &answer, kind::page);
     vec![
         super::made("event-relays", &on_all_relays(), copies::page),
         kind("kind", short_text_note()),
+        kind("kind-reports", reports()),
         kind("kind-unnamed", unnamed()),
         super::made("kinds", &all_kinds(), kinds::page),
         super::made("kinds-none", &no_kinds(), kinds::page),

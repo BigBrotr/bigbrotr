@@ -160,12 +160,18 @@ fn facts(o: &Overview) -> Vec<Fact> {
         Fact::new("Pubkeys", say::count(o.pubkeys)).more(active.into_iter().collect::<Line>()),
     );
     facts.push(shape::copies(o.copies_per_event, o.on_one_relay_only));
-    facts.extend(o.copies.map(|n| Fact::new("Copies in all", say::count(n))));
-    facts.extend(o.relays_for_90_percent.map(|n| {
-        let to =
-            text(say::many(n, "relay", "relays")).to(Place::Statistic("relays-for-most-events"));
-        Fact::new("Relays for most events", to).more(quiet("have 90 % of them"))
+    facts.push(Fact::of("Copies in all", o.copies, |n| {
+        Fact::new("Copies in all", say::count(n))
     }));
+    facts.push(Fact::of(
+        "Relays for most events",
+        o.relays_for_90_percent,
+        |n| {
+            let to = text(say::many(n, "relay", "relays"))
+                .to(Place::Statistic("relays-for-most-events"));
+            Fact::new("Relays for most events", to).more(quiet("have 90 % of them"))
+        },
+    ));
     facts.push(Fact::of("Delay", o.delay_s, |delay| {
         Fact::new(
             "Delay",
@@ -173,10 +179,14 @@ fn facts(o: &Overview) -> Vec<Fact> {
         )
         .more(quiet("half of the events reach a relay within this time"))
     }));
-    facts.extend(o.no_longer_found_in_30_days.map(|n| {
-        let to = text(say::many(n, "copy", "copies")).to(Place::Statistic("no-longer-found"));
-        Fact::new("No longer found", to).more(quiet("30 days"))
-    }));
+    facts.push(Fact::of(
+        "No longer found",
+        o.no_longer_found_in_30_days,
+        |n| {
+            let to = text(say::many(n, "copy", "copies")).to(Place::Statistic("no-longer-found"));
+            Fact::new("No longer found", to).more(quiet("30 days"))
+        },
+    ));
     facts.extend(o.reading_back.map(ReadingBack::fact));
     facts
 }

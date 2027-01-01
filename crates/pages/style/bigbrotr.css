@@ -201,7 +201,7 @@ tbody .txt { white-space: normal; max-width: none; } @media (min-width: 861px) {
 .b rect { fill: var(--amount); }
 .b .has { fill: var(--has); }
 .days { width: 130px; min-width: 100px; vertical-align: middle; }
-.time { width: 46%; vertical-align: middle; }
+.time { width: 46%; vertical-align: middle; } tr:has(.time) .nm > .mu { display: block; font: var(--t-sm); overflow: hidden; text-overflow: ellipsis; }
 .time small { display: block; font: var(--t-xs); color: var(--muted); }
 .first { width: 9em; }
 

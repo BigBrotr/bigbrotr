@@ -15,7 +15,7 @@ use bigbrotr_pages::search::{self, Search};
 use bigbrotr_pages::shape::*;
 use bigbrotr_pages::things::RelayState;
 
-use super::kinds::by_month;
+use super::kinds::{by_month, none};
 use super::pubkey::rows;
 use super::relay::{how, many as tidewater};
 use super::world::*;
@@ -229,10 +229,10 @@ fn search_nothing(asked: &str, form: Option<&'static str>, was_secret_key: bool)
         asked: asked.into(),
         was_secret_key,
         form,
-        pubkeys: None,
-        relays: None,
-        hashtags: None,
-        events: None,
+        pubkeys: none(),
+        relays: none(),
+        hashtags: none(),
+        events: Some(list(0, vec![])),
         ..search()
     }
 }
@@ -666,6 +666,13 @@ pub(crate) fn states() -> Vec<super::Made> {
             search_nothing("note1qqzz84fk", Some("event"), false),
         ),
         search("search-secret", search_nothing("", None, true)),
+        search(
+            "search-no-data",
+            Search {
+                events: None,
+                ..self::search()
+            },
+        ),
         search("search-empty", search_nothing("", None, false)),
         made("compare", &compare(), compare::page),
         made("compare-none", &compare_nothing(), compare::page),

@@ -4,7 +4,7 @@ use bigbrotr_core::time::Date;
 use serde::Serialize;
 
 use crate::filter::{AS_OF, Asked, Choice, choice, main};
-use crate::page::{Cell, Column, Fact, Message, Page, Part, Role, Section, Table, text};
+use crate::page::{Cell, Column, Fact, Message, Page, Part, Role, Section, Table, no_data, text};
 use crate::relay::{Relay, facts, stated};
 use crate::say;
 use crate::shape::{self, At, Counts, OverTime, over_time};
@@ -129,7 +129,7 @@ fn side_by_side(relays: &[Relay]) -> Table {
     let mut row = |name: &'static str| -> Vec<Cell> {
         let values = all.iter_mut().map(|facts| {
             let found = facts.iter().position(|fact| fact.name == name);
-            found.map_or_else(|| "".into(), |i| facts.swap_remove(i).value)
+            found.map_or_else(|| no_data().into(), |i| facts.swap_remove(i).value)
         });
         [text(name).into()].into_iter().chain(values).collect()
     };
@@ -144,8 +144,11 @@ fn side_by_side(relays: &[Relay]) -> Table {
 fn all_of(relay: &Relay) -> Vec<Fact> {
     let mut all = facts(relay);
     for (name, states, _) in relay.stated.iter().flat_map(|s| stated(relay, s)) {
-        if let Some(words) = states.filter(|_| all.iter().all(|fact| fact.name != name)) {
-            all.push(Fact::new(name, words));
+        if all.iter().all(|fact| fact.name != name) {
+            all.push(Fact::new(
+                name,
+                states.unwrap_or_else(|| "not stated".to_owned()),
+            ));
         }
     }
     all
@@ -156,7 +159,7 @@ fn in_common(relays: &[Relay], shares: &[Vec<Option<f64>>]) -> Table {
         let cell = |(j, share): (usize, &Option<f64>)| match share {
             _ if i == j => "".into(),
             Some(share) => say::share(*share).into(),
-            None => crate::page::no_data().into(),
+            None => no_data().into(),
         };
         let shares = shares.iter().enumerate().map(cell);
         [things::relay(&relay.url).into()]

@@ -8,7 +8,7 @@ mod states;
 
 use bigbrotr_pages::page::Section;
 use bigbrotr_pages::text::Screen;
-use bigbrotr_pages::{html, text};
+use bigbrotr_pages::{html, statistics, text};
 
 fn sections(state: &states::Made) -> impl Iterator<Item = &Section> {
     let sections = state.page.sections();
@@ -67,6 +67,30 @@ fn a_page_is_a_whole_document_and_a_screen_has_80_columns() {
                 "{}: {long:?}",
                 state.name
             );
+        }
+    }
+}
+
+/// The list of the product decides which lines there are, not what an answer found.
+#[test]
+fn each_statistic_is_a_line_with_its_link_whatever_is_known_of_it() {
+    for state in states::every_place() {
+        if !["statistics", "statistics-small"].contains(&state.name) {
+            continue;
+        }
+        let page = html::page(&state.page, "style");
+        assert_eq!(statistics::words().count(), 17);
+        for word in statistics::words() {
+            let address = match word {
+                "groups-of-relays" => "/groups-of-relays".to_owned(),
+                word => format!("/statistic/{word}"),
+            };
+            let link = format!("href=\"{address}\"");
+            assert!(page.contains(&link), "{}: {word}", state.name);
+            for list in ["/statistics", "/over_time/now"] {
+                let in_json = state.json.pointer(list).and_then(|list| list.get(word));
+                assert!(in_json.is_some(), "{}: {list} {word}", state.name);
+            }
         }
     }
 }

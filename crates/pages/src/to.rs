@@ -32,6 +32,8 @@ pub enum Place {
     Search,
     Guide,
     Data,
+    /// The description of the API for programs (OpenAPI), only as data.
+    Api,
     Login,
     /// The page that holds the link.
     Here,
@@ -74,6 +76,7 @@ impl Place {
             Place::Search => ("search", vec![]),
             Place::Guide => ("guide", vec![]),
             Place::Data => ("data", vec![]),
+            Place::Api => ("openapi.json", vec![]),
             Place::Login => ("login", vec![]),
             Place::Here => ("", vec![]),
         }
@@ -165,7 +168,7 @@ impl To {
     pub fn command(&self) -> Option<String> {
         if matches!(
             self.place,
-            Place::Guide | Place::Data | Place::Login | Place::Here
+            Place::Guide | Place::Data | Place::Api | Place::Login | Place::Here
         ) {
             return None;
         }
