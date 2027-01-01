@@ -408,17 +408,17 @@ $ echo $?
 
 `relay normalize` prints the canonical form and the URL rules that applied, each in words with its number (`lower case (R2) · no final slash (R7)`); the example is in [census.md#url-rules](census.md#url-rules).
 
-`relay block` stops collection and census checks of a relay at once; its past rows stay. A URL that is not in the registry gets a `blocked` row, so discovery skips it. Only the user blocks and unblocks; `relay unblock` keeps the id: a relay that was `active` is `active` again, and collect connects to it at its next read of the registry; any other one is `dormant`. The census checks both at once ([census.md#cadence](census.md#cadence), "Unblocked"). The answer says which of the two asks it next (`next` of `bigbrotr.relay.unblock/1`: `collect` or `census`), or why nothing does: `not_listed`, `[collect] relays` is a list without it; `network_off`, `[collect] networks` does not hold its network; `not_running`, the role that would ask it does not run. Until that check every surface says "unblocked, being checked", or of a relay that nothing measures that its health is not measured ([census.md#sentence](census.md#sentence)). `--confirm` takes the host or the canonical URL of the relay, in `relay block` and in `relay alias` alike; `--dry-run` prints the lines above the prompt, reads the engines, changes nothing and exits 0. The sockets and the copies of those lines are the ones that `relay show` prints. A block that `--confirm` names reads and writes PostgreSQL alone, so a relay can be blocked while ClickHouse does not answer. A URL in a command that a text gives to copy is in quotes when a shell would read one of its characters.
+`relay block` stops collection and census checks of a relay at once; its past rows stay. A URL that is not in the registry gets a `blocked` row, so discovery skips it. Only the user blocks and unblocks; `relay unblock` keeps the id: a relay that was `active` is `active` again, and collect connects to it at its next read of the registry; any other one is `dormant`. The census checks both at once ([census.md#cadence](census.md#cadence), "Unblocked"). The answer says which of the two asks it next (`next` of `bigbrotr.relay.unblock/1`: `collect` or `census`), or why nothing does: `not_listed`, `[collect] relays` is a list without it; `network_off`, `[collect] networks` does not hold its network; `not_running`, the role that would ask it does not run. Until that check every surface says "unblocked, being checked", or of a relay that nothing measures that its health is not measured ([census.md#sentence](census.md#sentence)). `--confirm` takes the host or the canonical URL of the relay, in `relay block` and in `relay alias` alike; `--dry-run` prints the lines above the prompt, reads the engines, changes nothing and exits 0. Those lines say how the relay stands, whether collect has a connection to it, and how many events it gave by the count of the last night. A block that `--confirm` names reads and writes PostgreSQL alone, so a relay can be blocked while ClickHouse does not answer. A URL in a command that a text gives to copy is in quotes when a shell would read one of its characters.
 
 ```
 $ ./bigbrotr relay block wss://spam.example.net
-Block wss://spam.example.net (relay 9114, active, up)?
-collect closes its 2 sockets at its next registry read.
-census stops checking it; nothing new is stored from it.
-Its 12,881 copies in all sessions stay in the record.
+Block wss://spam.example.net (relay 9114, active, online)?
+collect closes its connections within a minute.
+Nobody asks it any more, and nothing new is stored from it.
+Its 12,881 events stay in the record.
 Type the host to confirm: spam.example.net
 ✓ wss://spam.example.net · relay 9114 · blocked (was active)
-  collect closes its sockets at its next registry read
+  collect closes its connections within a minute
   undo: bigbrotr relay unblock wss://spam.example.net
 $ ./bigbrotr relay block wss://spam2.example.net < /dev/null
 error: relay block changes what is collected and needs a confirmation
@@ -431,7 +431,7 @@ $ echo $?
 
 `relay alias <url> --of <url>` makes the first address an alias of the second relay, inside the scope of an alias ([census.md#scheme-pair](census.md#scheme-pair)): both on the same endpoint (scheme, host and port), or the address on `ws` port 80 and the target on `wss` port 443 of the same host; `relay alias <url> --none` makes it a relay of its own again. The aliases of the first address keep it as their target: the relay map counts them under the new target, and after `--none` under the first address again ([census.md#alias-test](census.md#alias-test)). It is a user decision, written as a state transition with the reason `operator` like `relay block`, and it writes no row of the record: the next day pass writes a new version of the relay map, and `maintain` counts again what the changed addresses of that day touch in the relay statistics ([census.md#relay-identity](census.md#relay-identity), [data.md#canonical](data.md#canonical)). It asks for the address on a terminal and needs `--confirm=<url>` in a script, because it changes what the counts say. A target outside that scope (another host, another port, or a `ws` target for a `wss` address), or a target that is itself an alias, exits 2; a URL that is not in the registry exits 4 ([census.md#life-cycle](census.md#life-cycle)).
 
-On a terminal the question names both relays, their numbers and states, and how many copies of the address count under the target from the next relay map.
+On a terminal the question names both relays, their numbers and states, and says that the events of the address count under the target from the next relay map.
 
 ```
 $ ./bigbrotr relay alias wss://nos.lol --of ws://nos.lol --confirm=wss://nos.lol

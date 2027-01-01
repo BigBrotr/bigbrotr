@@ -13,12 +13,13 @@ use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
+use bigbrotr_pages::things::{RelayState as Stands, Standing};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::coordination::{Askers, Coordination};
 use bigbrotr_store::testkit::TempDb;
 
-use super::NextAsk;
 use super::add::{self, AddItem, AddResult};
+use super::{BlockDoc, BlockFormat, BlockPlan, NextAsk};
 use crate::settings::tests::of;
 use crate::turns::Turns;
 
@@ -805,4 +806,45 @@ fn an_added_relay_that_the_file_does_not_name() {
     let both = vec![url("new"), url("known")];
     assert_eq!(unread(&list), (vec![true, true, false, false], Some(both)));
     assert_eq!(unread(&Relays::Discovered), (vec![false; 4], None));
+}
+
+#[test]
+fn the_question_of_a_block() {
+    let plan = |connected, events| BlockPlan {
+        now: Standing {
+            state: Stands::Online,
+            since: Some(1),
+        },
+        connected,
+        events,
+    };
+    let of = |was: &str, plan: Option<BlockPlan>| {
+        super::question(&BlockDoc {
+            format: BlockFormat::V1,
+            ok: true,
+            url: "wss://r.example".into(),
+            relay_id: plan.map(|_| 7),
+            was: was.into(),
+            changed: false,
+            dry_run: true,
+            plan,
+        })
+    };
+    let quiet = "Nobody asks it any more, and nothing new is stored from it.\n";
+    assert_eq!(
+        of("active", Some(plan(true, Some(12_881)))),
+        format!(
+            "Block wss://r.example (relay 7, active, online)?\ncollect closes its connections within a minute.\n{quiet}\
+             Its 12,881 events stay in the record.\n"
+        )
+    );
+    assert_eq!(
+        of("alias", Some(plan(false, None))),
+        format!(
+            "Block wss://r.example (relay 7, alias)?\ncollect has no connection to it now.\n{quiet}What it gave stays in \
+             the record.\n"
+        )
+    );
+    let of_none = of("unknown", None);
+    assert!(of_none.starts_with("Block wss://r.example (no relay of the registry)?\n"));
 }

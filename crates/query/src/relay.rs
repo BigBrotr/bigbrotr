@@ -95,7 +95,38 @@ impl OfChecks {
     }
 }
 
+/// One address as the registry has it, for a person who is about to change it.
+#[derive(Clone, Debug)]
+pub struct Address {
+    pub relay_id: u32,
+    pub state: Life,
+    /// The relay that it is another address of.
+    pub alias_of: Option<String>,
+    pub now: Standing,
+    /// Collect has a connection to it.
+    pub is_connected: bool,
+}
+
 impl Query {
+    /// The address `url` itself, also when it is another address of a relay; `None` for one that is no relay here.
+    pub async fn address(
+        &self,
+        url: &RelayUrl,
+        budget: Budget,
+    ) -> Result<Option<Address>, ReadError> {
+        let now_ms = clock::now_ms();
+        let one = lookup::registered_one(&self.store, url.as_str(), &self.collect, now_ms);
+        let db = Reader::new(self, Sought::Relay, budget);
+        let one = db.registry(one).await?;
+        Ok(one.map(|relay| Address {
+            relay_id: relay.id,
+            state: relay.state,
+            now: standing(&relay, now_ms),
+            is_connected: relay.socket == Some(Socket::Connected),
+            alias_of: relay.alias_of,
+        }))
+    }
+
     /// The relay that `url` belongs to, any address of it, as `asked`. An address that waits for its first answer is
     /// one that never answered; `404` for one that nobody named here.
     pub async fn one_relay(

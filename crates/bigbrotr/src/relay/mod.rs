@@ -20,7 +20,8 @@ use bigbrotr_core::relay_state::BEING_CHECKED;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_query::{Budget, Query, ReadError};
+use bigbrotr_pages::things::Standing;
+use bigbrotr_query::{Budget, Query, RelayAsked};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Askers, Coordination};
@@ -432,15 +433,16 @@ pub(crate) struct BlockDoc {
     pub(crate) plan: Option<BlockPlan>,
 }
 
-/// The facts of `bigbrotr.relay/1` that the question of `relay block` prints.
+/// What the question of `relay block` prints of a relay.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub(crate) struct BlockPlan {
-    /// Null while the census does not run.
-    pub(crate) health: Option<d::Health>,
-    /// Collect hears the relay now.
-    pub(crate) live: bool,
-    /// The events that the relay sent in all its readings: they stay in the record.
-    pub(crate) received: u64,
+    /// How it stands by its last connection.
+    pub(crate) now: Standing,
+    /// Collect has a connection to it now.
+    pub(crate) connected: bool,
+    /// The events that it gave, by the count of the last night: they stay in the record. Null when they are not counted, and
+    /// for an alias, whose events count under its relay.
+    pub(crate) events: Option<u64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -576,16 +578,21 @@ const EXCLUDED: &str = "excluded";
 /// `was` of a URL with no row.
 const UNKNOWN: &str = "unknown";
 
-/// What `relay block` would end for `url`: nothing is written. The sockets and the copies are those that `relay show`
-/// prints.
+/// What `relay block` would end for `url`: nothing is written.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
     // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
     from_core(&Settings::default(), out, async |core| {
-        let relay = match core.relay(url, Budget::OPERATOR).await {
-            Ok(relay) => Some(relay),
-            // a URL that waits for its first check is no relay yet, and a person can block it
-            Err(ReadError::NoRelay { .. } | ReadError::RelayWaits { .. }) => None,
-            Err(e) => return Err(Failure::read(&e)),
+        // a URL that waits for its first answer is no relay yet, and a person can block it
+        let found = core.address(url, Budget::OPERATOR).await;
+        let relay = found.map_err(|e| Failure::read(&e))?;
+        let events = match &relay {
+            Some(relay) if relay.state != RelayState::Alias => {
+                let asked = RelayAsked::default();
+                let all = core.one_relay(url, &asked, Budget::OPERATOR);
+                let all = all.await.map_err(|e| Failure::read(&e))?;
+                all.events.map(|events| events.total)
+            }
+            _ => None,
         };
         Ok(BlockDoc {
             format: BlockFormat::V1,
@@ -598,9 +605,9 @@ fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
             changed: false,
             dry_run,
             plan: relay.map(|r| BlockPlan {
-                health: r.health,
-                live: r.live.is_some_and(|live| live.since_ms.is_some()),
-                received: r.received.total,
+                now: r.now,
+                connected: r.is_connected,
+                events,
             }),
         })
     })
@@ -614,20 +621,23 @@ fn question(doc: &BlockDoc) -> String {
             "Block {url} (no relay of the registry)?\nIt enters the registry as blocked, so discovery skips it.\n"
         );
     };
-    // The health words are of an active relay only.
+    // what nobody asks has no last answer
     let is_active = doc.was == render::form::word(&RelayState::Active);
-    let state = match plan.health.filter(|_| is_active) {
-        Some(health) => format!("{}, {}", doc.was, render::form::word(&health)),
-        None => doc.was.clone(),
+    let state = match is_active {
+        true => format!("{}, {}", doc.was, plan.now.state.words()),
+        false => doc.was.clone(),
     };
-    let sockets = match plan.live {
-        true => "collect closes its sockets at its next registry read",
-        false => "collect does not hear it now",
+    let sockets = match plan.connected {
+        true => "collect closes its connections within a minute",
+        false => "collect has no connection to it now",
+    };
+    let events = match plan.events {
+        Some(events) => format!("Its {} events stay", render::form::thousands(events)),
+        None => "What it gave stays".to_owned(),
     };
     format!(
-        "Block {url} (relay {relay}, {state})?\n{sockets}.\ncensus stops checking it; nothing new is stored from it.\n\
-         Its {} events stay in the record.\n",
-        render::form::thousands(plan.received)
+        "Block {url} (relay {relay}, {state})?\n{sockets}.\nNobody asks it any more, and nothing new is stored from it.\n\
+         {events} in the record.\n"
     )
 }
 
@@ -647,7 +657,7 @@ fn block_text(doc: &BlockDoc, style: &Style) -> String {
         );
     }
     format!(
-        "{} {relay} · blocked (was {})\n  collect closes its sockets at its next registry read\n  undo: bigbrotr relay \
+        "{} {relay} · blocked (was {})\n  collect closes its connections within a minute\n  undo: bigbrotr relay \
          unblock {command}\n",
         style.ok(),
         doc.was

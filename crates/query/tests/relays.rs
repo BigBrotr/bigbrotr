@@ -7,6 +7,7 @@ mod common;
 
 use std::collections::BTreeSet;
 
+use bigbrotr_core::doc::RelayState as Life;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_pages::filter::Asked;
 use bigbrotr_pages::relays::Relays;
@@ -301,6 +302,22 @@ fn names(all: &Relays) -> Vec<&str> {
         .iter()
         .map(|row| row.relay.as_str())
         .collect()
+}
+
+// `relay block` and `relay alias` ask of the address itself: another address of a relay is not answered by its relay.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_is_itself() {
+    let db = record().await;
+    let q = query(&db).await;
+    let of = async |address: &str| q.address(&url(address), ANSWER).await.unwrap();
+    let relay = of("wss://tidewater.example").await.unwrap();
+    assert_eq!((relay.state, relay.alias_of), (Life::Active, None));
+    assert!(relay.now.state == RelayState::Online && relay.is_connected);
+    let other = of("wss://tidewater.example/inbox").await.unwrap();
+    assert_eq!(other.state, Life::Alias);
+    assert_eq!(other.alias_of.as_deref(), Some("wss://tidewater.example"));
+    assert_ne!(other.relay_id, relay.relay_id);
+    assert!(of("wss://nobody-named-it.example").await.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

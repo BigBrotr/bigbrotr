@@ -80,7 +80,7 @@ pub use lists::{Found, Page, Place};
 pub use prunes::open_prune;
 pub use pubkey::PubkeyAsked;
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
-pub use relay::{CHECK_LIVE_MS, RelayAsked};
+pub use relay::{Address, CHECK_LIVE_MS, RelayAsked};
 pub use served::ServedCount;
 pub use sightings::sightings;
 pub use stored::{Conditions, Kept, Stored};

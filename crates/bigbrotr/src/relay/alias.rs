@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_named};
 use crate::login::User;
 use crate::read::from_core;
-use crate::render::form::{thousands, word};
+use crate::render::form::word;
 use crate::render::inert::{inert, inert_line};
 use crate::render::screen::{Screen, WIDTH, words};
 use crate::settings::Settings;
@@ -108,11 +108,11 @@ impl Wanted {
         }
     }
 
-    /// The lines above the prompt; the copies are the ones that `relay show` prints.
+    /// The lines above the prompt.
     async fn question(&self, core: &Query) -> Result<String, Failure> {
         let relay = async |url: &RelayUrl| {
-            let relay = core.relay(url, Budget::OPERATOR).await;
-            relay.map_err(|e| Failure::read(&e))
+            let found = core.address(url, Budget::OPERATOR).await;
+            (found.map_err(|e| Failure::read(&e))?).ok_or_else(|| Failure::no_relay(url))
         };
         let address = relay(&self.url).await?;
         let to = match &self.target {
@@ -123,15 +123,14 @@ impl Wanted {
             return Err(self.unchanged(refusal));
         }
         let (url, id) = (inert_line(self.url.as_str()), address.relay_id);
-        let question = match to {
-            Some(to) => {
-                let of = inert_line(&to.url);
+        let question = match self.target.as_ref().zip(to) {
+            Some((target, to)) => {
+                let of = inert_line(target.as_str());
                 format!(
-                    "Make {url} (relay {id}, {}) an alias of {of} (relay {})?\nIts {} events stay in the record and \
-                     count under {of} from the next relay map.\n",
+                    "Make {url} (relay {id}, {}) an alias of {of} (relay {})?\nIts events stay in the record and count \
+                     under {of} from the next relay map.\n",
                     word(&address.state),
-                    to.relay_id,
-                    thousands(address.received.total)
+                    to.relay_id
                 )
             }
             None => format!(
