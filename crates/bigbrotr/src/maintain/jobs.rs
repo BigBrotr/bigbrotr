@@ -1509,6 +1509,9 @@ async fn count(with: &With, now: SystemTime) -> Result<End, Error> {
     for (table, rows) in &done.wrong {
         tracing::error!(count = ?done.count, table, rows, "a count from nothing gave other numbers, and mended them");
     }
+    if !done.disagree.is_empty() {
+        tracing::error!(months = ?done.disagree, "the counts of these months do not agree with each other");
+    }
     Ok(End::Again(AFTER_THIS_TICK_MS))
 }
 

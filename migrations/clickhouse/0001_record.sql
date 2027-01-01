@@ -653,7 +653,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- of them was in a result, and adds what it is now; so every result is a sum of signed rows, and a later night never
 -- changes an earlier row. A count (a night, or a month again from nothing) writes its rows under a number of its own, and
 -- only then a row here, which says for every result at once which numbers count. Rows under any other number are of a
--- count that stopped: nobody reads them. The counts are of the record, because what a rule took from it nobody can count
+-- count that stopped: nobody reads them. So a reader takes the rows WHERE number IN (SELECT number FROM counted_now), and
+-- always their sum: a single row can be below 0. The counts are of the record, because what a rule took from it nobody can count
 -- again, and divided by month, as the events are.
 CREATE TABLE IF NOT EXISTS counted (
   number      UInt32 COMMENT 'Number of the count: the second of its start, or one above the last.' CODEC(ZSTD(3)),
@@ -689,7 +690,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE IF NOT EXISTS copies_per_event (
   month  UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
   kind   UInt16 COMMENT 'Event kind.' CODEC(ZSTD(3)),
-  by     Enum8('ever' = 1, 'now' = 2) COMMENT 'ever: the relays that ever had the event; now: those that still have it.' CODEC(ZSTD(3)),
+  by     Enum8('ever' = 1, 'now' = 2) COMMENT 'ever: the relays that ever had the event; now: those that still have it. Each event stands in both: never a sum over the two.' CODEC(ZSTD(3)),
   relays UInt32 COMMENT 'On so many relays.' CODEC(ZSTD(3)),
   number UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
   events Int64 COMMENT 'Events; below 0 what the count took away.' CODEC(ZSTD(3))
@@ -730,7 +731,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE IF NOT EXISTS relay_others_month (
   relay_id UInt32 COMMENT 'The relay: the number of its main URL.' CODEC(ZSTD(3)),
   month    UInt32 COMMENT 'Month of created_at, as a partition value.' CODEC(ZSTD(3)),
-  others   UInt32 COMMENT 'Other relays that ever had the event; 0: none.' CODEC(ZSTD(3)),
+  others   UInt32 COMMENT 'So many other relays ever had the event, whether or not they still have it; 0: no other relay ever had it.' CODEC(ZSTD(3)),
   number   UInt32 COMMENT 'counted.number.' CODEC(ZSTD(3)),
   events   Int64 COMMENT 'Events of the relay on so many others; below 0 what the count took away.' CODEC(ZSTD(3))
 ) ENGINE = SummingMergeTree(events) PARTITION BY month ORDER BY (relay_id, month, others, number)

@@ -14,6 +14,7 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::partition::partition;
 use bigbrotr_store::testkit::TempDb;
+use futures_util::{StreamExt, stream};
 
 /// Table and key, and the sums.
 type Results = BTreeMap<(&'static str, String), Vec<i64>>;
@@ -352,6 +353,28 @@ async fn database() -> TempDb {
     db
 }
 
+/// `work` beside a collect that runs and lets every statement start. With none, each statement first looks at the disks and
+/// the parts itself: a third of the time of a world.
+async fn beside_collect<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
+    pg(
+        db,
+        "SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint); \
+         INSERT INTO governor (id, at, history, history_since, live, bulk, guard, rejected, disk_free, stages) \
+         VALUES (1, now(), 'goes', now(), 'reading', 'may_start', 'none', 0, 1, '{}')",
+    )
+    .await;
+    let ticks = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            pg(db, "UPDATE governor SET at = now()").await;
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        () = ticks => unreachable!("the ticks have no end"),
+    }
+}
+
 /// What a person and the census do in the morning of `day`, before the count: the removals and the map.
 async fn morning(db: &TempDb, world: &World, day: u16) {
     for (n, (_, taken)) in world
@@ -507,14 +530,18 @@ async fn last(db: &TempDb) -> Option<(u32, u16, Option<u32>, u64)> {
 /// so on until one ends. After each run the results are those of the whole record
 /// on the day of the last count.
 async fn live(seed: u64, step: Option<u64>) {
+    let db = database().await;
+    beside_collect(&db, days(&db, seed, step)).await;
+}
+
+async fn days(db: &TempDb, seed: u64, step: Option<u64>) {
     let mut dice = Dice(seed);
     let world = World::new(&mut dice);
-    let db = database().await;
     let (mut number, mut want, mut seconds, mut months) = (0, Results::new(), 0, 0);
     let mut nights = Vec::new();
     for day in D..D + DAYS {
-        arrives(&db, &world, day).await;
-        morning(&db, &world, day + 1).await;
+        arrives(db, &world, day).await;
+        morning(db, &world, day + 1).await;
         if day + 1 < D + DAYS && (dice.one_in(4) || world.early && day == D) {
             continue;
         }
@@ -528,8 +555,11 @@ async fn live(seed: u64, step: Option<u64>) {
                 None if dice.one_in(3) => dice.below(400),
                 None => u64::MAX,
             };
-            killed(&db, after(day, seconds), waits).await;
-            if let Some((newest, counted, month, wrong)) = last(&db).await
+            let ran = killed(db, after(day, seconds), waits).await;
+            if let Some(Some(done)) = ran {
+                assert_eq!(done.disagree, [0; 0], "seed {seed}, day {day}");
+            }
+            if let Some((newest, counted, month, wrong)) = last(db).await
                 && newest != number
             {
                 (number, kills) = (newest, 0);
@@ -540,7 +570,7 @@ async fn live(seed: u64, step: Option<u64>) {
                 months += u32::from(month.is_some());
                 assert_eq!(wrong, 0, "seed {seed}, day {counted}, month {month:?}");
             }
-            let is = says(&db).await;
+            let is = says(db).await;
             let differs = want
                 .keys()
                 .chain(is.keys())
@@ -549,13 +579,13 @@ async fn live(seed: u64, step: Option<u64>) {
             assert!(
                 differs.is_empty(),
                 "seed {seed}, {:?}: is, wanted: {differs:?}",
-                last(&db).await
+                last(db).await
             );
-            if rests(&db, after(day, seconds)).await {
+            if rests(db, after(day, seconds)).await {
                 break;
             }
         }
-        assert_eq!(last(&db).await.unwrap().1, day, "seed {seed}");
+        assert_eq!(last(db).await.unwrap().1, day, "seed {seed}");
     }
     assert!(months > 0, "seed {seed}");
 }
@@ -569,9 +599,9 @@ async fn a_sum_of_nights_is_the_whole_record() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(4);
-    for seed in 1..=seeds {
-        live(seed, None).await;
-    }
+    stream::iter(1..=seeds)
+        .for_each_concurrent(4, |seed| live(seed, None))
+        .await;
 }
 
 // Property: a count that is killed anywhere says nothing, and the next one is whole. Source of truth: `World::results`.
@@ -579,6 +609,115 @@ async fn a_sum_of_nights_is_the_whole_record() {
 async fn a_count_killed_anywhere_says_nothing() {
     let step = std::env::var("STEP").ok().and_then(|s| s.parse().ok());
     live(5, step.or(Some(60))).await;
+}
+
+// Property: rows that are lost, and rows that come twice, are told by the next night, and mended by the next count of their
+// month from nothing. Source of truth: the results before the damage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wrong_number_is_told_and_mended() {
+    let world = World::new(&mut Dice(3));
+    let db = database().await;
+    let mut day = D;
+    while day < D + DAYS {
+        arrives(&db, &world, day).await;
+        while !rests(&db, after(day, 0)).await {
+            run(&db, after(day, 0)).await;
+        }
+        day += 1;
+    }
+    let (right, month) = (says(&db).await, 202_612);
+    for (n, (table, _)) in RESULTS.iter().enumerate() {
+        let damage = if n % 2 == 0 {
+            format!("DELETE FROM {table} WHERE month = {month}")
+        } else {
+            format!("INSERT INTO {table} SELECT * FROM {table} WHERE month = {month}")
+        };
+        ch(&db, &damage).await;
+    }
+    let (mut told, mut wrong) = (false, Vec::new());
+    while wrong.is_empty() {
+        assert!(day < D + 100, "never mended");
+        arrives(&db, &world, day).await;
+        while !rests(&db, after(day, 0)).await {
+            let done = run(&db, after(day, 0)).await.unwrap();
+            told |= done.disagree == [month];
+            assert_eq!(done.disagree.is_empty(), !done.wrong.is_empty(), "{done:?}");
+            wrong.extend(done.wrong.iter().map(|(table, _)| *table));
+        }
+        day += 1;
+    }
+    assert!(told);
+    let all: Vec<&str> = RESULTS.iter().map(|(table, _)| *table).collect();
+    assert_eq!(wrong, all);
+    assert_eq!(says(&db).await, right);
+}
+
+// Property: a removal that ends while a count reads the record makes that count say nothing, wherever it comes, and the next
+// one knows it. Source of truth: `World::results` with and without the removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_in_the_middle_of_a_count_is_whole() {
+    let mut world = World::new(&mut Dice(1));
+    world.removals.clear();
+    world.map.clear();
+    let event = world.rows.iter().find(|r| r.day == D && r.url != FILE);
+    let taken = Taken::Event(event.unwrap().event);
+    let mut ends = [0, 0];
+    for waits in (0..).step_by(25) {
+        world.removals.clear();
+        let db = database().await;
+        arrives(&db, &world, D).await;
+        run(&db, after(D, 0)).await.unwrap();
+        arrives(&db, &world, D + 1).await;
+        world.removals.push((D + 2, taken));
+        let mut came = false;
+        let mut count = Box::pin(run(&db, after(D + 1, 0)));
+        let mut left = waits;
+        let done = std::future::poll_fn(|cx| match count.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending if left == 0 => Poll::Ready(None),
+            Poll::Pending => {
+                left -= 1;
+                Poll::Pending
+            }
+        })
+        .await;
+        let done = match done {
+            Some(done) => done,
+            None => {
+                came = true;
+                morning(&db, &world, D + 2).await;
+                count.await
+            }
+        };
+        // Counted: the removal came before the first look at it, or after the last one, and the next night takes it out.
+        let knows: u64 = db
+            .clickhouse()
+            .query("SELECT max(removal) FROM counted")
+            .fetch_one()
+            .await
+            .unwrap();
+        if done.is_some() {
+            let morning = if knows > 0 { D + 2 } else { D + 1 };
+            assert_eq!(
+                says(&db).await,
+                world.results(&[(D + 1, morning)]),
+                "{waits} waits"
+            );
+        } else {
+            ends[0] += 1;
+            run(&db, after(D + 1, 1)).await.unwrap();
+            assert_eq!(
+                says(&db).await,
+                world.results(&[(D + 1, D + 2)]),
+                "{waits} waits"
+            );
+        }
+        if !came {
+            break;
+        }
+        ends[1] += 1;
+    }
+    assert!(ends[0] > 0 && ends[1] > ends[0], "{ends:?}");
 }
 
 /// What each result says of `day`, by month.

@@ -17,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::time::Partition;
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::partition::OF_STANDING;
 use clickhouse::Row;
 use serde::Deserialize;
 use serde_json::Value;
@@ -57,12 +58,17 @@ pub enum Count {
     Fold(u16),
 }
 
+type Wrong = Vec<(&'static str, u64)>;
+
 /// What a count did.
 #[derive(Debug)]
 pub struct Done {
     pub count: Count,
     /// Of a month: each result with the number of its rows that were wrong, and are mended now.
-    pub wrong: Vec<(&'static str, u64)>,
+    pub wrong: Wrong,
+    /// The months in which the results do not agree with each other: rows were lost, or came twice. The next count of such a
+    /// month from nothing mends it.
+    pub disagree: Vec<u32>,
 }
 
 /// The newest row of `counted`, and what is known of the ones before.
@@ -96,9 +102,12 @@ struct Standing {
     closed: Option<u16>,
     /// The last removal; `None`: one is at work, and a read could find half of it.
     removal: Option<u64>,
+    /// The old numbers that can be one.
     old: Option<Old>,
-    /// The months that the results hold and that can be counted again, in order.
+    /// The months that the record or the results hold and that can be counted again, in order.
     months: Vec<u32>,
+    /// Removed whole, so never counted from nothing. The profiles, lists and requests of such a month stay and go on each
+    /// night; to count them alone from nothing, each result would need one more key column, for this case only.
     closed_months: Vec<u32>,
 }
 
@@ -170,11 +179,18 @@ pub async fn run(job: Job<'_>, now: SystemTime, most: u64) -> Result<Option<Done
     if !session.try_lock(LOCK).await? {
         return Ok(None);
     }
+    const DISAGREE: &str = "counts_disagree";
     let standing = standing(job, &session, now).await?;
-    let done = match due_count(&standing) {
-        Some(count) => one(job, &session, &standing, count, now, most.min(SLICE)).await?,
-        None => None,
-    };
+    let mut done = None;
+    if let Some(count) = due_count(&standing)
+        && let Some(wrong) = one(job, &session, &standing, count, now, most.min(SLICE)).await?
+    {
+        done = Some(Done {
+            count,
+            wrong,
+            disagree: read(job, sql::load(DISAGREE)?, &[], DISAGREE).await?,
+        });
+    }
     session.unlock(LOCK).await?;
     Ok(done)
 }
@@ -198,14 +214,18 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
         .into_iter()
         .map(|(m, _)| m)
         .collect();
-    let sql = "SELECT DISTINCT month FROM copies_per_event WHERE month NOT IN {closed:Array(UInt32)} ORDER BY month";
-    let months = read(
-        job,
-        sql,
-        &[("closed", closed_months.clone().into())],
-        "counts_months",
-    )
-    .await?;
+    // Also a month of which a result lost every row. The kinds with a partition of their own stand in their months.
+    let sql = "SELECT DISTINCT toUInt32(partition) AS month FROM system.parts \
+               WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
+               AND month NOT IN {closed:Array(UInt32)} AND month != {standing:UInt32} ORDER BY month";
+    let tables = RESULTS.iter().map(|(table, _)| *table);
+    let tables: Vec<&str> = tables.chain(["copy_changes"]).collect();
+    let params = [
+        ("tables", tables.into()),
+        ("closed", closed_months.clone().into()),
+        ("standing", OF_STANDING.into()),
+    ];
+    let months = read(job, sql, &params, "counts_months").await?;
     let days = [("days", DAYS_KEPT.into())];
     Ok(Standing {
         last,
@@ -220,6 +240,7 @@ async fn standing(job: Job<'_>, session: &Session, now: SystemTime) -> Result<St
     })
 }
 
+/// Makes `count`, and says what it mended. `None`: a removal went between.
 async fn one(
     job: Job<'_>,
     session: &Session,
@@ -227,7 +248,7 @@ async fn one(
     count: Count,
     now: SystemTime,
     most: u64,
-) -> Result<Option<Done>, Error> {
+) -> Result<Option<Wrong>, Error> {
     // Before the first count the results hold nothing, so no removal up to now has anything to take out of them.
     let last = standing.last.unwrap_or_else(|| Last {
         removal: standing.removal.unwrap_or_default(),
@@ -285,10 +306,7 @@ async fn one(
             statement(job, session, &fold(table), &params, "counts_fold").await?;
         }
         run("counts_end", &[("wrong", 0.into())]).await?;
-        return Ok(Some(Done {
-            count,
-            wrong: Vec::new(),
-        }));
+        return Ok(Some(Vec::new()));
     }
     run("counts_touched", &[]).await?;
     if month.is_some() {
@@ -311,7 +329,7 @@ async fn one(
             run(table, &[]).await?;
         }
     }
-    let mut wrong = Vec::new();
+    let mut wrong = Wrong::new();
     if month.is_some() {
         for (table, sums) in RESULTS {
             let rows: Vec<u64> = read(job, &left(table, sums), &params, "counts_wrong").await?;
@@ -335,7 +353,7 @@ async fn one(
     for table in WORKING {
         empty(job, session, table, number).await?;
     }
-    Ok(Some(Done { count, wrong }))
+    Ok(Some(wrong))
 }
 
 /// Deletes the rows that do not count: those of a count that stopped, and those that a fold replaced. A fold leaves them to

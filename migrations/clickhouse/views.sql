@@ -27,7 +27,8 @@ WHERE valid_to = 18446744073709551615 AND url != '';
 -- Not a view of bb: the kinds whose events make no author (docs/spec/statistics.md#author-kind)
 CREATE OR REPLACE VIEW one_time_kinds AS SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'one_time_key');
 
--- Not a view of bb: the numbers whose rows count in the results (0001_record.sql, counted)
+-- Not a view of bb: the numbers whose rows count in the results (0001_record.sql, counted). Take no row of another number,
+-- and always the sum of the rows
 CREATE OR REPLACE VIEW counted_now AS
 SELECT arrayJoin(numbers).1 AS number FROM (SELECT numbers FROM bigbrotr.counted ORDER BY number DESC LIMIT 1);
 
